@@ -1,0 +1,9 @@
+[package]
+name = "matia-presenter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Matia 功能层（命令/撤销/AI patch）—— 商业闭源"
+
+[dependencies]
+matia-core.workspace = true

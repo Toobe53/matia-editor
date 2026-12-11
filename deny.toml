@@ -1,0 +1,19 @@
+# G3：许可证白名单 + 禁止项（开发规范 §9）
+[licenses]
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib"]
+confidence-threshold = 0.9
+
+[bans]
+deny = [
+  { name = "harfbuzz-rs", reason = "ADR-0001：字体 shaping 自研" },
+  { name = "rustybuzz",  reason = "ADR-0001：字体 shaping 自研" },
+  { name = "harfrust",   reason = "ADR-0001：字体 shaping 自研" },
+  { name = "swash",      reason = "ADR-0001：字体 shaping 自研" },
+]
+
+[advisories]
+version = 2
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

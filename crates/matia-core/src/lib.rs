@@ -1,0 +1,15 @@
+//! Matia 排版引擎（开源 Apache-2.0）。
+//!
+//! 只做计算，不做 IO、不依赖 UI。上层（presenter / 壳）负责喂数据。
+#![deny(missing_docs)]
+
+pub mod doc;
+pub mod font;
+pub mod geom;
+pub mod line;
+pub mod page;
+pub mod render;
+pub mod verify;
+
+/// 引擎版本（与 `Cargo.toml` 一致，供 `.mta` 的 `engine_version` 使用）。
+pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");

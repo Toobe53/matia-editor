@@ -1,0 +1,26 @@
+name: fuzz
+
+# 四类 fuzz 目标（开发文档 §6.5）：每周五夜跑
+on:
+  schedule:
+    - cron: '0 20 * * 5'
+  workflow_dispatch:
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [mta_parse, font_parse, cls_translate, pdf_emit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz --locked || true
+      - name: 目标缺失时跳过（骨架期）
+        run: |
+          if [ -f "fuzz/fuzz_targets/${{ matrix.target }}.rs" ]; then
+            cargo fuzz run ${{ matrix.target }} -- -max_total_time=1800
+          else
+            echo "SKIP: fuzz/fuzz_targets/${{ matrix.target }}.rs 尚未创建"
+          fi

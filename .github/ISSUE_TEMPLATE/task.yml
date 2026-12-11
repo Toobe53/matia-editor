@@ -1,0 +1,38 @@
+name: 任务 / Task
+description: 一个 ≤3 天可完成的工作项
+labels: ["task"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 要做什么
+      description: 一句话
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: 为什么
+      description: 对应 PRD 章节 / 用户场景
+    validations:
+      required: true
+  - type: textarea
+    id: accept
+    attributes:
+      label: 验收（必须可机器判定）
+      value: |
+        - [ ] 命令/测试：
+        - [ ] 通过线：
+    validations:
+      required: true
+  - type: checkboxes
+    id: impact
+    attributes:
+      label: 影响面
+      options:
+        - label: core
+        - label: presenter
+        - label: shell
+        - label: export
+        - label: docs
+        - label: 可能触发 G7（基线变化）

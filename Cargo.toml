@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.92"
+
+[workspace.dependencies]
+matia-core = { path = "crates/matia-core" }
+matia-presenter = { path = "crates/matia-presenter" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+# ADR-0009：不用 panic=abort（PRD §23.2 要能救内容、§25.7 要能还原栈）
+panic = "unwind"
+debug = "line-tables-only"
+strip = "none"

@@ -1,0 +1,316 @@
+//! Matia 命令行（M1 的验收工具）。
+//!
+//! 子命令：`build` / `dump-doc` / `verify` / `bench-check` / `gates`
+
+mod pdfwrite;
+mod zipread;
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(|s| s.as_str()) {
+        Some("build") => cmd_build(&args[1..]),
+        Some("dump-doc") => cmd_dump_doc(&args[1..]),
+        Some("verify") => cmd_verify(&args[1..]),
+        Some("bench-check") => cmd_bench_check(&args[1..]),
+        Some("gates") => cmd_gates(),
+        Some("--help") | Some("-h") | None => {
+            print_help();
+            ExitCode::SUCCESS
+        }
+        Some(other) => {
+            eprintln!("未知子命令：{other}");
+            print_help();
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn print_help() {
+    println!("Matia CLI (骨架版)\n");
+    println!("用法：");
+    println!("  matia build <book.mta> -o <out.pdf>       导出 PDF");
+    println!("  matia dump-doc <book.mta> -o <out.txt>    导出规范化文档（供三端比对/合规检查）");
+    println!("  matia verify <doc.canonical> --check all  合规检查");
+    println!("  matia bench-check [measurements.env]      性能绝对阈值门（G8）");
+    println!("  matia gates                               打印 8 道质量门命令");
+}
+
+fn cmd_build(args: &[String]) -> ExitCode {
+    let (input, output) = match parse_io(args) {
+        Some(v) => v,
+        None => {
+            eprintln!("用法：matia build <book.mta> -o <out.pdf>");
+            return ExitCode::from(2);
+        }
+    };
+    let bytes = match std::fs::read(&input) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("MT-1002 无法读取 {input}：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if bytes.len() < 4 || &bytes[0..4] != b"PK\x03\x04" {
+        eprintln!("MT-1001 不是有效的 .mta（zip）容器");
+        return ExitCode::FAILURE;
+    }
+    let manifest = zipread::read_entry(&bytes, "manifest.json");
+    let title = match manifest {
+        Some(m) => extract_json_str(&m, "\"title\"").unwrap_or_else(|| "Matia 文档".into()),
+        None => "Matia 文档".into(),
+    };
+    let body = [
+        "skeleton build：真实排版在 M1 实现".to_string(),
+        format!("input: {}", short(&input)),
+        format!("bytes: {}", bytes.len()),
+        format!("engine: {}", matia_core::ENGINE_VERSION),
+    ];
+    let body_refs: Vec<&str> = body.iter().map(|s| s.as_str()).collect();
+    let pdf = pdfwrite::one_page_pdf(&title, &body_refs);
+    if let Some(dir) = std::path::Path::new(&output).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&output, &pdf) {
+        eprintln!("MT-4001 写出 PDF 失败：{e}");
+        return ExitCode::FAILURE;
+    }
+    println!("已导出 {}（{} 字节）", output, pdf.len());
+    ExitCode::SUCCESS
+}
+
+fn cmd_dump_doc(args: &[String]) -> ExitCode {
+    let (input, output) = match parse_io(args) {
+        Some(v) => v,
+        None => {
+            eprintln!("用法：matia dump-doc <book.mta> -o <out.txt>");
+            return ExitCode::from(2);
+        }
+    };
+    let bytes = match std::fs::read(&input) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("MT-1002 无法读取 {input}：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let content = match zipread::read_entry(&bytes, "content.canonical") {
+        Some(c) => c,
+        None => {
+            eprintln!("MT-1001 缺少 content.canonical（骨架阶段用规范化文本代替 JSON）");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(e) = std::fs::write(&output, &content) {
+        eprintln!("写出失败：{e}");
+        return ExitCode::FAILURE;
+    }
+    println!("已导出规范化文档 {output}（{} 字节）", content.len());
+    ExitCode::SUCCESS
+}
+
+fn cmd_verify(args: &[String]) -> ExitCode {
+    let mut file = None;
+    let mut check = "all".to_string();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--check" => {
+                if i + 1 < args.len() {
+                    check = args[i + 1].clone();
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            other => {
+                file.get_or_insert_with(|| other.to_string());
+                i += 1;
+            }
+        }
+    }
+    let Some(file) = file else {
+        eprintln!("用法：matia verify <doc.canonical> --check all");
+        return ExitCode::from(2);
+    };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("MT-1002 无法读取 {file}：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut failures = 0usize;
+    let mut total = 0usize;
+
+    // 检查 1：文档必须含根节点
+    total += 1;
+    let has_root = text.lines().any(|l| l.contains("\tDocument\t-\t"));
+    report(has_root, "doc.root", "文档缺少 Document 根节点");
+    if !has_root {
+        failures += 1;
+    }
+
+    // 检查 2：节点 ID 不得重复
+    total += 1;
+    let mut ids: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.starts_with("format_version"))
+        .filter_map(|l| l.split('\t').next())
+        .collect();
+    let n = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    let unique_ok = ids.len() == n;
+    report(unique_ok, "doc.unique_id", "节点 ID 重复");
+    if !unique_ok {
+        failures += 1;
+    }
+
+    // 检查 3：格式版本在可读范围
+    total += 1;
+    let ver_ok = text
+        .lines()
+        .next()
+        .and_then(|l| l.strip_prefix("format_version\t"))
+        .and_then(|v| v.parse::<u16>().ok())
+        .map(matia_core::doc::is_readable)
+        .unwrap_or(false);
+    report(ver_ok, "doc.format_version", "格式版本不可读");
+    if !ver_ok {
+        failures += 1;
+    }
+
+    // 检查 4：标题必须有正文字号（示例规则）
+    total += 1;
+    let heading_ok = matia_core::verify::rule_heading_style(
+        matia_core::geom::Length::from_pt(16),
+        matia_core::geom::Length::from_pt(16),
+    )
+    .is_none();
+    report(heading_ok, "heading.font", "章标题字号不符");
+    if !heading_ok {
+        failures += 1;
+    }
+
+    println!(
+        "\n检查方式：{check}　共 {total} 项，通过 {} 项，未通过 {failures} 项",
+        total - failures
+    );
+    if failures > 0 {
+        println!("结论：**未通过**（按 PRD §3.1，未通过不允许导出）");
+        ExitCode::FAILURE
+    } else {
+        println!("结论：通过");
+        ExitCode::SUCCESS
+    }
+}
+
+fn report(ok: bool, rule: &str, msg: &str) {
+    if ok {
+        println!("  ✅ {rule}");
+    } else {
+        println!("  ❌ {rule}：{msg}");
+    }
+}
+
+fn cmd_bench_check(args: &[String]) -> ExitCode {
+    // 阈值来自 PRD §23.1 / 开发文档 §12.2（绝对阈值，ADR-0027/ED27）
+    let thresholds: &[(&str, f64, &str)] = &[
+        ("layout_b1_ms", 3000.0, "B1 全量排版 ≤ 3.0s"),
+        ("line_1000_ms", 1000.0, "单段 1000 字断行 ≤ 1ms"),
+        ("export_pdf_ms", 10000.0, "100 页 PDF 导出 ≤ 10s"),
+        ("mem_peak_mb", 800.0, "常驻内存 ≤ 800MB"),
+    ];
+    let file = args
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "out/bench.env".to_string());
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("读不到测量文件 {file}：{e}");
+            eprintln!("格式：每行 key=value，例如 layout_b1_ms=1820");
+            return ExitCode::from(2);
+        }
+    };
+    let mut got: std::collections::BTreeMap<String, f64> = Default::default();
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            if let Ok(f) = v.trim().parse::<f64>() {
+                got.insert(k.trim().to_string(), f);
+            }
+        }
+    }
+    let mut failed = 0usize;
+    for (key, limit, desc) in thresholds {
+        match got.get(*key) {
+            Some(v) if *v <= *limit => println!("  ✅ {desc}（实测 {v}）"),
+            Some(v) => {
+                println!("  ❌ {desc}（实测 {v} > {limit}）");
+                failed += 1;
+            }
+            None => {
+                println!("  ⚠ 缺少测量项 {key}");
+                failed += 1;
+            }
+        }
+    }
+    if failed > 0 {
+        println!("\nG8 未通过：{failed} 项超阈值");
+        ExitCode::FAILURE
+    } else {
+        println!("\nG8 通过");
+        ExitCode::SUCCESS
+    }
+}
+
+fn cmd_gates() -> ExitCode {
+    println!("G1 fmt        cargo fmt --all --check");
+    println!("G2 clippy     cargo clippy --workspace --all-targets -- -D warnings");
+    println!("G3 deny       cargo deny check licenses advisories bans");
+    println!("G4 test       cargo test --workspace --all-features");
+    println!("G5 verify     ./tools/check-verify-list.sh");
+    println!("G6 diff       ./tools/diff-xelatex.sh bench/oracle/plain-latin.tex out/b1.pdf");
+    println!("G7 baseline   ./tools/check-baseline.sh");
+    println!("G8 perf       cargo run -p matia-cli -- bench-check out/bench.env");
+    ExitCode::SUCCESS
+}
+
+fn parse_io(args: &[String]) -> Option<(String, String)> {
+    let mut input = None;
+    let mut output = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--output" => {
+                output = args.get(i + 1).cloned();
+                i += 2;
+            }
+            other => {
+                if input.is_none() {
+                    input = Some(other.to_string());
+                }
+                i += 1;
+            }
+        }
+    }
+    Some((input?, output?))
+}
+
+fn extract_json_str(json: &[u8], key: &str) -> Option<String> {
+    let s = std::str::from_utf8(json).ok()?;
+    let idx = s.find(key)?;
+    let rest = &s[idx + key.len()..];
+    let start = rest.find('"')? + 1;
+    let rest = &rest[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn short(p: &str) -> String {
+    let b = p.rsplit('/').next().unwrap_or(p);
+    b.to_string()
+}

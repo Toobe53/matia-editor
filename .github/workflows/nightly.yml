@@ -1,0 +1,29 @@
+name: nightly
+
+on:
+  schedule:
+    - cron: '0 17 * * *'   # 北京时间 01:00
+  workflow_dispatch:
+
+jobs:
+  trend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92.0
+      - uses: Swatinem/rust-cache@v2
+      - name: 跑测试与门禁
+        run: |
+          cargo test --workspace
+          bash tools/check-verify-list.sh
+          bash tools/check-baseline.sh
+      - name: 生成趋势摘要
+        run: |
+          {
+            echo "## nightly $(date -u +%F)"
+            echo '```'
+            cargo test --workspace 2>&1 | grep -E '^test result' || true
+            bash tools/check-verify-list.sh 2>&1 | tail -2 || true
+            echo '```'
+          } > out/nightly.md
+          cat out/nightly.md

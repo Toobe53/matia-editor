@@ -1,0 +1,10 @@
+[package]
+name = "matia-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Matia 命令行：build / dump-doc / verify / bench-check / gates"
+
+[dependencies]
+matia-core.workspace = true
+matia-presenter.workspace = true

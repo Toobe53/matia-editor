@@ -1,0 +1,31 @@
+name: ohos
+
+# 鸿蒙构建（ED03/ED12）：SDK 体积大且需授权，不入库；未配置时跳过
+on:
+  push:
+    branches: ['release/**']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    if: ${{ secrets.OHOS_SDK_URL != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92.0
+      - name: 获取 DevEco SDK
+        run: |
+          echo "DEVECO_SDK_HOME=$HOME/ohos-sdk" >> "$GITHUB_ENV"
+          bash tools/fetch-ohos-sdk.sh "${{ secrets.OHOS_SDK_URL }}"
+      - name: 编译 Rust native（Tier 3 target）
+        run: |
+          rustup target add aarch64-unknown-linux-ohos || true
+          cargo build -p matia-ffi --target aarch64-unknown-linux-ohos --release || {
+            echo "::warning::aarch64-unknown-linux-ohos 构建失败（Tier 3，需 ohos-rs 工具链）"; }
+      - name: 编译 HAP
+        run: |
+          if [ -d shells/shell-ohos ]; then
+            cd shells/shell-ohos && ./hvigorw --mode module -p product=default assembleHap --no-daemon
+          else
+            echo "shells/shell-ohos 尚未创建（M3 开工时补）"
+          fi

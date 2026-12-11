@@ -1,0 +1,30 @@
+name: 缺陷 / Bug
+description: 报告一个可复现的问题
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: sev
+    attributes:
+      label: 严重级别
+      options:
+        - "sev:1 数据损坏或崩溃"
+        - "sev:2 排版错误但可绕过"
+        - "sev:3 体验问题"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+    validations:
+      required: true
+  - type: textarea
+    id: expect
+    attributes:
+      label: 期望 vs 实际
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        **sev:1 / sev:2 修复时必须附回归测试** `test_reg_<本 issue 号>_<简述>`，否则不允许关闭（ED31）。

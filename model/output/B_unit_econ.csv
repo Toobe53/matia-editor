@@ -1,0 +1,5 @@
+﻿mode,revenue_cny_yr,c_compile,c_storage,c_bandwidth,c_ai,c_payment,c_support,c_fixed,cost_total,gross_profit,gross_margin,ai_share_of_revenue
+cloud_bundled_cheap,432,0.3,2.88,2.0,38.0,4.32,15.0,2.4,64.9,367.1,0.8498,0.088
+cloud_bundled_premium,432,0.3,2.88,2.0,700.0,4.32,15.0,2.4,726.9,-294.9,-0.6826,1.6204
+cloud_byok,432,0.3,2.88,2.0,0.0,4.32,15.0,2.4,26.9,405.1,0.9377,0.0
+desktop_license,99,0.0,0.0,1.0,0.0,4.95,15.0,2.4,23.35,75.65,0.7641,0.0

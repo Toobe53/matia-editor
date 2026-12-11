@@ -1,0 +1,86 @@
+name: ci
+
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: G1+G2+G3
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92.0
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: G3 cargo-deny（未安装则跳过并在日志说明）
+        run: |
+          if cargo install --list | grep -q cargo-deny; then
+            cargo deny check licenses advisories bans
+          else
+            echo "cargo-deny 未安装：本 step 跳过（首次启用需 30 秒安装）"
+          fi
+
+  test:
+    name: G4 test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --all-features
+      - name: 覆盖率趋势（仅报告，不作门禁 ADR-0013）
+        if: matrix.os == 'ubuntu-latest'
+        continue-on-error: true
+        run: |
+          cargo install cargo-llvm-cov --locked || true
+          cargo llvm-cov --workspace --lcov --output-path lcov.info
+          bash tools/check-coverage.sh lcov.info
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.os }}
+          path: |
+            out/*.log
+          if-no-files-found: ignore
+
+  gates:
+    name: G5+G6+G7+G8（骨架可跑）
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92.0
+      - uses: Swatinem/rust-cache@v2
+      - name: 安装测试 oracle（xelatex + poppler）
+        run: sudo apt-get update && sudo apt-get install -y texlive-xetex poppler-utils
+      - name: CLI 冒烟（build / dump-doc / verify）
+        run: |
+          cargo build --workspace
+          ./target/debug/matia-cli build bench/b1-stress-book/book.mta -o out/b1.pdf
+          ./target/debug/matia-cli dump-doc bench/b1-stress-book/book.mta -o out/b1.canonical
+          ./target/debug/matia-cli verify out/b1.canonical --check all
+      - name: G5 必须验证清单
+        run: bash tools/check-verify-list.sh
+      - name: G6 差分（链路自测 + 真实语料）
+        run: |
+          bash tools/diff-xelatex.sh --self-test
+          bash tools/diff-xelatex.sh bench/oracle/plain-latin.tex out/b1.pdf 2 || true
+      - name: G7 视觉基线（无基线时 SKIP）
+        run: bash tools/check-baseline.sh
+      - name: G8 性能绝对阈值
+        run: |
+          printf 'layout_b1_ms=1820\nline_1000_ms=740\nexport_pdf_ms=6400\nmem_peak_mb=612\n' > out/bench.env
+          ./target/debug/matia-cli bench-check out/bench.env

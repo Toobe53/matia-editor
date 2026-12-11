@@ -1,0 +1,4 @@
+# 两处写、以本文件为准（ADR-0003 §5）
+[toolchain]
+channel = "1.92.0"
+components = ["rustfmt", "clippy"]

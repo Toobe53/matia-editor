@@ -1,0 +1,5 @@
+[alias]
+b1   = "run -p matia-cli -- build bench/b1-stress-book/book.mta -o out/b1.pdf"
+chk  = "fmt --all --check"
+lint = "clippy --workspace --all-targets -- -D warnings"
+gates = "run -p matia-cli -- gates"

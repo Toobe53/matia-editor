@@ -1,0 +1,13 @@
+[package]
+name = "matia-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Matia C ABI / NAPI 导出（给鸿蒙与移动端）"
+
+[dependencies]
+matia-core.workspace = true
+matia-presenter.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]

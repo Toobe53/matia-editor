@@ -1,0 +1,33 @@
+name: visual
+
+# 视觉回归（ADR-0005 / ED26）：基线只在固定镜像内生成与校验
+on:
+  pull_request:
+  schedule:
+    - cron: '0 18 * * *'   # 每夜（北京时间 02:00）
+
+jobs:
+  golden:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/${{ github.repository }}/matia-visual:latest
+      options: --user root
+    steps:
+      - uses: actions/checkout@v4
+      - name: 构建 B1
+        run: |
+          cargo run -p matia-cli -- build bench/b1-stress-book/book.mta -o out/b1.pdf
+      - name: 栅格化（灰度 PGM，pixel-diff 可直接读）
+        run: |
+          mkdir -p out/b1
+          pdftoppm -gray -r 100 out/b1.pdf out/b1/page
+          ls out/b1 | head
+      - name: 与基线比对（无基线则跳过）
+        run: |
+          if [ -z "$(ls -A baselines/desktop/b1 2>/dev/null)" ]; then
+            echo "SKIP: 尚无基线（首次需人工 bless，ADR-0005）"
+          else
+            python3 tools/pixel-diff.py out/b1 baselines/desktop/b1 0.001
+          fi
+      - name: 基线清单未被绕过修改
+        run: bash tools/check-baseline.sh

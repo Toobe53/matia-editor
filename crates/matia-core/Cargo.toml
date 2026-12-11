@@ -1,0 +1,8 @@
+[package]
+name = "matia-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Matia 排版引擎（排版/断行/字体/导出）"
+
+[dependencies]

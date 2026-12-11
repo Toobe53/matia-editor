@@ -1,0 +1,13 @@
+﻿模块,人年低,人年高,依据,建议
+自研增量排版引擎（WYSIWYG 下稳定分页/浮动体/跨页脚注）,25,40,Typst 用 5 年 + 400 贡献者才做到毫秒级增量；TeX 用 40 年做到批处理完美,CUT
+新简化语言 + 与任意 LaTeX 宏包的双向语义映射,10,25,TeX 有 ~6000 个宏包；双向映射在上界不可判定，长期维护无底,CUT
+LaTeX 包兼容层（覆盖 90% 实际用量的子集）,6,12,TeC 宏包语义差异是无穷尽的工单来源,CUT
+WYSIWYG 编辑器（含 undo/redo、增量重排、协作就绪）,15,20,ProseMirror/Lexical 打了 8 年底层，你还要再叠加排版约束,CUT
+视觉 TikZ 绘图工具（形状/路径/贝塞尔/样式面板/源码同步）,8,12,DominikPeters/tikz-editor、gtikz 已存在；打磨+分发是机会,KEEP
+手写笔矢量输入（笔压/倾斜/平滑/贝塞尔拟合/矢量导出）,3,6,Nebo/Concepts 有先例；但把笔迹变成可编辑矢量+出版级输出仍空白,KEEP
+手写 → 结构化图形识别（sketch → TikZ/SVG 树）,3,6,Sketch2TikZ (arXiv 2611.27620) 已证明可行，但未产品化,KEEP
+插件系统 + 审核流水线 + 代码签名 + 沙箱权限模型,5,8,Obsidian 花了 3 年 + 大量安全事件；这是公司规模的运维,CUT
+多平台（Win/macOS/Linux/iOS/iPadOS/Android/Web）,8,12,每加一个平台 ≈ 1 人年 + 永久维护；排版一致性会翻倍,CUT→1-2 平台
+AI/MCP 层（9 个结构化工具 + 上下文裁剪 + BYO-Key）,2,3,MCP SDK 成熟，工作量主要在上下文裁剪和 AST patch,KEEP
+现代 PDF（PDF 2.0 / PDF-UA / 签名 / 表单）,2,4,TeX Live 2026 已给 PDF-UA；签名/表单走 qpdf/pyHanko 后处理,KEEP(审计)
+合规规则库 + 审计报告 + 机构后台,3,5,规则库是脏活，也是唯一能积累的资产,KEEP
