@@ -1,0 +1,80 @@
+# Matia 开工前置决策 12 条（G/H 系列）
+
+> 日期：2026-12-11　决策人：项目所有者　T0 = 2026-12-11
+> 与 D 系列（产品，55 条）、E 系列（工程，35 条）并列的第三组决策：**"能不能开工"的决策**。
+> 关联：`Matia-产品开发文档-v1.1.md`、`docs/adr/`、`Matia-稳健性审查报告.md`
+
+## 一、授权与治理（G1、H2）
+
+| # | 决策 | 选择 | 落地物 |
+|---|---|---|---|
+| G1 | core 开源授权与贡献模型 | **Apache-2.0 + DCO**（不签 CLA，保留全部商业权） | `LICENSE`、`NOTICE`、`CONTRIBUTING.md` 的 DCO 段、14 个文件的 SPDX 头 |
+| H2 | 公开仓何时建 | **现在就建 + 自动镜像**（每周一 + 每次 release） | `tools/mirror-core.sh`（dry-run 默认、带泄漏检查）、`.github/workflows/mirror-core.yml` |
+
+**为什么 H2 必须现在做**：选了 DCO 就需要有地方能提交签过 DCO 的 PR。私有仓里的"开源"拿不到任何外部贡献。
+
+## 二、技术选型（G2、G3、H3、H5）
+
+| # | 决策 | 选择 | 依据/风险 |
+|---|---|---|---|
+| G2 | 读 OpenType 表的库 | **`skrifa`**（Google Rust 字体栈，v0.50.0 已确认可拉取） | 覆盖更全；API 变动比 ttf-parser 勤 → 版本钉死 |
+| G3 | M1 第一批字体 | **思源宋 SC + 思源黑 SC + 霞鹜文楷** | 三套覆盖正文/标题/装饰；`assets/fonts/FONTS.md` 已建，sha256 待填 |
+| H3 | 公式方案 | **先花 1 天验证 ratex 家族**（已提前完成验证，见下） | 结论见"三、已完成的验证" |
+| H5 | 字体子集化 | **自研**（与 ADR、PRD 一致） | 只做"按字形集合裁表 + 重写 cmap/hmtx/loca"，约 2–3 周 |
+
+## 三、已完成的验证（H3 提前跑完）
+
+**发现 1：crates.io 上的 `ratex` 是空壳。**
+```
+ratex = "0.0.1"   # RaTeX - placeholder
+```
+真正的引擎是**一族 crate**，全部 `0.1.16`：
+
+| crate | 作用 |
+|---|---|
+| `ratex-parser` | LaTeX 公式解析 |
+| `ratex-layout` | 排版引擎（**入口：`ratex_layout::layout()`**） |
+| `ratex-font` / `ratex-katex-fonts` | 字体度量与 KaTeX 字体 |
+| `ratex-types` | `DisplayList { width, height, depth: f64, items }` |
+| `ratex-pdf` | PDF 导出，**内部用的正是 `pdf-writer`**（与我们选型一致） |
+
+**发现 2：`LayoutBox { width, height, depth: f64, content, color }`** —— 这正是 PRD §10.1 要的"盒子 + depth"，基线对齐可以做到。
+
+**发现 3（新风险，需新 ADR）**：ratex 全程用 `f64`，而我们的排版必须整数定点（ADR-0002）。**边界转换规则必须显式定义**（舍入方式、跨平台一致性），否则公式会破坏"三端逐字节相同"。
+
+> 结论：H3 验证**通过**，但 PRD 里"用 ratex"这句要改成"用 `ratex-layout` + `ratex-types`"，并新增 ADR-0014 定义 f64→定点的边界规则。
+
+## 四、开工方式与节奏（G4、G5、G6、H1、H4）
+
+| # | 决策 | 选择 | 落地物 |
+|---|---|---|---|
+| G4 | B1 压力书来源 | **按 checklist 自写**（100 页，每类边界 ≥2 次） | `bench/b1-stress-book/CHECKLIST.md` |
+| G5 | 是否先做 spike | **先做 2 周垂直 spike** | `docs/spike/pre-spike-plan.md`（含 D1–D14 排期与失败预案） |
+| H1 | spike 通过标准 | **四条硬指标**（真实度量 / shaping 对拍 / 排 20 行 / 与 xelatex 可解释对比） | 同上 |
+| G6 | T0 与节奏 | **2026-12-11 = T0**，M1 = 2027-12，**每月末必须可演示** | 本文件顶部 + `docs/weekly/` |
+| H4 | G8 基准环境 | **固定容器 + 记录机型** | `docker/bench/Dockerfile`、`docs/dev/bench-machine.md` |
+| H6 | A 类杂事 | **一次性补完** | 见"五、本轮补齐清单" |
+
+## 五、本轮补齐清单（A 类杂事）
+
+| 项 | 文件 | 状态 |
+|---|---|---|
+| 许可证 | `LICENSE`（Apache-2.0 全文，202 行）、`NOTICE` | ✅ |
+| SPDX 头 | 14 个 `.rs` 文件（core 用 Apache-2.0，cli 用 `LicenseRef-Proprietary`） | ✅ |
+| 贡献指南 | `CONTRIBUTING.md`（含 DCO 1.1 说明与可贡献范围） | ✅ |
+| 安全策略 | `SECURITY.md`（威胁模型 + 报告渠道占位 `SECURITY_CONTACT_EMAIL`） | ✅ |
+| 变更日志 | `CHANGELOG.md`（Keep a Changelog 格式，含 Unreleased） | ✅ |
+| 周报 | `docs/weekly/2026-W50.md`（T0 首份，含 4 问） | ✅ |
+| 镜像机制 | `tools/mirror-core.sh` + `.github/workflows/mirror-core.yml` | ✅ |
+| 基准环境 | `docker/bench/Dockerfile` + `docs/dev/bench-machine.md` | ✅ |
+| 字体清单 | `assets/fonts/FONTS.md`（sha256 待 D1 填） | ⏳ |
+| 覆盖率基线 | — | ⏳ 待跑（`cargo llvm-cov` 未安装） |
+| `templates/` `rules/` `fuzz/` `bench/corpus/` | — | ⏳ 随 M1 落地 |
+
+## 六、开工前三天的动作（可直接执行）
+
+1. **D1**：下载三套字体 → `assets/fonts/`，填 sha256，跑 `shasum -c SHA256SUMS`
+2. **D1**：`cargo add skrifa --package matia-core`（**第一个第三方依赖**，同时演练 `cargo deny` 与许可审查）
+3. **D2**：按 `docs/spike/pre-spike-plan.md` 的第 2 天任务，读出"永"的 advance 与 fonttools 对拍
+
+> 三天后如果 S1 过不了，**立刻停下来重估架构**，不要硬推。

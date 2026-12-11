@@ -56,6 +56,25 @@ jobs:
             out/*.log
           if-no-files-found: ignore
 
+  dco:
+    name: DCO（外部贡献者必须签署）
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.user.login != github.repository_owner }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: 检查每个提交是否带 Signed-off-by
+        run: |
+          BASE="${{ github.event.pull_request.base.sha }}"
+          HEAD="${{ github.event.pull_request.head.sha }}"
+          missing=0
+          for c in $(git rev-list "$BASE".."$HEAD"); do
+            if ! git log -1 --format=%B "$c" | grep -q '^Signed-off-by: '; then
+              echo "❌ 提交 $c 缺少 Signed-off-by（用 git commit -s）"; missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] && echo "✅ 所有提交均已签署 DCO"
+          exit $missing
   gates:
     name: G5+G6+G7+G8（骨架可跑）
     runs-on: ubuntu-latest

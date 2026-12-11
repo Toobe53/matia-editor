@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Matia Authors
 //! Matia 排版引擎（开源 Apache-2.0）。
 //!
 //! 只做计算，不做 IO、不依赖 UI。上层（presenter / 壳）负责喂数据。

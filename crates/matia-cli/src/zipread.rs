@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Proprietary
+// Copyright 2026 The Matia Authors. All rights reserved.
 //! 最小 zip 读取（无外部依赖）。
 //!
 //! 设计约束（开发规范 §3）：**任何输入都不得 panic**，畸形输入返回 `Err`。

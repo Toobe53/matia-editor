@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Matia Authors
 //! Knuth-Plass 断行（整数版）
 //!
 //! 约束（ADR-0002）：本模块**不得出现 f32/f64**，比例一律用千分比整数。

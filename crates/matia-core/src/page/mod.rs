@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Matia Authors
 //! 分页层（ADR-0001）：孤行/寡行、跨页表格、浮动体、栏平衡。
 #![deny(missing_docs)]
 

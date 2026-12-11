@@ -1,0 +1,28 @@
+# 变更日志（Changelog）
+
+格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；版本号遵循语义化版本。
+
+## [Unreleased]
+
+### Added
+- 整数版 Knuth-Plass 断行（`crates/matia-core/src/line/kp.rs`），含逐级宽容度与应急断行
+- `matia lines` 子命令：直接观察断行结果与 badness
+- G2b 静态规则门：禁 `f64`（line/page）、禁 `unwrap/expect/panic!/println!`（core）、禁 `unsafe`、禁裸 `Box::leak`
+- 差分测试链路（`tools/diff-xelatex.sh`，含 `--self-test`）与语料说明 `bench/oracle/README.md`
+- 13 条 ADR、开发手册（入门/日常）、架构图（Mermaid + ASCII）、开发规范（13 组正反例）
+
+### Changed
+- `panic` 策略：`abort` → `unwind` + 分离调试符号（ADR-0009）
+- FFI 帧协议：全局静态量 → 按 handle 隔离（ADR-0010）
+- 命令表从"每次调用泄漏"改为 `OnceLock` 单次初始化
+
+### Fixed
+- zip 解析器在畸形输入上 panic（20 处裸索引）
+- 文档反序列化静默丢字段（父下标非法时变根节点）
+- `undo` 语义错误（弹出后又压回，等于没有撤销）
+- PDF 输出含非 ASCII 字节且每次导出字节不同（破坏确定性）
+
+## [0.1.0] - 2026-12-11
+
+### Added
+- 仓库骨架：5 个 crate + 55 个测试 + 8 道质量门 + 5 个 CI 工作流

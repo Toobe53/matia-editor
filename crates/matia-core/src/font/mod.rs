@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Matia Authors
 //! 字体层（ADR-0001）：run 切分、shaping 骨架、字体缺失判定、子集覆盖。
 #![deny(missing_docs)]
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Proprietary
+// Copyright 2026 The Matia Authors. All rights reserved.
 //! PDF 导出的稳健性：确定性 + ASCII 安全（ADR-0002 / ADR-0011）。
 
 #[path = "../src/pdfwrite.rs"]

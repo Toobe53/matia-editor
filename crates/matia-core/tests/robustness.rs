@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Matia Authors
 //! 稳健性测试：畸形输入**不得 panic**（开发规范 §3；fuzz 的廉价替代）。
 //!
 //! 为什么不用 cargo-fuzz：本阶段要的是"CI 每次都能跑、无外部依赖"的护栏；

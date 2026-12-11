@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Matia Authors
 //! 导出层（PDF / SVG / tex）—— 骨架：先落"导出计划"，真实写文件在 M1。
 #![deny(missing_docs)]
 

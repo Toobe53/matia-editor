@@ -1,0 +1,12 @@
+Matia
+Copyright 2026 The Matia Authors
+
+本产品包含或依赖以下第三方组件，其许可如下（完整清单见每个 crate 的 Cargo.toml 与
+`cargo deny check licenses` 的输出）：
+
+- crates/matia-core 以 Apache License 2.0 发布（本文件所在仓库的许可证）。
+- 其余 crate（matia-presenter / matia-ffi / matia-cli / matia-i18n / shells/*）
+  为商业许可，保留所有权利，不随开源仓库分发。
+- 字体：仅使用 SIL Open Font License 1.1 / Apache-2.0 字体，来源见 assets/fonts/FONTS.md。
+
+本项目不使用 HarfBuzz / rustybuzz / harfrust / swash（见 docs/adr/0001）。

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Matia Authors
 //! 几何与定点数（ADR-0002）：所有排版长度用 1/1000pt 的 `i32`。
 #![deny(missing_docs)]
 

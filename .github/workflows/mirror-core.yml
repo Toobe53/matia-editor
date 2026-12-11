@@ -1,0 +1,24 @@
+name: mirror-core
+
+# 把 crates/matia-core 镜像到公开仓（ADR-0007 / 开工决策 H2）
+on:
+  schedule:
+    - cron: '0 19 * * 1'   # 每周一 03:00（北京时间）
+  release:
+    types: [published]
+  workflow_dispatch:
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    if: ${{ secrets.CORE_MIRROR_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: 配置远端
+        run: |
+          git remote add core-public "https://x-access-token:${{ secrets.CORE_MIRROR_TOKEN }}@github.com/${{ secrets.CORE_MIRROR_REPO }}.git"
+      - name: dry-run 检查（先确认没有商业代码混入）
+        run: bash tools/mirror-core.sh
+      - name: 推送
+        run: MIRROR_REMOTE=core-public bash tools/mirror-core.sh --push

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Proprietary
+// Copyright 2026 The Matia Authors. All rights reserved.
 //! Matia 命令行（M1 的验收工具）。
 //!
 //! 子命令：`build` / `dump-doc` / `verify` / `bench-check` / `gates`

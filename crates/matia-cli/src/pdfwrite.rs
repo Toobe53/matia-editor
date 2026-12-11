@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Proprietary
+// Copyright 2026 The Matia Authors. All rights reserved.
 //! 最小 PDF 写出器（骨架：只写一页 ASCII 文本，用于打通导出链路）。
 #![allow(dead_code)]
 

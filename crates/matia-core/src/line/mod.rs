@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Matia Authors
 //! 断行层（ADR-0001/0002）：避头尾、标点挤压、中西文间距、Knuth-Plass 断行。
 //!
 //! 本模块禁止 `f32`/`f64`（由 G2b 静态检查）。

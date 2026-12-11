@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Matia Authors
 //! 合规检查（规则库骨架）。
 #![deny(missing_docs)]
 
