@@ -67,7 +67,7 @@ ratex = "0.0.1"   # RaTeX - placeholder
 | 周报 | `docs/weekly/2026-W50.md`（T0 首份，含 4 问） | ✅ |
 | 镜像机制 | `tools/mirror-core.sh` + `.github/workflows/mirror-core.yml` | ✅ |
 | 基准环境 | `docker/bench/Dockerfile` + `docs/dev/bench-machine.md` | ✅ |
-| 字体清单 | `assets/fonts/FONTS.md`（sha256 待 D1 填） | ⏳ |
+| 字体清单 | `assets/fonts/FONTS.md`（宋/黑已入库并填 sha256，走 Git LFS） | ✅ 2/3（霞鹜文楷待补） |
 | 覆盖率基线 | — | ⏳ 待跑（`cargo llvm-cov` 未安装） |
 | `templates/` `rules/` `fuzz/` `bench/corpus/` | — | ⏳ 随 M1 落地 |
 

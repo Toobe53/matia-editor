@@ -6,3 +6,4 @@ license.workspace = true
 description = "Matia 排版引擎（排版/断行/字体/导出）"
 
 [dependencies]
+skrifa = "0.50"

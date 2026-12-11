@@ -5,6 +5,10 @@
 ## [Unreleased]
 
 ### Added
+- 首个第三方依赖 `skrifa 0.50`（只读 OpenType 表，不做 shaping）
+- 字体资产：思源宋体 SC + 思源黑体 SC（OFL-1.1，Git LFS 管理，SHA256SUMS 校验）
+- `tools/font_probe`（example）：读真实字形度量；`tools/ttf-metrics.py`：独立的第二实现，用于交叉验证
+- `tools/fetch-fonts.sh`：多源拉取字体（github → jsdelivr → npm 镜像提示），快速失败
 - 整数版 Knuth-Plass 断行（`crates/matia-core/src/line/kp.rs`），含逐级宽容度与应急断行
 - `matia lines` 子命令：直接观察断行结果与 badness
 - G2b 静态规则门：禁 `f64`（line/page）、禁 `unwrap/expect/panic!/println!`（core）、禁 `unsafe`、禁裸 `Box::leak`
