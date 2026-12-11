@@ -1,4 +1,5 @@
 //! 五语言文案（PRD §20）。缺键在**构建期**暴露，不在运行期回退。
+#![deny(unsafe_code)] // 开发规范 §8：默认禁止 unsafe（FFI 层除外）
 #![deny(missing_docs)]
 
 /// 支持的语言。

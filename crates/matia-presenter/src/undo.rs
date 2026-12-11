@@ -40,19 +40,25 @@ impl UndoStack {
             _ => self.human.push(p),
         }
     }
-    /// 撤销最近一次人类改动。
-    pub fn undo_human(&mut self) -> Option<&Patch> {
-        self.human.pop().map(|p| {
-            self.human.push(p);
-            self.human.last().unwrap()
-        })
+    /// 撤销最近一次人类改动：**弹出**并返回该 patch（调用方应回滚到 `before`）。
+    pub fn undo_human(&mut self) -> Option<Patch> {
+        self.human.pop()
     }
-    /// 撤销最近一次 AI 改动。
-    pub fn undo_ai(&mut self) -> Option<&Patch> {
-        self.ai.pop().map(|p| {
-            self.ai.push(p);
-            self.ai.last().unwrap()
-        })
+    /// 重做：把之前弹出的 patch 重新压入。
+    pub fn redo_human(&mut self, p: Patch) {
+        self.human.push(p);
+    }
+    /// 查看栈顶（不弹出）。
+    pub fn peek_human(&self) -> Option<&Patch> {
+        self.human.last()
+    }
+    /// 撤销最近一次 AI 改动：**弹出**并返回该 patch。
+    pub fn undo_ai(&mut self) -> Option<Patch> {
+        self.ai.pop()
+    }
+    /// 查看 AI 栈顶（不弹出）。
+    pub fn peek_ai(&self) -> Option<&Patch> {
+        self.ai.last()
     }
     /// 人类栈深度。
     pub fn human_len(&self) -> usize {
@@ -115,8 +121,12 @@ mod tests {
         });
         assert_eq!(s.human_len(), 1);
         assert_eq!(s.ai_len(), 1);
-        assert!(s.undo_ai().is_some());
-        assert_eq!(s.ai_len(), 1);
+        let popped = s.undo_ai().expect("AI 栈非空");
+        assert_eq!(popped.source, PatchSource::Ai("model-x".into()));
+        assert_eq!(s.ai_len(), 0, "撤销必须真正弹出");
+        s.redo_human(popped);
+        assert_eq!(s.human_len(), 2, "重做后进入人类栈");
+        assert!(s.peek_human().is_some());
     }
 
     fn op_ok(d: &Tree) -> Result<Tree, String> {

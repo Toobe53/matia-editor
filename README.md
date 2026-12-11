@@ -2,7 +2,7 @@
 
 > 一个"会自己排版"的文档编辑器：你只管写字，版面由引擎算；同一份文档在电脑、平板、手机上打开，排出来一模一样，导出能直接送印刷厂。
 
-**当前状态**：仓库骨架可编译、可测试、8 道质量门可运行（35 个测试全绿）。真实排版在 M1 实现。
+**当前状态**：仓库骨架可编译、可测试、8 道质量门可运行（49 个测试全绿）。真实排版在 M1 实现。
 
 ---
 
@@ -10,7 +10,7 @@
 
 ```bash
 cargo build
-cargo test --workspace                    # 35 个测试
+cargo test --workspace                    # 49 个测试
 ./target/debug/matia-cli build bench/b1-stress-book/book.mta -o out/b1.pdf
 ./target/debug/matia-cli dump-doc bench/b1-stress-book/book.mta -o out/b1.canonical
 ./target/debug/matia-cli verify out/b1.canonical --check all
@@ -23,6 +23,7 @@ cargo fmt --all --check                                            # G1
 cargo clippy --workspace --all-targets -- -D warnings              # G2
 cargo deny check licenses advisories bans                          # G3（需先安装 cargo-deny）
 cargo test --workspace                                             # G4
+bash tools/check-code-rules.sh                                     # G2b 项目自有静态规则
 bash tools/check-verify-list.sh                                    # G5 必须验证清单
 bash tools/diff-xelatex.sh --self-test                             # G6 差分（无 TeX 时自测）
 bash tools/check-baseline.sh                                       # G7 视觉基线（无基线时 SKIP）
@@ -41,7 +42,7 @@ crates/matia-i18n/        五语言文案（zh-Hans/en/ja/ko/ar）
 
 tools/                    G5–G8 与符号还原脚本
 docs/adr/                 13 条架构决策记录
-docs/verify/              10 份"必须验证清单"（35 条不变量）
+docs/verify/              11 份"必须验证清单"（49 条不变量）
 bench/b1-stress-book/     B1 压力书样本（.mta）
 bench/oracle/             差分测试语料（.tex）
 baselines/                视觉基线（只能人工批准）

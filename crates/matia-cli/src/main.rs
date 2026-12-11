@@ -2,6 +2,7 @@
 //!
 //! 子命令：`build` / `dump-doc` / `verify` / `bench-check` / `gates`
 
+#![deny(unsafe_code)] // 开发规范 §8：默认禁止 unsafe（FFI 层除外）
 mod pdfwrite;
 mod zipread;
 
@@ -56,10 +57,12 @@ fn cmd_build(args: &[String]) -> ExitCode {
         eprintln!("MT-1001 不是有效的 .mta（zip）容器");
         return ExitCode::FAILURE;
     }
-    let manifest = zipread::read_entry(&bytes, "manifest.json");
-    let title = match manifest {
-        Some(m) => extract_json_str(&m, "\"title\"").unwrap_or_else(|| "Matia 文档".into()),
-        None => "Matia 文档".into(),
+    let title = match zipread::read_entry(&bytes, "manifest.json") {
+        Ok(m) => extract_json_str(&m, "\"title\"").unwrap_or_else(|| "Matia 文档（未命名）".into()),
+        Err(e) => {
+            eprintln!("MT-1001 读取 manifest.json 失败：{e}（按未命名文档处理）");
+            "Matia 文档（未命名）".into()
+        }
     };
     let body = [
         "skeleton build：真实排版在 M1 实现".to_string(),
@@ -96,9 +99,9 @@ fn cmd_dump_doc(args: &[String]) -> ExitCode {
         }
     };
     let content = match zipread::read_entry(&bytes, "content.canonical") {
-        Some(c) => c,
-        None => {
-            eprintln!("MT-1001 缺少 content.canonical（骨架阶段用规范化文本代替 JSON）");
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("MT-1001 无法读取 content.canonical：{e}");
             return ExitCode::FAILURE;
         }
     };
@@ -183,14 +186,15 @@ fn cmd_verify(args: &[String]) -> ExitCode {
         failures += 1;
     }
 
-    // 检查 4：标题必须有正文字号（示例规则）
+    // 检查 4：文档必须至少有一个标题节点（否则"标题样式"规则无从谈起）
     total += 1;
-    let heading_ok = matia_core::verify::rule_heading_style(
-        matia_core::geom::Length::from_pt(16),
-        matia_core::geom::Length::from_pt(16),
-    )
-    .is_none();
-    report(heading_ok, "heading.font", "章标题字号不符");
+    let heading_count = text.lines().filter(|l| l.contains("\tHeading\t")).count();
+    let heading_ok = heading_count > 0;
+    report(
+        heading_ok,
+        "heading.present",
+        "文档没有任何 Heading 节点（无法校验章标题样式）",
+    );
     if !heading_ok {
         failures += 1;
     }
@@ -270,6 +274,9 @@ fn cmd_bench_check(args: &[String]) -> ExitCode {
 fn cmd_gates() -> ExitCode {
     println!("G1 fmt        cargo fmt --all --check");
     println!("G2 clippy     cargo clippy --workspace --all-targets -- -D warnings");
+    println!(
+        "G2b 静态规则  bash tools/check-code-rules.sh（禁 f64/禁 unwrap/禁 unsafe/禁裸 leak）"
+    );
     println!("G3 deny       cargo deny check licenses advisories bans");
     println!("G4 test       cargo test --workspace --all-features");
     println!("G5 verify     ./tools/check-verify-list.sh");

@@ -21,13 +21,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: G3 cargo-deny（未安装则跳过并在日志说明）
-        run: |
-          if cargo install --list | grep -q cargo-deny; then
-            cargo deny check licenses advisories bans
-          else
-            echo "cargo-deny 未安装：本 step 跳过（首次启用需 30 秒安装）"
-          fi
+      - name: G2b 静态规则（禁 f64 / 禁 unwrap / 禁 unsafe / 禁裸 leak）
+        run: bash tools/check-code-rules.sh
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: G3 许可与安全审计（必须真正执行，不允许静默跳过）
+        run: cargo deny check licenses advisories bans
 
   test:
     name: G4 test (${{ matrix.os }})

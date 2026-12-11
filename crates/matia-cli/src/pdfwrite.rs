@@ -22,6 +22,8 @@ pub fn one_page_pdf(title: &str, body: &[&str]) -> Vec<u8> {
         format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), content),
     ];
 
+    // 不写 /CreationDate 与 /ID：否则每次导出字节都不同，破坏确定性
+    // （ADR-0002 / ADR-0011 的第 1 层"逐字节比较"）。
     let mut out: Vec<u8> = Vec::new();
     out.extend_from_slice(b"%PDF-1.4\n");
     let mut offsets = Vec::new();
@@ -47,8 +49,19 @@ pub fn one_page_pdf(title: &str, body: &[&str]) -> Vec<u8> {
     out
 }
 
+/// 只保留可打印 ASCII：非 ASCII 与不可见字符替换为 `?`。
+///
+/// 原因：`/BaseFont /Helvetica` 只支持 ASCII 编码；把 UTF-8 字节直接塞进 PDF
+/// 字符串会产出非法文件（部分阅读器画成乱码或直接拒开）。
+pub fn sanitize_ascii(s: &str) -> String {
+    s.chars()
+        .map(|c| if (' '..='~').contains(&c) { c } else { '?' })
+        .collect()
+}
+
 fn escape(s: &str) -> String {
-    s.replace('\\', r"\\")
+    sanitize_ascii(s)
+        .replace('\\', r"\\")
         .replace('(', r"\(")
         .replace(')', r"\)")
 }

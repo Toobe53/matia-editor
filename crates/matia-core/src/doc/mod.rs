@@ -67,11 +67,30 @@ impl Tree {
             if f.len() != 4 {
                 return Err(format!("节点行格式错误: {line}"));
             }
+            // 严格解析：任何字段不合法都必须报错，不得静默丢数据（开发规范 §3）
+            let parent = if f[2] == "-" {
+                None
+            } else {
+                Some(
+                    f[2].parse::<usize>()
+                        .map_err(|_| format!("父节点下标非法: {}", f[2]))?,
+                )
+            };
+            let unknown = match f[3] {
+                "0" => false,
+                "1" => true,
+                other => return Err(format!("unknown 字段非法: {other}")),
+            };
+            if let Some(p) = parent {
+                if p >= nodes.len() {
+                    return Err(format!("父节点下标越界: {p}"));
+                }
+            }
             nodes.push(Node {
                 id: f[0].to_string(),
                 kind: f[1].to_string(),
-                parent: if f[2] == "-" { None } else { f[2].parse().ok() },
-                unknown: f[3] == "1",
+                parent,
+                unknown,
             });
         }
         Ok(Tree {
@@ -139,6 +158,18 @@ mod tests {
             .nodes
             .iter()
             .any(|n| n.kind == "FutureNode" && n.unknown));
+    }
+
+    #[test]
+    fn test_doc_rejects_malformed_fields() {
+        // 父节点下标非法
+        assert!(Tree::from_canonical("format_version\t2\n a-0001\tText\tXX\t0\n").is_err());
+        // 父节点下标越界
+        assert!(Tree::from_canonical("format_version\t2\n a-0001\tText\t5\t0\n").is_err());
+        // unknown 字段非法
+        assert!(Tree::from_canonical("format_version\t2\n a-0001\tText\t-\t7\n").is_err());
+        // 字段数不对
+        assert!(Tree::from_canonical("format_version\t2\n bad line\n").is_err());
     }
 
     #[test]

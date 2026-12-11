@@ -495,12 +495,13 @@ echo "已更新基线，请把 baselines/ 与 MANIFEST.sha256 一起提交"
 
 ---
 
-## 7. 质量门（8 道，合入前必须全绿）
+## 7. 质量门（8 道 + G2b 子项，合入前必须全绿）
 
 | # | 门 | 命令 | 不通过的后果 |
 |---|---|---|---|
 | G1 | 格式 | `cargo fmt --all --check` | 阻断 |
 | G2 | 静态检查 | `cargo clippy --workspace --all-targets -- -D warnings` | 阻断 |
+| **G2b** | **项目自有静态规则** | `bash tools/check-code-rules.sh`（禁 `f64` in line/page、禁 `unwrap/expect/panic!/println!` in core、禁 `unsafe`、禁裸 `Box::leak`） | 阻断 |
 | G3 | 许可与安全 | `cargo deny check licenses advisories bans` | 阻断 |
 | G4 | 单元 + 集成测试 | `cargo test --workspace --all-features` | 阻断 |
 | G5 | **必须验证清单** | `./tools/check-verify-list.sh`（清单每条都有同名测试） | 阻断（〔ED25〕） |
