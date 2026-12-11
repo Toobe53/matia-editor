@@ -26,7 +26,8 @@ cargo deny check licenses advisories bans                          # G3（需先
 cargo test --workspace                                             # G4
 bash tools/check-code-rules.sh                                     # G2b 项目自有静态规则
 bash tools/check-verify-list.sh                                    # G5 必须验证清单
-bash tools/diff-xelatex.sh --self-test                             # G6 差分（无 TeX 时自测）
+bash tools/diff-xelatex.sh --self-test                             # G6 链路自测（不需要 TeX）
+bash tools/diff-xelatex.sh bench/oracle/plain-latin.tex out/b1.pdf  # G6 真实差分（需 xelatex + poppler）
 bash tools/check-baseline.sh                                       # G7 视觉基线（无基线时 SKIP）
 ./target/debug/matia-cli bench-check out/bench.env                  # G8 性能绝对阈值
 ```

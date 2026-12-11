@@ -200,3 +200,36 @@
 | 拉丁字宽用 `0.5em` 常数近似 | 断行结果与真实字体度量有偏差，G6 差分目前只能自测 | M1（接 `font` 层度量） |
 | 无 fitness class / 两遍扫描 | 极少数段落的美观度不如 TeX | 视需要 |
 | 无 `\emergencystretch` 等价物 | 极窄栏会出现 underfull 行（badness 10000） | 可参数化 |
+
+---
+
+## 八、G6 差分测试：从"永远 SKIP"变成"真实测量"
+
+装好 poppler（`brew install poppler`）后，第一次真正跑通 G6：
+
+```
+$ bash tools/diff-xelatex.sh bench/oracle/plain-latin.tex out/b1.pdf
+oracle 行数=8  matia 行数=6  相同行=1  一致率=12.50%
+❌ 低于阈值（允许不一致 ≤ 2.0%）
+退出码 = 1
+```
+
+**对照组（证明脚本本身没错）**：
+
+```
+$ bash tools/line-diff.sh oracle.txt oracle.txt
+oracle 行数=8  matia 行数=8  相同行=8  一致率=100.00%
+✅ 通过
+```
+
+所以 **12.5% 是一个真实测量结果，不是脚本 bug**：当前 `matia build` 输出的是骨架 PDF（一页 ASCII 摘要），并非按 `.mta` 内容排版的结果。G6 现在能在"引擎真排版之后"正确拦住问题——这正是它存在的意义。
+
+### 让 G6 变绿的三步（依赖顺序，已写入 `bench/oracle/README.md`）
+
+| # | 需要什么 | 依赖 | 当前状态 |
+|---|---|---|---|
+| 1 | 引擎真排版（`page` + `render` 出真页面） | M1 | 未开始（骨架只写一页摘要） |
+| 2 | 字体度量一致（读 hmtx，替代 `0.5em` 常数） | M1 `font` 层 | 未开始 |
+| 3 | 连字（Liang 算法 + 词典） | M1 | 未开始 |
+
+**结论**：G6 现在从"装饰"变成"会红的门"。它红得对——红在"引擎还没做完"，而不是"门写错了"。
