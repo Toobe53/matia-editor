@@ -1,0 +1,385 @@
+//! Knuth-Plass 断行（整数版）
+//!
+//! 约束（ADR-0002）：本模块**不得出现 f32/f64**，比例一律用千分比整数。
+//!
+//! 与 TeX 的差异（落在 ADR-0012 的范围内）：
+//! - 不做连字（无词典），`flagged` 断点暂不产生
+//! - 不做 fitness class 与两遍扫描（简化版，复杂度 O(n·active)）
+#![deny(missing_docs)]
+
+use crate::geom::Length;
+
+/// 断行项。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item {
+    /// 不可断的盒子
+    Box {
+        /// 宽度
+        width: Length,
+    },
+    /// 可伸可缩的胶（胶后通常是合法断点）
+    Glue {
+        /// 自然宽度
+        width: Length,
+        /// 可伸展量
+        stretch: Length,
+        /// 可收缩量
+        shrink: Length,
+    },
+    /// 惩罚点：`cost >= INF_PENALTY` 表示禁止在此断
+    Penalty {
+        /// 附加宽度（一般为 0）
+        width: Length,
+        /// 惩罚值（负数表示"鼓励在此断"）
+        cost: i32,
+        /// 是否为带连字符的断点
+        flagged: bool,
+    },
+}
+
+/// 禁止断行的惩罚值。
+pub const INF_PENALTY: i32 = 10_000;
+
+/// underfull 的 badness（TeX 用 10000 表示"太松但可接受"）。
+const UNDERFULL_BADNESS: i64 = 10_000;
+
+/// 行的基础惩罚（TeX 的 `\linepenalty`）。
+const LINE_PENALTY: i64 = 10;
+
+/// 一次断行的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Break {
+    /// 断点所在的项下标（该行在 `item` 之前结束）
+    pub item: usize,
+    /// 该行伸缩比（千分比，正=拉伸，负=压缩）
+    pub ratio_permille: i32,
+    /// 该行 badness（0 最好）
+    pub badness: i64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Node {
+    item: usize,
+    prev: Option<usize>,
+    demerits: i64,
+    flagged: bool,
+}
+
+/// 三种行状态（对应 TeX 的 fit / loose-overfull / underfull 判定）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fit {
+    /// 可以排（ratio 可能为负）
+    Ok(i64),
+    /// 内容超宽：压缩超过可缩量，或根本没有可缩量
+    Overfull,
+    /// 内容偏窄但没有可伸量（一般出现在文末最后一行）
+    NoStretch,
+}
+
+fn classify(natural: i64, stretch: i64, shrink: i64, width: i64) -> Fit {
+    let deficit = width - natural;
+    if deficit >= 0 {
+        if stretch <= 0 {
+            if deficit == 0 {
+                Fit::Ok(0)
+            } else {
+                Fit::NoStretch
+            }
+        } else {
+            Fit::Ok(deficit.saturating_mul(1000) / stretch)
+        }
+    } else if shrink <= 0 {
+        Fit::Overfull
+    } else {
+        let r = deficit.saturating_mul(1000) / shrink;
+        if r < -1000 {
+            Fit::Overfull
+        } else {
+            Fit::Ok(r)
+        }
+    }
+}
+
+/// badness：`|r| = 1000`（正好伸缩 100%）对应 TeX 的 badness 100。
+fn badness(ratio_permille: i64) -> i64 {
+    let r = ratio_permille.unsigned_abs().min(20_000) as i64;
+    r.saturating_mul(r).saturating_mul(r) / 10_000_000
+}
+
+/// 前缀和（宽度/伸展/收缩）。
+struct Prefixes {
+    w: Vec<i64>,
+    s: Vec<i64>,
+    h: Vec<i64>,
+}
+
+impl Prefixes {
+    fn build(items: &[Item]) -> Self {
+        let n = items.len();
+        let mut w = vec![0i64; n + 1];
+        let mut s = vec![0i64; n + 1];
+        let mut h = vec![0i64; n + 1];
+        for (i, it) in items.iter().enumerate() {
+            let (iw, is, ih) = match *it {
+                Item::Box { width } => (width.0 as i64, 0, 0),
+                Item::Glue {
+                    width,
+                    stretch,
+                    shrink,
+                } => (width.0 as i64, stretch.0 as i64, shrink.0 as i64),
+                Item::Penalty { width, .. } => (width.0 as i64, 0, 0),
+            };
+            w[i + 1] = w[i] + iw;
+            s[i + 1] = s[i] + is;
+            h[i + 1] = h[i] + ih;
+        }
+        Self { w, s, h }
+    }
+    fn natural(&self, from: usize, to: usize) -> i64 {
+        self.w[to] - self.w[from]
+    }
+    fn stretch(&self, from: usize, to: usize) -> i64 {
+        self.s[to] - self.s[from]
+    }
+    fn shrink(&self, from: usize, to: usize) -> i64 {
+        self.h[to] - self.h[from]
+    }
+}
+
+/// 断点之后那一行的起始项：若断在胶上，胶被丢弃（TeX 行为）。
+fn line_start(items: &[Item], break_item: usize) -> usize {
+    match items.get(break_item) {
+        Some(Item::Glue { .. }) => break_item + 1,
+        _ => break_item,
+    }
+}
+
+fn legal_break(items: &[Item], i: usize) -> bool {
+    match items.get(i) {
+        Some(Item::Penalty { cost, .. }) => *cost < INF_PENALTY,
+        Some(Item::Glue { .. }) => matches!(items.get(i + 1), Some(Item::Box { .. })),
+        _ => false,
+    }
+}
+
+fn penalty_of(items: &[Item], i: usize) -> i64 {
+    match items[i] {
+        Item::Penalty { cost, .. } => cost as i64,
+        _ => 0,
+    }
+}
+
+fn flagged_of(items: &[Item], i: usize) -> bool {
+    matches!(items[i], Item::Penalty { flagged: true, .. })
+}
+
+/// Knuth-Plass 主循环：返回最优断点序列；走不到文末则返回空（交由上层应急处理）。
+pub fn break_items(items: &[Item], line_width: Length, tolerance_permille: i32) -> Vec<Break> {
+    let n = items.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let width = (line_width.0 as i64).max(1);
+    let tol = tolerance_permille as i64;
+    let px = Prefixes::build(items);
+
+    // nodes[0] 是虚拟起点（item 0），active 存节点下标
+    let mut nodes: Vec<Node> = vec![Node {
+        item: 0,
+        prev: None,
+        demerits: 0,
+        flagged: false,
+    }];
+    let mut active: Vec<usize> = vec![0];
+    let terminal = n - 1;
+
+    for j in 0..n {
+        if !legal_break(items, j) {
+            continue;
+        }
+        let cost = penalty_of(items, j);
+        let flagged = flagged_of(items, j);
+
+        let mut best: Option<(i64, usize)> = None;
+        let mut next_active: Vec<usize> = Vec::with_capacity(active.len());
+
+        for &ai in &active {
+            let a = nodes[ai];
+            if a.item >= j {
+                next_active.push(ai);
+                continue;
+            }
+            let from = line_start(items, a.item);
+            if from >= j {
+                next_active.push(ai);
+                continue;
+            }
+            let natural = px.natural(from, j);
+            let stretch = px.stretch(from, j);
+            let shrink = px.shrink(from, j);
+
+            match classify(natural, stretch, shrink, width) {
+                Fit::Overfull => { /* 节点退休：这一行怎么都塞不下 */ }
+                Fit::NoStretch => {
+                    // 内容偏窄且无可伸量：TeX 记为 underfull（badness 10000）。
+                    // 允许它成立，否则窄栏（如 40pt 排 25pt 的词）会完全无解。
+                    next_active.push(ai);
+                    if cost < INF_PENALTY as i64 {
+                        let dem = a.demerits + (LINE_PENALTY + UNDERFULL_BADNESS).pow(2);
+                        if best.map(|(bd, _)| dem < bd).unwrap_or(true) {
+                            best = Some((dem, ai));
+                        }
+                    }
+                }
+                Fit::Ok(ratio) => {
+                    next_active.push(ai);
+                    if ratio > tol || cost >= INF_PENALTY as i64 {
+                        continue;
+                    }
+                    let mut dem = a.demerits + (LINE_PENALTY + badness(ratio)).pow(2);
+                    if cost != 0 && cost.abs() < INF_PENALTY as i64 {
+                        dem += cost.pow(2);
+                    }
+                    if flagged && a.flagged {
+                        dem += 3000;
+                    }
+                    if best.map(|(bd, _)| dem < bd).unwrap_or(true) {
+                        best = Some((dem, ai));
+                    }
+                }
+            }
+        }
+
+        active = next_active;
+
+        if let Some((dem, ai)) = best {
+            nodes.push(Node {
+                item: j,
+                prev: Some(ai),
+                demerits: dem,
+                flagged,
+            });
+            active.push(nodes.len() - 1);
+        }
+    }
+
+    let Some(final_idx) = active
+        .iter()
+        .copied()
+        .filter(|&i| nodes[i].item > 0)
+        .max_by_key(|&i| nodes[i].item)
+    else {
+        return Vec::new();
+    };
+    if nodes[final_idx].item < terminal {
+        return Vec::new(); // 没能排到文末
+    }
+
+    let mut items_break: Vec<usize> = Vec::new();
+    let mut cur = Some(final_idx);
+    while let Some(i) = cur {
+        if i == 0 {
+            break;
+        }
+        items_break.push(nodes[i].item);
+        cur = nodes[i].prev;
+    }
+    items_break.reverse();
+
+    let mut out = Vec::new();
+    let mut from = 0usize;
+    for item in items_break {
+        let start = if from == 0 {
+            line_start(items, 0)
+        } else {
+            line_start(items, from)
+        };
+        if item <= start {
+            continue;
+        }
+        let fit = classify(
+            px.natural(start, item),
+            px.stretch(start, item),
+            px.shrink(start, item),
+            width,
+        );
+        let (ratio, bad) = match fit {
+            Fit::Ok(r) => (r, badness(r)),
+            Fit::NoStretch => (1000, UNDERFULL_BADNESS),
+            Fit::Overfull => (-1000, UNDERFULL_BADNESS),
+        };
+        out.push(Break {
+            item,
+            ratio_permille: ratio as i32,
+            badness: bad,
+        });
+        from = item;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn boxed(w: i32) -> Item {
+        Item::Box {
+            width: Length::from_pt(w),
+        }
+    }
+    fn glue(w: i32, st: i32, sh: i32) -> Item {
+        Item::Glue {
+            width: Length::from_pt(w),
+            stretch: Length::from_pt(st),
+            shrink: Length::from_pt(sh),
+        }
+    }
+    fn pen(cost: i32) -> Item {
+        Item::Penalty {
+            width: Length::ZERO,
+            cost,
+            flagged: false,
+        }
+    }
+
+    #[test]
+    fn test_kp_simple_two_lines() {
+        // 10pt 盒子 + 2.5pt 胶，行宽 25pt → 每行两个盒子
+        let items = vec![
+            boxed(10),
+            glue(2, 2, 1),
+            boxed(10),
+            glue(2, 2, 1),
+            boxed(10),
+            glue(2, 2, 1),
+            boxed(10),
+            glue(0, 0, 0),
+            pen(-INF_PENALTY),
+        ];
+        let br = break_items(&items, Length::from_pt(25), 3000);
+        assert!(!br.is_empty(), "应能断行");
+        assert_eq!(br.last().unwrap().item, items.len() - 1, "必须排到文末");
+    }
+
+    #[test]
+    fn test_kp_overfull_returns_empty() {
+        // 单个 100pt 盒子放不进 25pt 行 → 无法排，返回空
+        let items = vec![boxed(100), glue(0, 0, 0), pen(-INF_PENALTY)];
+        assert!(break_items(&items, Length::from_pt(25), 3000).is_empty());
+    }
+
+    #[test]
+    fn test_kp_forbidden_break_is_respected() {
+        // 中间用 INF 惩罚点禁止断行 → 只能一行装下两个盒子
+        let items = vec![
+            boxed(10),
+            pen(INF_PENALTY),
+            boxed(10),
+            glue(0, 0, 0),
+            pen(-INF_PENALTY),
+        ];
+        let br = break_items(&items, Length::from_pt(25), 3000);
+        assert_eq!(br.len(), 1, "禁止断点处不得断行（整段应在文末一次断开）");
+        assert_eq!(br[0].item, items.len() - 1);
+    }
+}

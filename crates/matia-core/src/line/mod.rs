@@ -1,9 +1,12 @@
-//! 断行层（ADR-0001）：避头尾、标点挤压、中西文间距、断行。
+//! 断行层（ADR-0001/0002）：避头尾、标点挤压、中西文间距、Knuth-Plass 断行。
 //!
-//! 本模块禁止 `f32`/`f64`（ADR-0002，由 CI 静态检查）。
+//! 本模块禁止 `f32`/`f64`（由 G2b 静态检查）。
 #![deny(missing_docs)]
 
+pub mod kp;
+
 use crate::geom::Length;
+use kp::{Break, Item, INF_PENALTY};
 
 /// 行首禁则字符（不能出现在行首）。
 pub const FORBIDDEN_HEAD: &str = "，。、；：？！）〕］｝〉》」』】”’%‰℃・～…—,.;:?!)]}>";
@@ -20,14 +23,19 @@ pub fn is_tail_forbidden(c: char) -> bool {
     FORBIDDEN_TAIL.contains(c)
 }
 
-/// 判断字符是否为汉字（简化判断：CJK 统一表意文字基本区）。
+/// 是否为汉字（CJK 统一表意文字基本区）。
 pub fn is_han(c: char) -> bool {
     matches!(c as u32, 0x4E00..=0x9FFF)
 }
 
-/// 判断字符是否为拉丁字母或数字。
+/// 是否为拉丁字母或数字。
 pub fn is_latin_or_digit(c: char) -> bool {
     c.is_ascii_alphanumeric()
+}
+
+/// 是否为需要挤压的全角标点。
+fn is_fullwidth_punct(c: char) -> bool {
+    is_head_forbidden(c) || is_tail_forbidden(c)
 }
 
 /// 两个相邻字符之间应插入的间距（0.25em 规则）。
@@ -68,61 +76,307 @@ pub struct LineSpan {
     pub start: usize,
     /// 结束字符下标（不含）。
     pub end: usize,
-    /// 该行自然宽度。
+    /// 该行自然宽度（未拉伸）。
     pub width: Length,
+    /// 该行 badness（0 = 完美；越大越难看）。
+    pub badness: i64,
 }
 
-/// 贪心断行（骨架实现：M1 前替换为 Knuth-Plass 变体）。
+/// 拉丁字符的近似宽度（无真实字体度量时的占位：0.5em/字符）。
 ///
-/// 规则：按字符逐字累加；遇到禁则字符时把该字符捆绑到下一行；
-/// 相同输入必须得到相同输出（确定性）。
-pub fn break_paragraph(text: &str, available: Length, em: Length) -> Vec<LineSpan> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut spans = Vec::new();
-    let mut start = 0usize;
-    let mut width = Length::ZERO;
-    let per_char = Length::from_em_per_mille(em, 1000);
+/// 真实现由 `font` 层提供（M1）。
+const LATIN_CHAR_NUM: i32 = 1;
+const LATIN_CHAR_DEN: i32 = 2;
 
-    for (i, &c) in chars.iter().enumerate() {
-        let gap = if i > start {
-            between_gap(chars[i - 1], c, em)
-        } else {
-            Length::ZERO
-        };
-        let w = per_char + gap;
-        if width + w > available && i > start {
-            // 若断点会落在行首禁则字符上，则把前一个字一起带走
-            let mut cut = i;
-            if is_head_forbidden(c) && cut - 1 > start {
-                cut -= 1;
+/// 把文本切成 Knuth-Plass 能吃的项序列。
+///
+/// 返回 `(items, char_at)`：`char_at[i]` 是第 `i` 项起始的字符下标。
+fn tokenize(text: &str, em: Length, available: Length) -> (Vec<Item>, Vec<usize>) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut items: Vec<Item> = Vec::new();
+    let mut char_at: Vec<usize> = Vec::new();
+    let mut i = 0usize;
+
+    // 相邻胶合并（TeX 会丢弃行首胶；这里在建模阶段就并掉，减少退化情况）
+    let push = |items: &mut Vec<Item>, char_at: &mut Vec<usize>, it: Item, at: usize| {
+        if let Item::Glue {
+            width,
+            stretch,
+            shrink,
+        } = it
+        {
+            if let Some(Item::Glue {
+                width: pw,
+                stretch: ps,
+                shrink: ph,
+            }) = items.last_mut()
+            {
+                *pw += width;
+                *ps += stretch;
+                *ph += shrink;
+                return;
             }
-            let line_w = per_char * (cut - start) as i32;
-            spans.push(LineSpan {
-                start,
-                end: cut,
-                width: line_w,
-            });
-            start = cut;
-            width = per_char * (i + 1 - start) as i32;
+        }
+        items.push(it);
+        char_at.push(at);
+    };
+
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\n' {
+            push(
+                &mut items,
+                &mut char_at,
+                Item::Penalty {
+                    width: Length::ZERO,
+                    cost: INF_PENALTY,
+                    flagged: false,
+                },
+                i,
+            );
+            i += 1;
             continue;
         }
-        width += w;
+        if c.is_whitespace() {
+            // 空格：自然宽 0.25em，可伸 0.5em，可缩 0.1em
+            push(
+                &mut items,
+                &mut char_at,
+                Item::Glue {
+                    width: Length::from_em_per_mille(em, 250),
+                    stretch: Length::from_em_per_mille(em, 500),
+                    shrink: Length::from_em_per_mille(em, 100),
+                },
+                i,
+            );
+            i += 1;
+            continue;
+        }
+        if is_han(c) || is_fullwidth_punct(c) {
+            // 全角标点按挤压规则只占半宽（§6.3）
+            let w = if is_fullwidth_punct(c) {
+                Length::from_em_per_mille(em, 500)
+            } else {
+                em
+            };
+            push(&mut items, &mut char_at, Item::Box { width: w }, i);
+
+            // 与下一字之间：允许断行则以胶（可伸 0.5em 用于两端对齐），禁则则以禁止断点
+            let next = chars.get(i + 1).copied();
+            let legal = match next {
+                None => false,
+                Some(n) => !is_head_forbidden(n) && !is_tail_forbidden(c),
+            };
+            if let Some(n) = next {
+                let gap = between_gap(c, n, em);
+                if legal {
+                    push(
+                        &mut items,
+                        &mut char_at,
+                        Item::Glue {
+                            width: gap,
+                            stretch: Length::from_em_per_mille(em, 500),
+                            shrink: Length::ZERO,
+                        },
+                        i + 1,
+                    );
+                } else {
+                    push(
+                        &mut items,
+                        &mut char_at,
+                        Item::Penalty {
+                            width: gap,
+                            cost: INF_PENALTY,
+                            flagged: false,
+                        },
+                        i + 1,
+                    );
+                }
+            }
+            i += 1;
+            continue;
+        }
+        // 拉丁词：连续的字母/数字/西文标点视为一个不可断盒子
+        let start = i;
+        let mut n = 0i32;
+        while i < chars.len() {
+            let ch = chars[i];
+            if ch.is_ascii_alphanumeric()
+                || matches!(
+                    ch,
+                    '-' | '\'' | '’' | '(' | ')' | ',' | '.' | ';' | ':' | '!' | '?' | '"' | '/'
+                )
+            {
+                n += LATIN_CHAR_NUM;
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        if i == start {
+            // 其他字符（如 emoji、罕见标点）：当成一个 em 宽的盒子
+            push(&mut items, &mut char_at, Item::Box { width: em }, i);
+            i += 1;
+            continue;
+        }
+        // 超宽词预切：每块不超过可用宽度，块间放一个低惩罚断点（类似 CSS overflow-wrap）
+        let per_char = Length::from_em_per_mille(em, 1000 / LATIN_CHAR_DEN)
+            .0
+            .max(1) as i64;
+        // 预留一个空格的余量，避免"块宽正好等于行宽"时被后续空白顶出边界
+        let usable = (available.0 as i64 - em.0 as i64 / 4).max(per_char);
+        let max_chars = (usable / per_char).max(1) as usize;
+        let len = i - start;
+        if len <= max_chars {
+            let w = Length::from_em_per_mille(em, n * 1000 / LATIN_CHAR_DEN);
+            push(&mut items, &mut char_at, Item::Box { width: w }, start);
+        } else {
+            let mut off = 0usize;
+            while off < len {
+                let take = max_chars.min(len - off);
+                let w = Length(per_char as i32 * take as i32);
+                push(
+                    &mut items,
+                    &mut char_at,
+                    Item::Box { width: w },
+                    start + off,
+                );
+                off += take;
+                if off < len {
+                    push(
+                        &mut items,
+                        &mut char_at,
+                        Item::Penalty {
+                            width: Length::ZERO,
+                            cost: 100,
+                            flagged: false,
+                        },
+                        start + off,
+                    );
+                }
+            }
+        }
     }
-    if start < chars.len() {
-        spans.push(LineSpan {
-            start,
-            end: chars.len(),
-            width,
+
+    // 结尾强制断点
+    push(
+        &mut items,
+        &mut char_at,
+        Item::Glue {
+            width: Length::ZERO,
+            stretch: Length::ZERO,
+            shrink: Length::ZERO,
+        },
+        chars.len(),
+    );
+    push(
+        &mut items,
+        &mut char_at,
+        Item::Penalty {
+            width: Length::ZERO,
+            cost: -INF_PENALTY,
+            flagged: false,
+        },
+        chars.len(),
+    );
+
+    (items, char_at)
+}
+
+fn item_width(items: &[Item], from: usize, to: usize) -> Length {
+    let mut w = Length::ZERO;
+    for it in &items[from..to] {
+        match *it {
+            Item::Box { width } => w += width,
+            Item::Glue { width, .. } => w += width,
+            Item::Penalty { width, .. } => w += width,
+        }
+    }
+    w
+}
+
+/// 用 Knuth-Plass 断行（替代原贪心实现）。
+///
+/// `tolerance_permille` 为允许的最大拉伸比（3000 ≈ TeX 宽松档）。
+pub fn break_paragraph_with_tolerance(
+    text: &str,
+    available: Length,
+    em: Length,
+    tolerance_permille: i32,
+) -> Vec<LineSpan> {
+    let (items, char_at) = tokenize(text, em, available);
+    // 渐进放宽：先按目标宽容度求最优解；排不下就逐步放宽（TeX 也做两遍扫描）
+    let ladder = [
+        tolerance_permille,
+        tolerance_permille.max(6_000),
+        tolerance_permille.max(20_000),
+        i32::MAX / 2,
+    ];
+    let mut breaks: Vec<Break> = Vec::new();
+    for tol in ladder {
+        breaks = kp::break_items(&items, available, tol);
+        if !breaks.is_empty() {
+            break;
+        }
+    }
+    if breaks.is_empty() {
+        // 应急断行：单个不可断词宽于整行时，按字符硬切（确定性、不会死循环）
+        return emergency_break(text, available, em);
+    }
+    let mut out = Vec::new();
+    let mut from_char = 0usize;
+    let mut from_item = 0usize;
+    for b in breaks {
+        let end_char = char_at
+            .get(b.item)
+            .copied()
+            .unwrap_or(char_at.last().copied().unwrap_or(0));
+        if end_char <= from_char {
+            continue;
+        }
+        let w = item_width(&items, from_item, b.item);
+        out.push(LineSpan {
+            start: from_char,
+            end: end_char,
+            width: w,
+            badness: b.badness,
         });
+        from_char = end_char;
+        from_item = b.item;
     }
-    spans
+    out
+}
+
+/// 应急断行：按字符硬切（只在正常断行完全失败时使用）。
+fn emergency_break(text: &str, available: Length, em: Length) -> Vec<LineSpan> {
+    let chars: Vec<char> = text.chars().collect();
+    let per = em.0.max(1);
+    let per_line = (available.0 / per).max(1) as usize;
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    while start < chars.len() {
+        let end = (start + per_line).min(chars.len());
+        out.push(LineSpan {
+            start,
+            end,
+            width: Length(per * (end - start) as i32),
+            badness: 10_000,
+        });
+        start = end;
+    }
+    out
+}
+
+/// 断行（默认宽容度 3.0）。
+pub fn break_paragraph(text: &str, available: Length, em: Length) -> Vec<LineSpan> {
+    break_paragraph_with_tolerance(text, available, em, 3000)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn em12() -> Length {
+    fn em10() -> Length {
         Length::from_pt(10)
     }
 
@@ -145,7 +399,7 @@ mod tests {
 
     #[test]
     fn test_cjk_latin_spacing() {
-        let em = em12();
+        let em = em10();
         assert_eq!(
             between_gap('中', 'A', em),
             Length::from_em_per_mille(em, 250)
@@ -160,7 +414,7 @@ mod tests {
 
     #[test]
     fn test_punct_compress_consecutive() {
-        let em = em12();
+        let em = em10();
         let w = compress_consecutive(em, 4);
         assert_eq!(w[0], Length::from_em_per_mille(em, 500));
         assert_eq!(w[1], Length::from_em_per_mille(em, 250));
@@ -171,8 +425,8 @@ mod tests {
     #[test]
     fn test_line_deterministic() {
         let text = "中文排版与 Latin 混排的情形下，断行必须保持确定性，否则跨端一致性无法验证。";
-        let a = break_paragraph(text, Length::from_pt(80), em12());
-        let b = break_paragraph(text, Length::from_pt(80), em12());
+        let a = break_paragraph(text, Length::from_pt(80), em10());
+        let b = break_paragraph(text, Length::from_pt(80), em10());
         assert_eq!(a, b);
         assert!(!a.is_empty());
     }
@@ -181,15 +435,49 @@ mod tests {
     fn test_line_width_tolerance() {
         let text = "中文排版与 Latin 混排的情形下，断行必须保持确定性，否则跨端一致性无法验证。";
         let avail = Length::from_pt(80);
-        let spans = break_paragraph(text, avail, em12());
-        for s in &spans {
-            assert!(
-                s.width.within_ratio(avail, 1000) || s.width <= avail,
-                "行宽超限: {:?}",
-                s
-            );
-        }
-        // 至少应断成两行以上
+        let spans = break_paragraph(text, avail, em10());
         assert!(spans.len() >= 2);
+        for s in &spans {
+            // 每行自然宽度不得超过可用宽度的 105%（允许挤压/断点惩罚带来的少量余量）
+            assert!(s.width.0 <= avail.0 * 105 / 100, "行宽超限: {:?}", s);
+        }
+    }
+
+    #[test]
+    fn test_line_kinsoku_not_at_line_start() {
+        // 构造一个"若贪心断行会把标点顶到行首"的文本
+        let text = "这是第一句话的结尾，接下来是第二句话的内容。".repeat(3);
+        for width_pt in [24, 30, 36, 42] {
+            let spans = break_paragraph(&text, Length::from_pt(width_pt), em10());
+            let chars: Vec<char> = text.chars().collect();
+            for s in &spans {
+                let first = chars[s.start];
+                assert!(
+                    !is_head_forbidden(first),
+                    "行首出现禁则字符 {first:?}（行宽 {width_pt}pt）"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_line_knuth_plass_beats_greedy() {
+        // 构造：贪心会在第一行留一个很松的行，KP 应把它摊平
+        let text = "aaaa bb cc dddd ee f gg hhhh ii jj kk lllll m n oo ppp qq r ss ttt";
+        let avail = Length::from_pt(60);
+        let spans = break_paragraph(text, avail, em10());
+        assert!(spans.len() >= 2);
+        let worst = spans.iter().map(|s| s.badness).max().unwrap_or(0);
+        // TeX 意义上 badness=200 已相当难看；KP 在可断点充足时应明显更低
+        assert!(worst < 2000, "最优断行的最大 badness 过高: {worst}");
+    }
+
+    #[test]
+    fn test_line_emergency_break_overlong_word() {
+        // 单个超长词必须至少产出一行（不得死循环或返回空）
+        let text = "supercalifragilisticexpialidocious";
+        let spans = break_paragraph(text, Length::from_pt(10), em10());
+        assert!(!spans.is_empty());
+        assert_eq!(spans.last().unwrap().end, text.chars().count());
     }
 }

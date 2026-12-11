@@ -12,6 +12,8 @@ A 98% agreement target contradicts the differentiation we sell.
 
 **不在本 ADR 解决**：不涉及西文断词算法（hyphenation 用 Liang 算法，按标准实现）。
 
+> **2026-12 实现说明**：`line::kp` 已落地 Knuth-Plass（整数版），但**暂不做连字**——没有词典时 `flagged` 断点不会产生，因此英文断行比 TeX 保守（长词按可用宽度预切，等价 CSS `overflow-wrap`）。这也是 `plain-latin` 语料一致率目前达不到 98% 的主因，将成为 M1 的待办。
+
 ## 2. 选项 / Options
 
 | 选项 | 优点 | 缺点 |

@@ -155,3 +155,48 @@
 2. **装 poppler，跑一次真实 G6** —— 让第二道门从"SKIP"变成"真红灯能拦"。
 3. **补 4 个 fuzz 目标** —— R-07 已经用随机测试兜住，但只有 libFuzzer 能持续找边界。
 4. **建第一个视觉基线** —— G7 目前是空跑，等于三道替代门里有一道没上岗。
+
+---
+
+## 七、第二轮：Knuth-Plass 落地（2026-12 后续）
+
+### 做了什么
+
+把 `line` 模块从**贪心断行**换成 **整数版 Knuth-Plass**（`crates/matia-core/src/line/kp.rs`），并补了 3 个算法级测试与 6 条清单条目。
+
+| 项 | 内容 |
+|---|---|
+| 项类型 | `Box` / `Glue`（宽/伸/缩）/ `Penalty`（含 `INF_PENALTY` 禁断） |
+| 判定 | `Ok(ratio)` / `Overfull`（退休）/ `NoStretch`（underfull，badness 10000） |
+| 代价 | `(10 + badness)² + penalty² + 连续 flagged 3000` |
+| 数值 | 全程 `i64` 整数比例（千分比），**零浮点**（G2b 会拦） |
+| 退化 | 3000 → 6000 → 20000 → 不限 逐级放宽；仍失败则按字符应急硬切 |
+
+### 过程中发现并修掉的 4 个算法缺陷
+
+| # | 缺陷 | 现象 | 修法 |
+|---|---|---|---|
+| K-1 | 断在胶上时，下一行仍包含该胶的宽度 | 窄栏下出现 42.5pt > 40pt 的行 | 引入 `line_start()`：断在胶上则下一行从胶后开始（TeX 行为） |
+| K-2 | 相邻胶未合并 | CJK 胶 + 空格胶 → 中间出现不可断的缝隙，最终无解 | tokenize 阶段合并相邻胶 |
+| K-3 | underfull（偏窄无可伸量）被判为"不可行" | 窄栏（40pt 排 25pt 词）整段无解 → 退化到逐字硬切 | underfull 按 TeX 记为 badness 10000，允许成立 |
+| K-4 | 超宽词让所有活动节点退休 | 一句带长英文词的段落永远排不出来 | tokenize 阶段按可用宽度预切长词（等价 `overflow-wrap: break-word`） |
+
+### 实测效果（`matia lines` 子命令）
+
+```
+80pt 行宽：16 行，最大 badness 800（末行），正文行多为 0
+40pt 行宽：34 行，正文行 badness 0–100（窄栏下出现 forced split，属预期）
+```
+
+### 新增测试（6 条，全部进 G5 清单）
+
+`test_kp_simple_two_lines` / `test_kp_overfull_returns_empty` / `test_kp_forbidden_break_is_respected` / `test_line_kinsoku_not_at_line_start` / `test_line_knuth_plass_beats_greedy` / `test_line_emergency_break_overlong_word`
+
+### 仍然存在的已知限制（写清楚，不藏）
+
+| 限制 | 影响 | 何时解决 |
+|---|---|---|
+| **无连字（hyphenation）** | 英文长词只能整词下移或被预切，`plain-latin` 与 TeX 的断点一致率上不去 | M1（Liang 算法 + 词典） |
+| 拉丁字宽用 `0.5em` 常数近似 | 断行结果与真实字体度量有偏差，G6 差分目前只能自测 | M1（接 `font` 层度量） |
+| 无 fitness class / 两遍扫描 | 极少数段落的美观度不如 TeX | 视需要 |
+| 无 `\emergencystretch` 等价物 | 极窄栏会出现 underfull 行（badness 10000） | 可参数化 |

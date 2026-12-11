@@ -15,6 +15,7 @@ fn main() -> ExitCode {
         Some("dump-doc") => cmd_dump_doc(&args[1..]),
         Some("verify") => cmd_verify(&args[1..]),
         Some("bench-check") => cmd_bench_check(&args[1..]),
+        Some("lines") => cmd_lines(&args[1..]),
         Some("gates") => cmd_gates(),
         Some("--help") | Some("-h") | None => {
             print_help();
@@ -35,6 +36,7 @@ fn print_help() {
     println!("  matia dump-doc <book.mta> -o <out.txt>    导出规范化文档（供三端比对/合规检查）");
     println!("  matia verify <doc.canonical> --check all  合规检查");
     println!("  matia bench-check [measurements.env]      性能绝对阈值门（G8）");
+    println!("  matia lines <text.txt> --width <pt> --em <pt>  查看断行结果（KP）");
     println!("  matia gates                               打印 8 道质量门命令");
 }
 
@@ -269,6 +271,65 @@ fn cmd_bench_check(args: &[String]) -> ExitCode {
         println!("\nG8 通过");
         ExitCode::SUCCESS
     }
+}
+
+fn cmd_lines(args: &[String]) -> ExitCode {
+    let mut file = None;
+    let mut width = 80.0f64;
+    let mut em = 10.0f64;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--width" => {
+                width = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(80.0);
+                i += 2;
+            }
+            "--em" => {
+                em = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(10.0);
+                i += 2;
+            }
+            other => {
+                file.get_or_insert_with(|| other.to_string());
+                i += 1;
+            }
+        }
+    }
+    let Some(file) = file else {
+        eprintln!("用法：matia lines <text.txt> [--width 80] [--em 10]");
+        return ExitCode::from(2);
+    };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("MT-1002 无法读取 {file}：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let width_len = matia_core::geom::Length::from_milli((width * 1000.0) as i32);
+    let em_len = matia_core::geom::Length::from_milli((em * 1000.0) as i32);
+    let spans = matia_core::line::break_paragraph(&text, width_len, em_len);
+    let chars: Vec<char> = text.chars().collect();
+    println!(
+        "断行结果：{} 行（行宽 {}pt，字号 {}pt）",
+        spans.len(),
+        width,
+        em
+    );
+    let mut worst = 0i64;
+    for (n, s) in spans.iter().enumerate() {
+        let line: String = chars[s.start..s.end].iter().collect();
+        let line = line.trim_end();
+        worst = worst.max(s.badness);
+        println!(
+            "{:>3} |{:>7.2}pt b={:<5}| {}",
+            n + 1,
+            s.width.to_pt_f64(),
+            s.badness,
+            line
+        );
+    }
+    println!("最大 badness = {worst}（0 最好；>200 已偏松，>1000 很难看）");
+    ExitCode::SUCCESS
 }
 
 fn cmd_gates() -> ExitCode {

@@ -2,7 +2,7 @@
 
 > 一个"会自己排版"的文档编辑器：你只管写字，版面由引擎算；同一份文档在电脑、平板、手机上打开，排出来一模一样，导出能直接送印刷厂。
 
-**当前状态**：仓库骨架可编译、可测试、8 道质量门可运行（49 个测试全绿）。真实排版在 M1 实现。
+**当前状态**：仓库骨架可编译、可测试、8 道质量门可运行（55 个测试全绿）。真实排版在 M1 实现。
 
 ---
 
@@ -10,10 +10,11 @@
 
 ```bash
 cargo build
-cargo test --workspace                    # 49 个测试
+cargo test --workspace                    # 55 个测试
 ./target/debug/matia-cli build bench/b1-stress-book/book.mta -o out/b1.pdf
 ./target/debug/matia-cli dump-doc bench/b1-stress-book/book.mta -o out/b1.canonical
 ./target/debug/matia-cli verify out/b1.canonical --check all
+./target/debug/matia-cli lines bench/oracle/sample.txt --width 80 --em 10  # 看断行结果
 ```
 
 ## 八道质量门
@@ -34,7 +35,7 @@ bash tools/check-baseline.sh                                       # G7 视觉�
 
 ```
 crates/matia-core/        排版引擎（开源 Apache-2.0）
-  font / line / page / doc / render / verify / geom
+  font / line(+kp) / page / doc / render / verify / geom
 crates/matia-presenter/   功能层：命令 230 条、撤销栈、AI patch 事务（闭源）
 crates/matia-ffi/         C ABI / NAPI（帧双缓冲 + 显式归还）
 crates/matia-cli/         build / dump-doc / verify / bench-check / gates
@@ -42,7 +43,7 @@ crates/matia-i18n/        五语言文案（zh-Hans/en/ja/ko/ar）
 
 tools/                    G5–G8 与符号还原脚本
 docs/adr/                 13 条架构决策记录
-docs/verify/              11 份"必须验证清单"（49 条不变量）
+docs/verify/              11 份"必须验证清单"（55 条不变量）
 bench/b1-stress-book/     B1 压力书样本（.mta）
 bench/oracle/             差分测试语料（.tex）
 baselines/                视觉基线（只能人工批准）
