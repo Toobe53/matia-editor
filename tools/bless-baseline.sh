@@ -12,7 +12,7 @@ esac
 
 SRC="out/$DOC"
 DST="baselines/desktop/$DOC"
-[ -d "$SRC" ] || { echo "FAIL: 找不到候选图目录 $SRC（先跑 build + pdftoppm）"; exit 1; }
+[ -d "$SRC" ] || { echo "FAIL: 找不到候选图目录 ${SRC}（先跑 build + pdftoppm）"; exit 1; }
 
 echo "即将用 $SRC 覆盖 $DST"
 echo "请逐页看图确认（这一步是 ADR-0005 的唯一人工环节）"
@@ -23,7 +23,7 @@ read -r ok
 mkdir -p "$DST"
 rsync -a --delete "$SRC/" "$DST/"
 {
-  echo "# 基线镜像：$BASELINE_IMAGE_TAG（由 docker/visual/Dockerfile 决定）"
+  echo "# 基线镜像：${BASELINE_IMAGE_TAG}（由 docker/visual/Dockerfile 决定）"
   find "$DST" -type f \( -name '*.png' -o -name '*.pgm' \) -print0 \
     | sort -z | xargs -0 shasum -a 256
 } > baselines/MANIFEST.sha256.tmp

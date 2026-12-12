@@ -59,7 +59,7 @@ rm -f "$PROBE"
 grep -q '新增 0' "$OUT" || { cat "$OUT"; fail "移除后新增数不为 0"; }
 echo "  ✅ 恢复绿；crates/ 无残留文件"
 if [ -n "$(git status --porcelain -- "$PROBE" 2>/dev/null)" ]; then
-  echo "  ⚠ git 仍报 $PROBE（人工看一眼）：$(git status --porcelain -- "$PROBE")"
+  echo "  ⚠ git 仍报 ${PROBE}（人工看一眼）：$(git status --porcelain -- "${PROBE}")"
 fi
 
 echo "== 4) 夹具树：已登记=绿 / 未登记=红 =="
