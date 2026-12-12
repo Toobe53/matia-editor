@@ -1326,6 +1326,7 @@ dependencies = [
  "eframe",
  "matia-core",
  "matia-i18n",
+ "matia-plugin",
  "matia-presenter",
  "png 0.17.16",
  "skrifa 0.50.0",

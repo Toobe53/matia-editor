@@ -65,6 +65,20 @@
 //! 且脏矩形 ≤ 页面 35%"，只重光栅化脏矩形并用 `TextureHandle::set_partial` 局部上传；
 //! 否则（翻页/缩放/改版式/块集合或页数变化/表格通道非空）退回整页重光栅化。判据与
 //! 执行分别在 [`MatiaApp::plan_after_edit`] 与 [`MatiaApp::apply_repaint`]。
+//!
+//! # 插件 UI 贡献（T-V2 第一阶段）
+//!
+//! 启动时从插件目录（[`crate::plugins::Plugins::discover`]）加载 `PluginBundle` 的
+//! **纯数据**，不启动任何运行时（真实 Python/wasm 后端见 S-20）：
+//!
+//! - **主题**：视图菜单 →「插件主题」子菜单列出内置亮/暗 + 每个插件主题；选中后
+//!   `Theme = 内置 base + 插件 tokens 覆盖`（`ui_theme::Theme::for_plugin`），并立即写回
+//!   `ui.conf` 的 `theme=plugin:<plugin_id>:<theme_id>`；再次启动按 id 恢复，找不到 →
+//!   回退亮色并在状态栏说明。
+//! - **命令面板**：插件命令追加在内置候选之后（可搜索）；执行它们**不静默**——
+//!   面板关闭 + 状态栏"插件运行时未接入（S-20）"，不假装成功。
+//! - **坏插件包**：加载失败只进 `Plugins::errors`，启动不崩；状态栏显示
+//!   `插件加载失败：<目录名>（<码>）`。
 
 use eframe::egui;
 use matia_core::budget;
@@ -73,12 +87,17 @@ use matia_core::geom::Length;
 use matia_core::raster::{CanvasGeometry, RasterImage, RasterRect};
 use matia_i18n::{t, Lang};
 use matia_presenter::commands::{registry, GROUPS};
+use matia_presenter::plugin_cmds::PluginCommand;
+use matia_presenter::ui_desc::ThemeContribution;
 
 use crate::edit_view::{next_blink_wait_ms, CanvasMap};
 use crate::editor::{draw_edit_overlay, Editor, InputInfo};
 use crate::engine::{length_from_pt, ShellEngine};
-use crate::palette::{self, CommandAction, CommandPalette, NOT_IMPLEMENTED_NOTICE};
-use crate::ui_theme::{Theme, ThemeKind, UiConfig};
+use crate::palette::{
+    self, CommandAction, CommandPalette, NOT_IMPLEMENTED_NOTICE, PLUGIN_RUNTIME_UNAVAILABLE_NOTICE,
+};
+use crate::plugins::{theme_title, Plugins};
+use crate::ui_theme::{PluginThemeRef, Theme, ThemeKind, UiConfig};
 
 /// 窗口标题（`product-boundary.md` §2.1 只要求一个 `Matia`）。
 pub(crate) const APP_TITLE: &str = "Matia";
@@ -135,6 +154,31 @@ pub(crate) enum RepaintPlanKind {
     Partial,
     /// 不动纹理
     Skip,
+}
+
+/// 已经应用到 `egui::Context` 的主题身份（只在变化时才 `set_style`）。
+///
+/// 身份 = 生效基线 kind + 可选插件主题引用；两套内置主题之间、内置 ↔ 插件主题之间
+/// 都是**不同的身份**，所以切换只重建 style、不重排/不重光栅化（负控制见
+/// `test_theme_switch_does_not_rerasterize_paper`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AppliedTheme {
+    /// 生效基线（插件主题时 = 它的 `base`）
+    kind: ThemeKind,
+    /// 叠加的插件主题引用（`None` = 纯内置主题）
+    plugin: Option<PluginThemeRef>,
+}
+
+/// 视图菜单「插件主题」的一行（own 数据：菜单闭包里不借用 `Plugins`）。
+struct PluginThemeMenuEntry {
+    /// 归属插件 id
+    plugin_id: String,
+    /// 归属插件展示名
+    plugin_name: String,
+    /// 主题 id（`plugin.<plugin_id>.<name>`）
+    theme_id: String,
+    /// 主题本地化显示名
+    theme_label: String,
 }
 
 /// 活动栏的 4 个按钮（spec §2.1：打开 / 导出 / 主题切换 / 命令面板）。
@@ -220,7 +264,9 @@ pub(crate) struct MatiaApp {
     /// 主题（12 token；窗口 chrome 与光标/选区叠层的唯一颜色来源）
     theme: Theme,
     /// 已经应用到 egui 的主题（`None` = 还没应用；变化时才 `set_style`）
-    applied_theme: Option<ThemeKind>,
+    applied_theme: Option<AppliedTheme>,
+    /// 从插件目录发现的插件（主题 / 命令）；加载失败记录在 `errors` 里，不阻塞启动
+    plugins: Plugins,
     /// 持久化 UI 配置（主题 + 侧栏/底部面板可见性）
     ui_config: UiConfig,
     /// `ui.conf` 路径（`None` = HOME 不可用 → 不持久化；测试注入临时路径）
@@ -254,15 +300,26 @@ struct ShotRequest {
 }
 
 impl MatiaApp {
-    /// 新建（不做 IO）。
+    /// 新建（生产入口）：读 `ui.conf`、发现插件目录、恢复主题；不做其它 IO。
     pub(crate) fn new(engine: ShellEngine, font_path: String) -> Self {
+        Self::new_with_plugins(engine, font_path, None, UiConfig::default_path())
+    }
+
+    /// 新建（可注入插件目录与 `ui.conf` 路径；无头测试用，不碰真实 HOME/环境变量）。
+    ///
+    /// `plugin_dir = None` → 按环境变量 [`crate::plugins::PLUGIN_DIR_ENV`] / 默认用户目录
+    /// 发现；`Some(dir)` 是任务书的"显式参数"（优先级最高；测试夹具与未来 CLI 用）。
+    /// `conf_path = None` → 不持久化（测试注入临时路径；生产传 `UiConfig::default_path()`）。
+    fn new_with_plugins(
+        engine: ShellEngine,
+        font_path: String,
+        plugin_dir: Option<&std::path::Path>,
+        conf_path: Option<std::path::PathBuf>,
+    ) -> Self {
         let draft_ui = DraftUi::from_setup(engine.draft());
         // 配置在创建时读一次；拿不到路径（无 HOME）就只用默认值，不报错。
-        let ui_conf_path = UiConfig::default_path();
-        let ui_config = ui_conf_path
-            .as_deref()
-            .map(UiConfig::load)
-            .unwrap_or_default();
+        let ui_config = conf_path.as_deref().map(UiConfig::load).unwrap_or_default();
+        let plugins = Plugins::discover(plugin_dir);
         let mut app = Self {
             engine,
             lang: Lang::ZhHans,
@@ -280,8 +337,9 @@ impl MatiaApp {
             regions_drawn: [false; 6],
             theme: Theme::for_kind(ui_config.theme),
             applied_theme: None,
+            plugins,
             ui_config,
-            ui_conf_path,
+            ui_conf_path: conf_path,
             dispatch: DispatchCounts::default(),
             palette: CommandPalette::new(),
             record_only_actions: false,
@@ -291,7 +349,30 @@ impl MatiaApp {
             editor: None,
         };
         app.reset_edit_state();
+        app.restore_startup_state();
         app
+    }
+
+    /// 启动时恢复状态；坏输入只进状态栏，不 panic、不阻塞启动。
+    ///
+    /// ① 按 `ui.conf` 恢复主题（含插件主题）；插件主题找不到（插件被删/禁用/升级改名）
+    /// → 回退亮色并记原因（`plugin-ui-extension.md` §3.3：禁用/卸载即消失，回退 base）；
+    /// ② 插件加载失败 → 状态栏"插件加载失败：<目录名>（<码>）"，**不中断其它插件**。
+    fn restore_startup_state(&mut self) {
+        let (theme, theme_note) = self.resolve_effective_theme();
+        self.theme = theme;
+        self.applied_theme = None;
+        let load_note = self
+            .plugins
+            .errors()
+            .first()
+            .map(|error| format!("插件加载失败：{}（{}）", error.dir_name, error.code));
+        self.note = match (load_note, theme_note) {
+            (Some(load), Some(theme)) => Some(format!("{load}；{theme}")),
+            (Some(load), None) => Some(load),
+            (None, Some(theme)) => Some(theme),
+            (None, None) => None,
+        };
     }
 
     /// 重建编辑层状态：`Editor`（`Tree` 的真值 + `DocMap` + 初始插入点）。
@@ -439,19 +520,78 @@ impl MatiaApp {
     /// 变化不会把界面切回 egui 自带配色；根 `Ui` 建于本方法之前，`ui.style_mut()`
     /// 保证**同帧**创建的 panel 子 Ui 也用新配色（窗口入口下一帧走 `ctx` style）。
     fn apply_theme(&mut self, ui: &mut egui::Ui) {
-        let kind = self.ui_config.theme;
-        if self.applied_theme == Some(kind) {
+        // 先做**零拷贝**的身份比较：每帧都解析插件主题 token 会白白 clone 描述符。
+        let changed = match &self.applied_theme {
+            None => true,
+            Some(applied) => {
+                applied.kind != self.ui_config.theme
+                    || applied.plugin.as_ref() != self.ui_config.plugin_theme.as_ref()
+            }
+        };
+        if !changed {
             return;
         }
-        let theme = Theme::for_kind(kind);
+        let (theme, note) = self.resolve_effective_theme();
+        if let Some(note) = note {
+            self.note = Some(note);
+        }
+        let kind = theme.kind();
         let visuals = theme.visuals();
         let ctx = ui.ctx().clone();
         ctx.all_styles_mut(|style| style.visuals = visuals.clone());
         ctx.set_theme(kind.egui_theme());
         ui.style_mut().visuals = visuals;
         ctx.request_repaint();
-        self.applied_theme = Some(theme.kind());
+        self.applied_theme = Some(AppliedTheme {
+            kind,
+            plugin: self.ui_config.plugin_theme.clone(),
+        });
         self.theme = theme;
+    }
+
+    /// 按 `ui_config` 解析**当前生效主题**：内置主题直接取；插件主题回插件表查
+    /// `themes[].id`，按 §4.4 合并（内置 base → 插件 tokens 覆盖）。
+    ///
+    /// 查不到（插件被删/禁用/主题被移除）→ 清掉选择、回退亮色，并把原因作为第二个
+    /// 返回值（调用方写进状态栏；**不 panic、不阻塞启动**）。
+    fn resolve_effective_theme(&mut self) -> (Theme, Option<String>) {
+        let Some(reference) = self.ui_config.plugin_theme.clone() else {
+            return (Theme::for_kind(self.ui_config.theme), None);
+        };
+        let Some((_, contribution)) = self.find_plugin_theme(&reference) else {
+            self.ui_config.plugin_theme = None;
+            self.ui_config.theme = ThemeKind::Light;
+            return (
+                Theme::light(),
+                Some(format!(
+                    "插件主题 {} 不可用（插件未安装/未启用），已回退亮色",
+                    reference.theme_id
+                )),
+            );
+        };
+        let theme = Theme::for_plugin(contribution);
+        // 生效基线以主题描述符的 `base` 为准（§4.4 的第一段），并同步回配置：
+        // 下次内置切换/持久化都从同一基线出发。
+        self.ui_config.theme = theme.kind();
+        (theme, None)
+    }
+
+    /// 在已加载插件里按 id 找主题描述符（找不到 → `None`，调用方回退）。
+    fn find_plugin_theme(&self, reference: &PluginThemeRef) -> Option<(&str, &ThemeContribution)> {
+        for bundle in self.plugins.bundles() {
+            if bundle.manifest.id.as_str() != reference.plugin_id {
+                continue;
+            }
+            if let Some(theme) = bundle
+                .ui
+                .themes
+                .iter()
+                .find(|theme| theme.id == reference.theme_id)
+            {
+                return Some((bundle.manifest.name.as_str(), theme));
+            }
+        }
+        None
     }
 
     /// 活动栏 4 个按钮的统一入口（界面与测试走同一条路径）。
@@ -481,11 +621,80 @@ impl MatiaApp {
     }
 
     /// 主题翻转：换 token 表 + 立即写回 `ui.conf`（写失败只进状态栏）。
+    ///
+    /// 若当前叠加着插件主题：先回到它的 base 内置主题，再翻到另一套（活动栏按钮是
+    /// "亮/暗翻转"，不负责选插件主题；插件主题只能从视图菜单显式选，§3.3）。
     fn dispatch_theme_toggle(&mut self) {
         self.dispatch.theme_toggle = self.dispatch.theme_toggle.saturating_add(1);
         self.ui_config.theme = self.ui_config.theme.toggled();
-        self.theme = Theme::for_kind(self.ui_config.theme);
+        self.ui_config.plugin_theme = None;
+        self.refresh_theme();
         self.persist_ui_config();
+    }
+
+    /// 选中内置亮/暗主题（视图菜单用）：清掉插件叠加并立即生效 + 持久化。
+    fn select_builtin_theme(&mut self, kind: ThemeKind) {
+        self.ui_config.theme = kind;
+        self.ui_config.plugin_theme = None;
+        self.refresh_theme();
+        self.persist_ui_config();
+    }
+
+    /// 选中一套插件主题（视图菜单用）：记引用 → 立即按 §4.4 合并生效 → 持久化。
+    ///
+    /// 引用不存在时（理论上菜单只列已加载主题）`resolve_effective_theme` 会回退亮色并
+    /// 把原因写进状态栏——不会 panic。
+    fn select_plugin_theme(&mut self, reference: PluginThemeRef) {
+        self.ui_config.plugin_theme = Some(reference);
+        self.refresh_theme();
+        self.persist_ui_config();
+    }
+
+    /// 重新解析并应用当前主题（窗口 chrome 在下一帧 `apply_theme` 里真正 `set_style`）。
+    fn refresh_theme(&mut self) {
+        let (theme, note) = self.resolve_effective_theme();
+        self.theme = theme;
+        if let Some(note) = note {
+            self.note = Some(note);
+        }
+        self.applied_theme = None;
+    }
+
+    /// 主题的显示名（活动栏悬停提示用；插件主题优先显示"插件名 · 主题名"）。
+    fn theme_label(&self) -> String {
+        let Some(reference) = &self.ui_config.plugin_theme else {
+            return format!("{:?}", self.ui_config.theme);
+        };
+        self.find_plugin_theme(reference)
+            .map(|(plugin_name, theme)| {
+                format!("{plugin_name} · {}", theme_title(theme, self.lang))
+            })
+            .unwrap_or_else(|| reference.theme_id.clone())
+    }
+
+    /// 视图菜单「插件主题」的行数据（own；菜单闭包只读这份快照）。
+    fn plugin_theme_menu_entries(&self) -> Vec<PluginThemeMenuEntry> {
+        self.plugins
+            .plugin_themes()
+            .into_iter()
+            .map(|(plugin_id, plugin_name, theme)| PluginThemeMenuEntry {
+                plugin_id: plugin_id.to_string(),
+                plugin_name: plugin_name.to_string(),
+                theme_id: theme.id.clone(),
+                theme_label: theme_title(theme, self.lang).to_string(),
+            })
+            .collect()
+    }
+
+    /// 命令面板/快捷键过滤要用的插件命令表（按加载顺序摊平；空表 = 只有内置命令）。
+    ///
+    /// 返回借用（`&PluginCommand`），由调用方在本帧内用掉；不 clone 命令数据。
+    fn palette_commands(&self) -> Vec<&PluginCommand> {
+        let mut commands = Vec::new();
+        for bundle in self.plugins.bundles() {
+            commands.extend(bundle.commands.commands().iter());
+        }
+        commands
     }
 
     /// 打开命令面板（活动栏按钮 / Ctrl/Cmd+Shift+P 共用）。
@@ -577,7 +786,10 @@ impl MatiaApp {
         }
         if self.palette.is_open() {
             let lang = self.lang;
-            let len = palette::filter_commands(self.palette.query(), lang).len();
+            let len = {
+                let plugin_commands = self.palette_commands();
+                palette::filter_commands(self.palette.query(), lang, &plugin_commands).len()
+            };
             if close_palette {
                 self.close_command_palette();
             } else if up {
@@ -593,16 +805,26 @@ impl MatiaApp {
     /// 执行命令面板当前高亮项（窗口 / 无头 / 测试共用的唯一执行入口）。
     ///
     /// 已实现命令（`file.open` / `file.export.pdf`）执行真实动作（`record_only_actions`
-    /// 时只记账）；占位命令**不执行**、关闭面板并给出 [`NOT_IMPLEMENTED_NOTICE`]。
+    /// 时只记账）；占位命令**不执行**、关闭面板并给出 [`NOT_IMPLEMENTED_NOTICE`]；
+    /// 插件命令**运行时未接入**（S-20）：同样关面板，但提示逐字是
+    /// [`PLUGIN_RUNTIME_UNAVAILABLE_NOTICE`]，**不假装执行成功**。
     pub(crate) fn execute_palette_selected(&mut self) -> Option<CommandAction> {
-        let cmd = self.palette.selected_command(self.lang)?;
-        let action = palette::action_for(cmd);
+        let lang = self.lang;
+        let action = {
+            let plugin_commands = self.palette_commands();
+            self.palette
+                .selected_command(lang, &plugin_commands)?
+                .action()
+        };
         self.close_command_palette();
         match action {
             CommandAction::OpenDocument => self.dispatch_open(),
             CommandAction::ExportPdf => self.dispatch_export(),
             CommandAction::NotImplemented => {
                 self.note = Some(NOT_IMPLEMENTED_NOTICE.to_string());
+            }
+            CommandAction::PluginRuntimeUnavailable => {
+                self.note = Some(PLUGIN_RUNTIME_UNAVAILABLE_NOTICE.to_string());
             }
         }
         Some(action)
@@ -819,6 +1041,61 @@ impl MatiaApp {
                 self.dispatch_activity(ActivityButton::Export);
             }
         }
+        if group == "view" {
+            self.view_theme_menu(ui);
+        }
+    }
+
+    /// 视图菜单里的「插件主题」子菜单：内置亮/暗 + 每个插件主题（显示插件名 + 主题名）。
+    ///
+    /// 菜单只**收集**点击（`chosen`），关闭菜单后再改状态/写盘：避免在菜单闭包里
+    /// 同时持有 `self.plugins` 的借用与 `&mut self`（egui 闭包不允许）。
+    fn view_theme_menu(&mut self, ui: &mut egui::Ui) {
+        let entries = self.plugin_theme_menu_entries();
+        let current_plugin = self.ui_config.plugin_theme.clone();
+        let current_kind = self.ui_config.theme;
+        let mut chosen_plugin: Option<PluginThemeRef> = None;
+        let mut chosen_builtin: Option<ThemeKind> = None;
+        ui.menu_button("插件主题", |ui| {
+            let builtin_selected =
+                |kind: ThemeKind| current_plugin.is_none() && current_kind == kind;
+            if ui
+                .selectable_label(builtin_selected(ThemeKind::Light), "内置亮色（Light）")
+                .clicked()
+            {
+                chosen_builtin = Some(ThemeKind::Light);
+                ui.close();
+            }
+            if ui
+                .selectable_label(builtin_selected(ThemeKind::Dark), "内置暗色（Dark）")
+                .clicked()
+            {
+                chosen_builtin = Some(ThemeKind::Dark);
+                ui.close();
+            }
+            ui.separator();
+            if entries.is_empty() {
+                ui.add_enabled(false, egui::Button::new("（未发现插件主题）"));
+            }
+            for entry in &entries {
+                let selected = current_plugin.as_ref().is_some_and(|reference| {
+                    reference.plugin_id == entry.plugin_id && reference.theme_id == entry.theme_id
+                });
+                let label = format!("{} · {}", entry.plugin_name, entry.theme_label);
+                if ui.selectable_label(selected, label).clicked() {
+                    chosen_plugin = Some(PluginThemeRef {
+                        plugin_id: entry.plugin_id.clone(),
+                        theme_id: entry.theme_id.clone(),
+                    });
+                    ui.close();
+                }
+            }
+        });
+        if let Some(reference) = chosen_plugin {
+            self.select_plugin_theme(reference);
+        } else if let Some(kind) = chosen_builtin {
+            self.select_builtin_theme(kind);
+        }
     }
 
     // ---------------------------------------------------------------- 区域 1：活动栏
@@ -856,7 +1133,7 @@ impl MatiaApp {
                 }
                 let theme = ui
                     .add(icon("◐"))
-                    .on_hover_text(format!("主题：{:?}（点击切换）", self.ui_config.theme));
+                    .on_hover_text(format!("主题：{}（点击切换）", self.theme_label()));
                 if theme.clicked() {
                     self.dispatch_activity(ActivityButton::Theme);
                 }
@@ -1545,6 +1822,9 @@ impl MatiaApp {
         let mut query = self.palette.query().to_string();
         let mut clicked: Option<usize> = None;
         let mut hovered: Option<usize> = None;
+        // 插件命令借用 `self.plugins`；本帧内只读，悬停/点击结果延后到闭包外再改状态。
+        let plugin_commands = self.palette_commands();
+        let selected_before = self.palette.selected();
         let area = egui::Area::new(egui::Id::new("command_palette"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 64.0));
@@ -1564,22 +1844,27 @@ impl MatiaApp {
                         edit.request_focus();
                     }
                     ui.separator();
-                    let results = palette::filter_commands(&query, lang);
-                    let selected = self.palette.selected().min(results.len().saturating_sub(1));
+                    let results = palette::filter_commands(&query, lang, &plugin_commands);
+                    let selected = selected_before.min(results.len().saturating_sub(1));
                     if results.is_empty() {
                         ui.colored_label(tokens.fg_secondary, "没有匹配的命令");
                     }
                     for (index, cmd) in results.iter().enumerate() {
-                        let implemented = palette::action_for(cmd) != CommandAction::NotImplemented;
+                        // 只有已实现的 2 条内置命令不是灰色；占位命令与插件命令
+                        // 都还没有真实执行路径（插件命令的提示见 §S-20）。
+                        let available = matches!(
+                            cmd.action(),
+                            CommandAction::OpenDocument | CommandAction::ExportPdf
+                        );
                         let color = if index == selected {
                             tokens.accent
-                        } else if implemented {
+                        } else if available {
                             tokens.fg_primary
                         } else {
                             tokens.fg_disabled
                         };
-                        let title = t(lang, cmd.title_key);
-                        let label = egui::RichText::new(format!("{title}    {}", cmd.id))
+                        let title = cmd.title(lang);
+                        let label = egui::RichText::new(format!("{title}    {}", cmd.id()))
                             .color(color)
                             .size(14.0);
                         // 高亮行底色 = `ui.selection`（15% accent）；面板底色 = `ui.bg.panel`。
@@ -1602,7 +1887,7 @@ impl MatiaApp {
                     ui.separator();
                     ui.colored_label(
                         tokens.fg_secondary,
-                        "Enter 执行高亮项 · ↑/↓ 移动 · 灰色为占位命令（未实现）",
+                        "Enter 执行高亮项 · ↑/↓ 移动 · 灰色为占位命令或插件命令（运行时未接入）",
                     );
                 });
         });
@@ -1916,15 +2201,35 @@ mod tests {
 
     /// A-10 样张 + 无头上下文的公共夹具（返回 `None` = 样张/字体缺，按仓库惯例跳过）。
     fn open_sample() -> Option<(MatiaApp, egui::Context, crate::headless::FramePainter)> {
+        open_sample_at(None)
+    }
+
+    /// 测试用"没有插件"的目录（不存在 → `Plugins::discover` 返回空集合，不读真实 HOME）。
+    fn empty_plugin_dir() -> std::path::PathBuf {
+        std::env::temp_dir().join("matia-tv2r-no-such-plugin-dir")
+    }
+
+    /// A-10 样张的无头夹具：`plugin_dir = Some(夹具根)` 时注入插件目录（测试确定性，
+    /// 不读真实 `~/.local/share/matia/plugins` / `MATIA_PLUGIN_DIR`）。
+    fn open_sample_at(
+        plugin_dir: Option<&std::path::Path>,
+    ) -> Option<(MatiaApp, egui::Context, crate::headless::FramePainter)> {
         let doc = repo_path("bench/a10-minimal/book.mta");
         let font = repo_path("assets/fonts/SourceHanSerifSC-Regular.otf");
         if !doc.exists() || !font.exists() {
             eprintln!("跳过：样张/字体缺失（scripts/bootstrap.sh 未拉）");
             return None;
         }
-        let engine = crate::open_document(&doc.to_string_lossy(), Some(&font.to_string_lossy()))
-            .expect("A-10 样张必须能打开");
-        let mut app = MatiaApp::new(engine, font.to_string_lossy().to_string());
+        let engine = open_engine_at(&doc, &font);
+        let dir = plugin_dir
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(empty_plugin_dir);
+        let mut app = MatiaApp::new_with_plugins(
+            engine,
+            font.to_string_lossy().to_string(),
+            Some(&dir),
+            None,
+        );
         // 测试不读真实 `~/.config/matia/ui.conf`（否则本机配置会让布局/主题断言变环境函数）。
         app.ui_config = UiConfig::default();
         app.theme = Theme::for_kind(app.ui_config.theme);
@@ -1934,6 +2239,13 @@ mod tests {
         MatiaApp::install_context(&ctx, app.engine().font_bytes());
         let painter = crate::headless::FramePainter::new();
         Some((app, ctx, painter))
+    }
+
+    /// A-10 样张 → 排好版的引擎（插件测试要造第二个 app 时复用）。
+    fn open_engine_at(doc: &std::path::Path, font: &std::path::Path) -> ShellEngine {
+        let engine = crate::open_document(&doc.to_string_lossy(), Some(&font.to_string_lossy()))
+            .expect("A-10 样张必须能打开");
+        engine
     }
 
     /// 测试用独立 `ui.conf` 路径（临时目录，不碰 HOME；同一进程内用纳秒去重）。
@@ -1968,6 +2280,11 @@ mod tests {
             repeat: false,
             modifiers,
         }
+    }
+
+    /// 内置主题的 applied 身份（无插件叠加）。
+    fn applied_builtin(kind: ThemeKind) -> AppliedTheme {
+        AppliedTheme { kind, plugin: None }
     }
 
     /// 拖选是**纯叠层变化**：文档不变 → 不重排、不重光栅化（`tex_key` 与墨像素数都不变），
@@ -2301,7 +2618,12 @@ mod tests {
 
         // 过滤"导出"：结果内容**逐项**等于 [file.export.pdf]（不是"数量 > 0"）。
         app.palette.set_query("导出");
-        let got: Vec<&str> = app.palette.results(app.lang).iter().map(|c| c.id).collect();
+        let got: Vec<&str> = app
+            .palette
+            .results(app.lang, &[])
+            .iter()
+            .map(|c| c.id())
+            .collect();
         assert_eq!(
             got,
             vec!["file.export.pdf"],
@@ -2310,15 +2632,30 @@ mod tests {
 
         // 大小写不敏感的 id/标题过滤："PDF" 与 "pdf" 结果相同。
         app.palette.set_query("PDF");
-        let upper: Vec<&str> = app.palette.results(app.lang).iter().map(|c| c.id).collect();
+        let upper: Vec<&str> = app
+            .palette
+            .results(app.lang, &[])
+            .iter()
+            .map(|c| c.id())
+            .collect();
         app.palette.set_query("pdf");
-        let lower: Vec<&str> = app.palette.results(app.lang).iter().map(|c| c.id).collect();
+        let lower: Vec<&str> = app
+            .palette
+            .results(app.lang, &[])
+            .iter()
+            .map(|c| c.id())
+            .collect();
         assert_eq!(upper, lower, "过滤必须大小写不敏感");
         assert_eq!(upper, vec!["file.export.pdf"]);
 
         // 空输入 = 前 12 条（已实现 2 条 + registry 前 10 条，顺序确定）。
         app.palette.set_query("");
-        let first12: Vec<&str> = app.palette.results(app.lang).iter().map(|c| c.id).collect();
+        let first12: Vec<&str> = app
+            .palette
+            .results(app.lang, &[])
+            .iter()
+            .map(|c| c.id())
+            .collect();
         assert_eq!(first12.len(), 12, "空输入必须正好 12 条");
         assert_eq!(
             &first12[..3],
@@ -2369,9 +2706,9 @@ mod tests {
         app.palette.set_query("file.open");
         let open_cmd = app
             .palette
-            .selected_command(app.lang)
+            .selected_command(app.lang, &[])
             .expect("file.open 必须在候选里");
-        assert_eq!(open_cmd.id, "file.open");
+        assert_eq!(open_cmd.id(), "file.open");
         assert_eq!(
             app.execute_palette_selected(),
             Some(CommandAction::OpenDocument)
@@ -2383,9 +2720,9 @@ mod tests {
         app.palette.set_query("file.cmd00");
         let placeholder = app
             .palette
-            .selected_command(app.lang)
+            .selected_command(app.lang, &[])
             .expect("file.cmd00 必须在候选里");
-        assert_eq!(placeholder.id, "file.cmd00");
+        assert_eq!(placeholder.id(), "file.cmd00");
         let action = app.execute_palette_selected();
         assert_eq!(
             action,
@@ -2430,7 +2767,7 @@ mod tests {
             run_frame(&ctx, &mut app, &mut painter, Vec::new());
         }
         assert!(app.last_ink() > 0, "预热帧画布必须落墨");
-        assert_eq!(app.applied_theme, Some(ThemeKind::Light));
+        assert_eq!(app.applied_theme, Some(applied_builtin(ThemeKind::Light)));
         let tex_key_before = app.tex_key;
         let ink_before = app.last_ink();
         let res_before = app.engine().res().clone();
@@ -2481,7 +2818,7 @@ mod tests {
             "主题切换不得触发排版（layout_ms 不变）"
         );
         // chrome：确实换成暗色（不是"主题没生效所以没变化"）。
-        assert_eq!(app.applied_theme, Some(ThemeKind::Dark));
+        assert_eq!(app.applied_theme, Some(applied_builtin(ThemeKind::Dark)));
         assert_eq!(
             ctx.global_style().visuals.panel_fill,
             Theme::dark().tokens().bg_panel,
@@ -2504,7 +2841,7 @@ mod tests {
             res_before,
             "切回亮色也不得重排（LayoutResult 逐字段不变）"
         );
-        assert_eq!(app.applied_theme, Some(ThemeKind::Light));
+        assert_eq!(app.applied_theme, Some(applied_builtin(ThemeKind::Light)));
         assert_eq!(
             ctx.global_style().visuals.panel_fill,
             Theme::light().tokens().bg_panel
@@ -3034,5 +3371,327 @@ mod tests {
         }
         // 负控制：整页基线确实远大于局部（避免"样张本来就是空页"导致假绿）。
         assert!(cold_full.ink_pixels(16) > 0, "前提：基线页必须有墨");
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // 插件 UI 贡献（T-V2 第一阶段）：主题 / 持久化 / 命令面板 / 坏插件
+    // ─────────────────────────────────────────────────────────────────────
+
+    /// 插件主题 = 内置 base + 插件 tokens 覆盖（§4.4）：逐 token 内容等式——
+    /// 覆盖值 **==** 插件 JSON 字面值；未覆盖 token **==** 内置 base（只覆盖不删除）。
+    #[test]
+    fn test_plugin_theme_applied() {
+        use crate::plugins::test_fixtures::PluginFixture;
+
+        let fixture = PluginFixture::new("theme-applied");
+        let theme_id = fixture.add_theme_plugin(
+            "jiaofu",
+            "com.example.jiaofu",
+            "教辅排版助手",
+            "light",
+            r##"{ "ui.accent": "#0969DA", "ui.bg.panel": "#ECECE8" }"##,
+        );
+        let Some((mut app, ctx, mut painter)) = open_sample_at(Some(fixture.root())) else {
+            return;
+        };
+        let conf = test_conf_path("plugin-theme-applied");
+        reset_ui(&mut app, &conf);
+
+        let reference = PluginThemeRef {
+            plugin_id: "com.example.jiaofu".to_string(),
+            theme_id,
+        };
+        app.select_plugin_theme(reference.clone());
+        assert_eq!(
+            app.ui_config.plugin_theme,
+            Some(reference.clone()),
+            "选中插件主题必须记进 UiConfig（它是写 ui.conf 的唯一真源）"
+        );
+
+        // 12 个 token 逐项内容等式：2 个覆盖值 == 插件 JSON；其余 10 个 == 内置 light 基线。
+        let got = *app.theme.tokens();
+        let base = *Theme::light().tokens();
+        assert_eq!(
+            got.accent,
+            egui::Color32::from_rgb(0x09, 0x69, 0xDA),
+            "ui.accent 必须等于插件覆盖值 #0969DA"
+        );
+        assert_eq!(
+            got.bg_panel,
+            egui::Color32::from_rgb(0xEC, 0xEC, 0xE8),
+            "ui.bg.panel 必须等于插件覆盖值 #ECECE8"
+        );
+        for (name, got_token, base_token) in [
+            ("ui.bg.window", got.bg_window, base.bg_window),
+            ("ui.bg.canvas", got.bg_canvas, base.bg_canvas),
+            ("ui.fg.primary", got.fg_primary, base.fg_primary),
+            ("ui.fg.secondary", got.fg_secondary, base.fg_secondary),
+            ("ui.fg.disabled", got.fg_disabled, base.fg_disabled),
+            ("ui.selection", got.selection, base.selection),
+            ("ui.border", got.border, base.border),
+            ("ui.focus", got.focus, base.focus),
+            ("ui.caret", got.caret, base.caret),
+            ("ui.status", got.status, base.status),
+        ] {
+            assert_eq!(
+                got_token, base_token,
+                "未覆盖 token {name} 必须逐字节等于内置 light 基线（只覆盖不删除）"
+            );
+        }
+        assert_eq!(
+            app.ui_config.theme,
+            ThemeKind::Light,
+            "插件主题的 base=light 必须同步成生效基线"
+        );
+
+        // 应用链路：跑两帧后 applied 身份 = 基线 light + 插件引用，egui chrome 真的换了色。
+        for _ in 0..2 {
+            run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        }
+        assert_eq!(
+            app.applied_theme,
+            Some(AppliedTheme {
+                kind: ThemeKind::Light,
+                plugin: Some(reference),
+            }),
+            "插件主题必须被 apply_theme 应用（身份 = 基线 + 插件引用）"
+        );
+        assert_eq!(
+            ctx.global_style().visuals.panel_fill,
+            got.bg_panel,
+            "ui.bg.panel 必须落到 egui chrome（panel_fill）"
+        );
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    /// 插件主题持久化：选中 → 写 `ui.conf`（`theme=plugin:<id>:<theme>`）→ 重新
+    /// `UiConfig::load` → 重启恢复同一套 token（roundtrip）。
+    #[test]
+    fn test_plugin_theme_persist() {
+        use crate::plugins::test_fixtures::PluginFixture;
+
+        let doc = repo_path("bench/a10-minimal/book.mta");
+        let font = repo_path("assets/fonts/SourceHanSerifSC-Regular.otf");
+        if !doc.exists() || !font.exists() {
+            eprintln!("跳过：样张/字体缺失（scripts/bootstrap.sh 未拉）");
+            return;
+        }
+        let fixture = PluginFixture::new("theme-persist");
+        let theme_id = fixture.add_theme_plugin(
+            "jiaofu",
+            "com.example.jiaofu",
+            "教辅排版助手",
+            "dark",
+            r##"{ "ui.accent": "#0969DA" }"##,
+        );
+        let reference = PluginThemeRef {
+            plugin_id: "com.example.jiaofu".to_string(),
+            theme_id: theme_id.clone(),
+        };
+        let conf = test_conf_path("plugin-theme-persist");
+        let font_text = font.to_string_lossy().to_string();
+
+        // ① 第一次启动：选中插件主题 → 立即写盘。
+        let mut app = MatiaApp::new_with_plugins(
+            open_engine_at(&doc, &font),
+            font_text.clone(),
+            Some(fixture.root()),
+            Some(conf.clone()),
+        );
+        app.select_plugin_theme(reference.clone());
+        let saved_text = std::fs::read_to_string(&conf).expect("选中插件主题后必须立即写 ui.conf");
+        assert!(
+            saved_text.contains(&format!(
+                "theme=plugin:{}:{}",
+                reference.plugin_id, reference.theme_id
+            )),
+            "ui.conf 必须写成 theme=plugin:<plugin_id>:<theme_id>：{saved_text}"
+        );
+
+        // ② UiConfig::load roundtrip：插件主题引用逐字段相等。
+        let loaded = UiConfig::load(&conf);
+        assert_eq!(
+            loaded.plugin_theme,
+            Some(reference.clone()),
+            "UiConfig 写→读必须恢复同一个插件主题引用"
+        );
+
+        // ③ 重启（同插件目录 + 同 ui.conf）：主题必须恢复成同一套 token，且不报错。
+        let app2 = MatiaApp::new_with_plugins(
+            open_engine_at(&doc, &font),
+            font_text,
+            Some(fixture.root()),
+            Some(conf.clone()),
+        );
+        assert_eq!(
+            app2.ui_config.plugin_theme,
+            Some(reference),
+            "启动必须按 ui.conf 恢复插件主题选择"
+        );
+        assert_eq!(
+            app2.ui_config.theme,
+            ThemeKind::Dark,
+            "恢复后基线必须等于插件主题声明的 base=dark"
+        );
+        assert_eq!(
+            app2.theme.tokens(),
+            app.theme.tokens(),
+            "重启后的 12 token 必须与保存时逐 token 相等"
+        );
+        assert_eq!(app2.note, None, "插件主题存在时启动不得报错");
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    /// 配置里的插件主题找不到（插件被删/禁用）：回退内亮色 + 状态栏 note，不 panic、不阻塞启动。
+    #[test]
+    fn test_plugin_theme_missing_falls_back_with_note() {
+        let doc = repo_path("bench/a10-minimal/book.mta");
+        let font = repo_path("assets/fonts/SourceHanSerifSC-Regular.otf");
+        if !doc.exists() || !font.exists() {
+            eprintln!("跳过：样张/字体缺失（scripts/bootstrap.sh 未拉）");
+            return;
+        }
+        let conf = test_conf_path("plugin-theme-missing");
+        std::fs::write(
+            &conf,
+            "theme=plugin:com.example.gone:plugin.com.example.gone.theme.slate\nsidebar=1\nbottom_panel=0\n",
+        )
+        .expect("写夹具 ui.conf");
+        let empty = empty_plugin_dir();
+        let app = MatiaApp::new_with_plugins(
+            open_engine_at(&doc, &font),
+            font.to_string_lossy().to_string(),
+            Some(&empty),
+            Some(conf.clone()),
+        );
+        assert_eq!(
+            app.theme.tokens(),
+            Theme::light().tokens(),
+            "插件主题找不到必须回退内置亮色"
+        );
+        assert_eq!(
+            app.ui_config.plugin_theme, None,
+            "找不到的插件主题必须从配置清掉（否则每帧重试）"
+        );
+        let note = app.note.as_deref().expect("必须给出状态栏 note");
+        assert!(
+            note.contains("插件主题") && note.contains("回退"),
+            "note 必须说明插件主题不可用并回退：{note}"
+        );
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    /// 命令面板接入插件命令：能按 id / 中文标题搜到；执行时**不静默**——面板关闭 +
+    /// note 逐字 `插件运行时未接入（S-20）`，且不执行任何已实现动作。
+    #[test]
+    fn test_plugin_commands_in_palette() {
+        use crate::plugins::test_fixtures::PluginFixture;
+
+        let fixture = PluginFixture::new("palette-commands");
+        let command_id = fixture.add_command_plugin(
+            "jiaofu",
+            "com.example.jiaofu",
+            "教辅排版助手",
+            "renumber",
+            r##"{ "zh-Hans" = "重编号题目", "en" = "Renumber exercises" }"##,
+        );
+        let Some((mut app, _ctx, _painter)) = open_sample_at(Some(fixture.root())) else {
+            return;
+        };
+        let conf = test_conf_path("plugin-palette");
+        reset_ui(&mut app, &conf);
+
+        // ① 候选（与命令面板同一个过滤函数）：id 与本地化标题都能搜到，内容等式。
+        let plugin_commands = app.palette_commands();
+        let by_id = palette::filter_commands("renumber", app.lang, &plugin_commands);
+        assert_eq!(
+            by_id.iter().map(|c| c.id()).collect::<Vec<_>>(),
+            vec![command_id.as_str()],
+            "插件命令必须按 id 出现在命令面板候选里"
+        );
+        let by_title = palette::filter_commands("重编号", app.lang, &plugin_commands);
+        assert_eq!(
+            by_title.iter().map(|c| c.id()).collect::<Vec<_>>(),
+            vec![command_id.as_str()],
+            "插件命令必须按 zh-Hans 标题出现在命令面板候选里"
+        );
+        assert_eq!(
+            by_id[0].title(app.lang),
+            "重编号题目",
+            "面板标题必须是插件命令的 zh-Hans 文案"
+        );
+
+        // ② 执行：不静默，note 逐字相等；不执行已实现动作。
+        app.open_command_palette();
+        app.palette.set_query(&command_id);
+        app.palette.set_selected(0);
+        let action = app.execute_palette_selected();
+        assert_eq!(
+            action,
+            Some(CommandAction::PluginRuntimeUnavailable),
+            "插件命令必须解析成 PluginRuntimeUnavailable（不假装执行成功）"
+        );
+        assert!(
+            !app.palette.is_open(),
+            "执行插件命令后面板必须关闭（不静默）"
+        );
+        assert_eq!(
+            app.note.as_deref(),
+            Some("插件运行时未接入（S-20）"),
+            "插件命令的执行提示必须逐字等于任务书文案"
+        );
+        assert_eq!(
+            app.dispatch,
+            DispatchCounts {
+                palette_open: 1,
+                ..DispatchCounts::default()
+            },
+            "插件命令不得执行任何已实现的打开/导出动作（只有打开面板那一次计数）"
+        );
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    /// 坏插件包（非法 UI JSON）：启动不崩、好插件仍加载、错误列表含插件目录名，
+    /// 状态栏 note 逐字 `插件加载失败：<目录名>（<码>）`。
+    #[test]
+    fn test_invalid_plugin_bundle_does_not_crash() {
+        use crate::plugins::test_fixtures::PluginFixture;
+
+        let fixture = PluginFixture::new("invalid-bundle");
+        let good_command = fixture.add_command_plugin(
+            "good",
+            "com.example.good",
+            "好插件",
+            "run",
+            r##"{ "en" = "Run Good Plugin" }"##,
+        );
+        fixture.add_invalid_ui_plugin("bad", "com.example.bad", "坏插件");
+        let Some((app, _ctx, _painter)) = open_sample_at(Some(fixture.root())) else {
+            return;
+        };
+
+        // 启动没崩（能走到这里）+ 坏插件不影响好插件。
+        assert_eq!(app.plugins.bundles().len(), 1, "坏插件不得影响合法插件加载");
+        assert_eq!(
+            app.plugins.bundles()[0].manifest.id.as_str(),
+            "com.example.good",
+            "合法插件必须是 com.example.good"
+        );
+        // 错误列表：非空且含插件目录名与错误码。
+        let errors = app.plugins.errors();
+        assert_eq!(errors.len(), 1, "非法 UI JSON 的插件必须进错误列表");
+        assert_eq!(errors[0].dir_name, "bad", "错误必须含插件目录名");
+        assert_eq!(errors[0].code, "MT-7001", "非法 UI 描述符必须报 MT-7001");
+        // 状态栏 note：逐字等式；坏插件不阻塞启动（合法插件命令仍可搜到）。
+        assert_eq!(
+            app.note.as_deref(),
+            Some("插件加载失败：bad（MT-7001）"),
+            "启动状态栏必须点名坏插件目录与错误码"
+        );
+        let plugin_commands = app.palette_commands();
+        assert!(
+            plugin_commands.iter().any(|c| c.id == good_command),
+            "好插件的命令必须仍能被命令面板搜到"
+        );
     }
 }

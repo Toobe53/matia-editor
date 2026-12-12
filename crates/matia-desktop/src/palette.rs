@@ -9,14 +9,19 @@
 //! - **候选**：`matia_presenter::commands::registry()` 的 230 条占位命令，**加上**
 //!   今天已实现的 2 条命令（`file.open` / `file.export.pdf`）—— 这两条是活动栏/菜单的
 //!   按钮动作，不在 230 条占位表里；不加进候选的话，命令面板永远执行不到"已实现"命令。
+//!   插件命令（`PluginCommandTable`）追加在内置命令之后：**不进** 230 条内置表
+//!   （ADR-0019 / T-064），只在过滤命中时出现。
 //! - **过滤**：`id` 与本地化标题的**大小写不敏感子串**匹配（无新依赖、不做模糊打分）；
 //!   最多 [`MAX_VISIBLE`] 条；空输入取前 [`MAX_VISIBLE`] 条。
 //! - **执行**：已实现命令执行对应动作；其余占位命令**不静默失败**——面板关闭并给出
-//!   [`NOT_IMPLEMENTED_NOTICE`] 提示（由壳层写进状态栏/底部面板）。
+//!   [`NOT_IMPLEMENTED_NOTICE`] 提示（由壳层写进状态栏/底部面板）。插件命令**运行时
+//!   未接入**（S-20）：面板同样关闭，但提示逐字是 [`PLUGIN_RUNTIME_UNAVAILABLE_NOTICE`]，
+//!   **不假装执行成功**。
 
 use eframe::egui;
 use matia_i18n::{t, Lang};
 use matia_presenter::commands::{registry, Command};
+use matia_presenter::plugin_cmds::PluginCommand;
 
 /// 命令面板最多显示的条数（spec §3）。
 pub(crate) const MAX_VISIBLE: usize = 12;
@@ -36,6 +41,9 @@ pub(crate) const CLOSE_SHORTCUT_KEY: egui::Key = egui::Key::Escape;
 /// 占位命令的提示（spec §3：**不静默失败**）。
 pub(crate) const NOT_IMPLEMENTED_NOTICE: &str = "未实现（占位命令）";
 
+/// 插件命令的提示（任务书：真实 Python/wasm 运行时未接入，见 S-20；**不静默**）。
+pub(crate) const PLUGIN_RUNTIME_UNAVAILABLE_NOTICE: &str = "插件运行时未接入（S-20）";
+
 /// 今天已实现的命令（不在 230 条占位表里；`title_key` 直接就是 i18n 键）。
 pub(crate) const IMPLEMENTED_COMMANDS: [Command; 2] = [
     Command {
@@ -48,6 +56,55 @@ pub(crate) const IMPLEMENTED_COMMANDS: [Command; 2] = [
     },
 ];
 
+/// 命令面板的一条候选项：内置命令（'static 注册表）或插件命令（运行期数据）。
+///
+/// 插件命令是**借用**的（`&PluginCommand` 的生命周期跟插件表走），所以不能像内置命令
+/// 那样返回 `&'static`：过滤结果的类型必须同时承载两种来源。
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PaletteCommand<'a> {
+    /// 内置命令（`IMPLEMENTED_COMMANDS` 或 `registry()` 的 230 条占位命令）
+    Builtin(&'static Command),
+    /// 已加载插件的命令（`PluginCommandTable`）
+    Plugin(&'a PluginCommand),
+}
+
+impl<'a> PaletteCommand<'a> {
+    /// 命令 id（插件命令是 `plugin.<plugin_id>.<name>` 形状，T-064）。
+    pub(crate) fn id(self) -> &'a str {
+        match self {
+            Self::Builtin(command) => command.id,
+            Self::Plugin(command) => &command.id,
+        }
+    }
+
+    /// 本地化标题：内置命令走 i18n 表；插件命令按 `locale → en → "*" → id` 回落。
+    pub(crate) fn title(self, lang: Lang) -> String {
+        match self {
+            Self::Builtin(command) => t(lang, command.title_key).to_string(),
+            Self::Plugin(command) => command.title_for(locale(lang)).to_string(),
+        }
+    }
+
+    /// 执行类别（内置命令按 id；插件命令一律"运行时未接入"，S-20）。
+    pub(crate) fn action(self) -> CommandAction {
+        match self {
+            Self::Builtin(command) => action_for(command),
+            Self::Plugin(_) => CommandAction::PluginRuntimeUnavailable,
+        }
+    }
+}
+
+/// `matia_i18n::Lang` → 插件命令标题里的 locale 标签（§8.1 的回落键）。
+fn locale(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhHans => "zh-Hans",
+        Lang::En => "en",
+        Lang::Ja => "ja",
+        Lang::Ko => "ko",
+        Lang::Ar => "ar",
+    }
+}
+
 /// 过滤是否命中：`id` 或本地化标题含 `needle`（大小写不敏感）。
 fn matches(cmd: &Command, needle: &str, lang: Lang) -> bool {
     if needle.is_empty() {
@@ -56,19 +113,42 @@ fn matches(cmd: &Command, needle: &str, lang: Lang) -> bool {
     cmd.id.to_lowercase().contains(needle) || t(lang, cmd.title_key).to_lowercase().contains(needle)
 }
 
-/// 命令面板候选过滤（纯函数，无状态）：内容 = 已实现 2 条 + `registry()` 230 条。
+/// 插件命令是否命中：`id` 或本地化标题含 `needle`（大小写不敏感，与内置命令同口径）。
+fn matches_plugin(cmd: &PluginCommand, needle: &str, lang: Lang) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    cmd.id.to_lowercase().contains(needle)
+        || cmd.title_for(locale(lang)).to_lowercase().contains(needle)
+}
+
+/// 命令面板候选过滤（纯函数，无状态）：内容 = 已实现 2 条 + `registry()` 230 条
+/// + 传入的插件命令（追加在内置命令之后）。
 ///
 /// 顺序确定：已实现命令在前（空输入时用户先看到能用的命令），随后按 `registry()` 的
-/// 固定顺序（`file.cmd00` → …）。最多 [`MAX_VISIBLE`] 条。
-pub(crate) fn filter_commands(query: &str, lang: Lang) -> Vec<&'static Command> {
+/// 固定顺序（`file.cmd00` → …），最后是插件命令（按插件表注册顺序）。最多
+/// [`MAX_VISIBLE`] 条（空输入时 12 条会被内置命令占满——插件命令靠**搜索**命中）。
+pub(crate) fn filter_commands<'a>(
+    query: &str,
+    lang: Lang,
+    plugin_commands: &'a [&'a PluginCommand],
+) -> Vec<PaletteCommand<'a>> {
     let needle = query.trim().to_lowercase();
-    let mut out: Vec<&'static Command> = Vec::with_capacity(MAX_VISIBLE);
+    let mut out: Vec<PaletteCommand<'a>> = Vec::with_capacity(MAX_VISIBLE);
     for cmd in IMPLEMENTED_COMMANDS.iter().chain(registry().iter()) {
+        if out.len() >= MAX_VISIBLE {
+            return out;
+        }
+        if matches(cmd, &needle, lang) {
+            out.push(PaletteCommand::Builtin(cmd));
+        }
+    }
+    for &cmd in plugin_commands {
         if out.len() >= MAX_VISIBLE {
             break;
         }
-        if matches(cmd, &needle, lang) {
-            out.push(cmd);
+        if matches_plugin(cmd, &needle, lang) {
+            out.push(PaletteCommand::Plugin(cmd));
         }
     }
     out
@@ -83,6 +163,8 @@ pub(crate) enum CommandAction {
     ExportPdf,
     /// 占位命令：不执行，只给 [`NOT_IMPLEMENTED_NOTICE`]
     NotImplemented,
+    /// 插件命令：真实运行时未接入（S-20），只给 [`PLUGIN_RUNTIME_UNAVAILABLE_NOTICE`]
+    PluginRuntimeUnavailable,
 }
 
 /// 按命令 id 决定执行类别（**只认这两个已实现 id**）。
@@ -184,13 +266,23 @@ impl CommandPalette {
     }
 
     /// 当前过滤结果（顺序由 [`filter_commands`] 决定）。
-    pub(crate) fn results(&self, lang: Lang) -> Vec<&'static Command> {
-        filter_commands(&self.query, lang)
+    pub(crate) fn results<'a>(
+        &self,
+        lang: Lang,
+        plugin_commands: &'a [&'a PluginCommand],
+    ) -> Vec<PaletteCommand<'a>> {
+        filter_commands(&self.query, lang, plugin_commands)
     }
 
     /// 当前高亮的命令（高亮下标越界 → `None`，不 panic）。
-    pub(crate) fn selected_command(&self, lang: Lang) -> Option<&'static Command> {
-        self.results(lang).get(self.selected).copied()
+    pub(crate) fn selected_command<'a>(
+        &self,
+        lang: Lang,
+        plugin_commands: &'a [&'a PluginCommand],
+    ) -> Option<PaletteCommand<'a>> {
+        self.results(lang, plugin_commands)
+            .get(self.selected)
+            .copied()
     }
 }
 
@@ -198,8 +290,8 @@ impl CommandPalette {
 mod tests {
     use super::*;
 
-    fn ids(cmds: &[&'static Command]) -> Vec<&'static str> {
-        cmds.iter().map(|c| c.id).collect()
+    fn ids<'a>(cmds: &'a [PaletteCommand<'a>]) -> Vec<&'a str> {
+        cmds.iter().map(|c| c.id()).collect()
     }
 
     #[test]
@@ -274,7 +366,7 @@ mod tests {
     #[test]
     fn test_command_palette_filter_contents() {
         // 空输入 = 前 12 条（已实现 2 条 + registry 前 10 条）。
-        let all = filter_commands("", Lang::ZhHans);
+        let all = filter_commands("", Lang::ZhHans, &[]);
         assert_eq!(all.len(), MAX_VISIBLE, "空输入的候选必须正好 12 条");
         assert_eq!(
             ids(&all),
@@ -296,7 +388,7 @@ mod tests {
         );
 
         // 标题过滤（中文）："导出" 只能命中 Export PDF 这一条（内容等式，不是数量）。
-        let exported = filter_commands("导出", Lang::ZhHans);
+        let exported = filter_commands("导出", Lang::ZhHans, &[]);
         assert_eq!(
             ids(&exported),
             vec!["file.export.pdf"],
@@ -305,21 +397,21 @@ mod tests {
         // 大小写不敏感：PDF / pdf / pDf 结果相同。
         for q in ["PDF", "pdf", "pDf"] {
             assert_eq!(
-                ids(&filter_commands(q, Lang::ZhHans)),
+                ids(&filter_commands(q, Lang::ZhHans, &[])),
                 vec!["file.export.pdf"],
                 "查询 {q:?} 必须大小写不敏感地命中 file.export.pdf"
             );
         }
         // id 过滤：file.open 的 id 命中。
         assert_eq!(
-            ids(&filter_commands("file.open", Lang::ZhHans)),
+            ids(&filter_commands("file.open", Lang::ZhHans, &[])),
             vec!["file.open"]
         );
 
         // 标题过滤（英文，证明查的是本地化标题而不是硬编码中文）。
-        let english = filter_commands("export pdf", Lang::En);
+        let english = filter_commands("export pdf", Lang::En, &[]);
         assert_eq!(ids(&english), vec!["file.export.pdf"], "英文标题必须可过滤");
-        let en_file = filter_commands("file command 00", Lang::En);
+        let en_file = filter_commands("file command 00", Lang::En, &[]);
         assert_eq!(
             ids(&en_file),
             vec!["file.cmd00"],
@@ -327,13 +419,13 @@ mod tests {
         );
 
         // 不存在的查询 → 空（不是"退回全部"）。
-        assert!(filter_commands("没有任何命令叫这个名字", Lang::ZhHans).is_empty());
+        assert!(filter_commands("没有任何命令叫这个名字", Lang::ZhHans, &[]).is_empty());
 
         // 上限：宽查询命中 >12 条时只取前 12；且前两条是已实现命令。
-        let file_cmds = filter_commands("file.", Lang::ZhHans);
+        let file_cmds = filter_commands("file.", Lang::ZhHans, &[]);
         assert_eq!(file_cmds.len(), MAX_VISIBLE, "结果必须被截到 12 条");
-        assert_eq!(file_cmds[0].id, "file.open");
-        assert_eq!(file_cmds[1].id, "file.export.pdf");
+        assert_eq!(file_cmds[0].id(), "file.open");
+        assert_eq!(file_cmds[1].id(), "file.export.pdf");
     }
 
     #[test]
@@ -349,10 +441,10 @@ mod tests {
         palette.set_selected(5);
         palette.set_query("导出");
         assert_eq!(palette.selected(), 0, "输入变化必须让高亮归零");
-        let results = palette.results(Lang::ZhHans);
+        let results = palette.results(Lang::ZhHans, &[]);
         assert_eq!(ids(&results), vec!["file.export.pdf"]);
         assert_eq!(
-            palette.selected_command(Lang::ZhHans).map(|c| c.id),
+            palette.selected_command(Lang::ZhHans, &[]).map(|c| c.id()),
             Some("file.export.pdf"),
             "高亮命令必须是当前过滤结果里的那一条"
         );
@@ -363,7 +455,7 @@ mod tests {
 
         // 多结果上下移动 + 两端夹取。
         palette.set_query("");
-        let n = palette.results(Lang::ZhHans).len();
+        let n = palette.results(Lang::ZhHans, &[]).len();
         palette.move_selection(1, n);
         assert_eq!(palette.selected(), 1);
         palette.move_selection(3, n);
@@ -400,11 +492,46 @@ mod tests {
         );
         assert_eq!(NOT_IMPLEMENTED_NOTICE, "未实现（占位命令）");
         // 已实现命令必须真的在候选里（否则面板执行不到它们）。
-        let all = filter_commands("", Lang::ZhHans);
+        let all = filter_commands("", Lang::ZhHans, &[]);
         assert!(
-            all.iter().any(|c| c.id == "file.open")
-                && all.iter().any(|c| c.id == "file.export.pdf"),
+            all.iter().any(|c| c.id() == "file.open")
+                && all.iter().any(|c| c.id() == "file.export.pdf"),
             "已实现命令必须出现在命令面板候选里"
+        );
+
+        // 插件命令：能过滤到、标题按 locale 回落、执行类别是"运行时未接入"（不静默）。
+        let plugin_command = PluginCommand {
+            id: "plugin.com.example.jiaofu.renumber".to_string(),
+            plugin_id: "com.example.jiaofu".to_string(),
+            title: std::collections::BTreeMap::from([
+                ("zh-Hans".to_string(), "重编号题目".to_string()),
+                ("en".to_string(), "Renumber".to_string()),
+            ]),
+            group: None,
+            icon: None,
+            shortcut: None,
+            when: None,
+        };
+        let plugin_refs = [&plugin_command];
+        let hit = filter_commands("renumber", Lang::ZhHans, &plugin_refs);
+        assert_eq!(
+            ids(&hit),
+            vec!["plugin.com.example.jiaofu.renumber"],
+            "插件命令必须能被命令面板过滤到（id 子串）"
+        );
+        assert_eq!(
+            hit[0].title(Lang::ZhHans),
+            "重编号题目",
+            "插件命令标题必须按 locale 回落取到中文文案"
+        );
+        assert_eq!(
+            hit[0].action(),
+            CommandAction::PluginRuntimeUnavailable,
+            "插件命令的执行类别必须是 PluginRuntimeUnavailable"
+        );
+        assert_eq!(
+            PLUGIN_RUNTIME_UNAVAILABLE_NOTICE, "插件运行时未接入（S-20）",
+            "插件命令的提示文案必须逐字等于任务书要求"
         );
     }
 }

@@ -28,6 +28,7 @@ mod engine;
 mod headless;
 mod mtafile;
 mod palette;
+mod plugins;
 mod pngout;
 mod smoke;
 mod ui_theme;
