@@ -75,3 +75,67 @@ fn test_e2e_deterministic_across_runs() {
     assert_eq!(a.0, b.0, "PDF 两次生成必须字节相同");
     assert_eq!(a.1, b.1, "SVG 两次生成必须字节相同");
 }
+
+#[test]
+fn test_e2e_dual_layout_identical_glyph_sequence() {
+    // 双版式契约：块数与"每块的字形 ID 序列"必须完全相同（位置可不同）
+    let font_bytes =
+        std::fs::read(asset("assets/fonts/SourceHanSerifSC-Regular.otf")).expect("字体");
+    let font = skrifa::FontRef::new(&font_bytes).expect("字体解析");
+    let text = std::fs::read_to_string(asset("docs/sample/lesson.txt")).expect("样张");
+    let blocks = matia_core::layout::paragraphs_from_text(&text);
+    let handout = matia_core::layout::layout_blocks(
+        &blocks,
+        &font,
+        &matia_core::layout::PageSetup::a4_default(),
+    );
+    let deck = matia_core::layout::layout_slides(
+        &blocks,
+        &font,
+        &matia_core::layout::PageSetup::slide_16x9(),
+    );
+    let seq = |r: &matia_core::layout::LayoutResult| -> Vec<(u32, Vec<u32>)> {
+        r.pages
+            .iter()
+            .flat_map(|p| p.blocks.iter())
+            .map(|b| {
+                (
+                    b.id.0,
+                    b.lines
+                        .iter()
+                        .flat_map(|l| l.glyphs.iter().map(|g| g.gid.to_u32()))
+                        .collect(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        seq(&handout),
+        seq(&deck),
+        "两版块 id 与字形序列必须完全一致"
+    );
+}
+
+#[test]
+fn test_e2e_pdf_page_count_matches_layout() {
+    // 页数契约：PDF 的 /Count 必须等于 layout 的页数（防止"导出丢页"）
+    let font_bytes =
+        std::fs::read(asset("assets/fonts/SourceHanSerifSC-Regular.otf")).expect("字体");
+    let font = skrifa::FontRef::new(&font_bytes).expect("字体解析");
+    let text = std::fs::read_to_string(asset("docs/sample/lesson.txt")).expect("样张");
+    let blocks = matia_core::layout::paragraphs_from_text(&text);
+    let res = matia_core::layout::layout_blocks(
+        &blocks,
+        &font,
+        &matia_core::layout::PageSetup::a4_default(),
+    );
+    let pdf =
+        String::from_utf8_lossy(&matia_core::render::pdf::layout_to_pdf(&res, &font)).to_string();
+    let count = pdf
+        .split("/Count ")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse::<usize>().ok())
+        .expect("PDF 必须有 /Count");
+    assert_eq!(count, res.pages.len(), "PDF 页数必须等于排版页数");
+}

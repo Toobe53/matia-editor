@@ -77,9 +77,17 @@ for f in glob.glob("crates/**/*.rs", recursive=True):
 
 # R6（坐标契约 docs/dev/coordinate-contract.md）：render/ 下禁止自己写 y 翻转
 for f in glob.glob("crates/matia-core/src/render/**/*.rs", recursive=True):
+    in_allow_fn = False
     for ln, line in enumerate(open(f, encoding="utf-8"), 1):
+        if "fn to_pdf_space" in line:
+            in_allow_fn = True
+        elif in_allow_fn and line.startswith("}"):
+            in_allow_fn = False
+        if in_allow_fn:
+            continue
         code = line.split("//")[0]
-        if re.search(r'\b(h|height)\s*-\s*\(', code):
+        # 覆盖 `h - (`, `h - y`, `height - y_down`, `page_height - y`
+        if re.search(r'\b(?:y|h|height|page_height|page_h)\s*[-]\s*[\(\w]', code):
             fails.append(f"R6 {f}:{ln} render/ 内私自做 y 翻转（应调用 layout::page_point / to_pdf_space）")
 
 # R5

@@ -1,0 +1,39 @@
+# 允许"已实现但尚未接线"的 pub fn（每行：函数名 理由）
+# 规则：新增一行必须在 docs/tech-debt.md 里有对应 TD 编号，并写明计划接线的里程碑。
+# 目的：把隐藏的债变成可见的债——而不是让规则失效。
+
+# --- TD-01 page/ 整模块：分页仍内联在 layout，待两 pass 重构接线（M1 后半） ---
+para_split_allowed   TD-01 孤行/寡行判定，待 layout 分页收回 page/
+table_split_allowed  TD-01 跨页表判定，待表格布局
+paginate             TD-01 页面装箱主函数，待两 pass
+float_area_ok        TD-01 浮动体放置区，待浮动体
+balance_columns      TD-01 栏平衡，待分栏
+
+# --- TD-02 verify/ 规则库：验收规则已写但未接 CLI（M1） ---
+rule_heading_style   TD-02 标题样式规则，待 verify 命令接规则库
+rule_ref_order       TD-02 引用顺序规则，同上
+
+# --- TD-03 render 旧能力检查：与 Registry Capabilities 重复，计划删除 ---
+plan_pdf             TD-03 待删（能力检查已收敛到 registry::Capabilities）
+validate_plan        TD-03 待删（同上）
+count_glyphs         TD-03 仅测试与调试使用
+
+# --- TD-04 排版辅助：属 M1 shaping/标点挤压计划 ---
+compress_consecutive TD-04 连续标点挤压，待 M1 标点挤压接入
+split_runs           TD-04 中西文 run 切分，待 M1 shaping
+shape                TD-04 shaping 主入口，待 M1（当前 layout 内联 cmap+advance）
+used_chars           TD-04 字形集合统计，待字体子集化
+
+# --- TD-05 presenter/FFI 对外 API：由壳层调用，仓内无调用者是预期 ---
+undo_human           TD-05 由壳层调用的撤销入口（FFI/egui 侧接线）
+redo_human           TD-05 同上
+peek_human           TD-05 同上
+is_rtl               TD-05 i18n 能力查询，由 UI 调用
+within_ratio         TD-05 容差判定工具，由布局校准调用
+
+# --- TD-06 presenter 撤销的 AI 通道与事务：由 AI 面板调用，仓内无调用者是预期 ---
+undo_ai              TD-06 AI 撤销通道，由 AI 面板接线（PRD D36）
+peek_ai              TD-06 同上
+human_len            TD-06 撤销栈深度查询，由 UI 启用/禁用按钮
+ai_len               TD-06 同上
+apply_txn            TD-06 patch 事务应用，由 presenter 命令处理器调用

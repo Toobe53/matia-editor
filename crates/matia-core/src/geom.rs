@@ -14,9 +14,13 @@ pub struct Length(pub i32);
 impl Length {
     /// 零长度。
     pub const ZERO: Length = Length(0);
+    /// 读出口：毫点（1/1000pt）。**唯一**读取内部值的公开方法。
+    pub const fn milli(self) -> i32 {
+        self.0
+    }
     /// 由整磅构造。
     pub const fn from_pt(pt: i32) -> Self {
-        Length(pt * 1000)
+        Length(pt.saturating_mul(1000))
     }
     /// 由千分之一磅构造。
     pub const fn from_milli(milli: i32) -> Self {
@@ -39,7 +43,7 @@ impl Length {
     }
     /// 绝对值。
     pub fn abs(self) -> Self {
-        Length(self.0.abs())
+        Length(self.0.saturating_abs())
     }
     /// 与另一个长度之差是否在千分比容差内（`tol_per_mille=5` 表示 0.5%）。
     pub fn within_ratio(self, other: Length, tol_per_mille: i32) -> bool {

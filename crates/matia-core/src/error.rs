@@ -17,7 +17,7 @@ pub enum Code {
     DocUnreadable = 1001,
     /// MT-1002 文档格式错误（不是合法的 `.mta`）
     DocMalformed = 1002,
-    /// MT-1003 版本不支持（太新或超出 当前-3）
+    /// MT-1003 版本不支持（太新，或早于 当前-2）
     DocVersionUnsupported = 1003,
     /// MT-1004 容器损坏（zip 条目缺失/CRC 错）
     DocContainerBroken = 1004,
@@ -54,14 +54,14 @@ impl Code {
     pub fn number(self) -> u16 {
         self as u16
     }
-    /// 分类前缀（供 UI 分组）
-    pub fn category(self) -> &'static str {
+    /// i18n key（**core 不写中文文案**，开发文档 §28 第 3 条）
+    pub fn category_key(self) -> &'static str {
         match self.number() / 1000 {
-            1 => "文档",
-            2 => "排版",
-            3 => "字体",
-            4 => "导出",
-            _ => "内部",
+            1 => "error.cat.doc",
+            2 => "error.cat.layout",
+            3 => "error.cat.font",
+            4 => "error.cat.export",
+            _ => "error.cat.internal",
         }
     }
 }
@@ -97,7 +97,7 @@ impl fmt::Display for MatiaError {
             f,
             "{}（{}）：{}",
             self.code,
-            self.code.category(),
+            self.code.category_key(),
             self.detail
         )
     }
@@ -128,14 +128,14 @@ mod tests {
         let e = MatiaError::new(Code::FontUnreadable, "assets/fonts/x.otf");
         let s = e.to_string();
         assert!(s.contains("MT-3001"), "{s}");
-        assert!(s.contains("字体"), "{s}");
+        assert!(s.contains("error.cat.font"), "core 不得写中文文案：{s}");
     }
 
     #[test]
-    fn test_error_category_grouping() {
-        assert_eq!(Code::DocMalformed.category(), "文档");
-        assert_eq!(Code::LayoutNoBreakpoint.category(), "排版");
-        assert_eq!(Code::ExportWriteFailed.category(), "导出");
-        assert_eq!(Code::InternalInvariant.category(), "内部");
+    fn test_error_category_keys() {
+        assert_eq!(Code::DocMalformed.category_key(), "error.cat.doc");
+        assert_eq!(Code::LayoutNoBreakpoint.category_key(), "error.cat.layout");
+        assert_eq!(Code::ExportWriteFailed.category_key(), "error.cat.export");
+        assert_eq!(Code::InternalInvariant.category_key(), "error.cat.internal");
     }
 }

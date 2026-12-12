@@ -1,4 +1,4 @@
-# `.mta` 文档格式规范 v2（公开）
+# `.mta` 文档格式规范 v3（公开，当前版本）
 
 > 本规范**对外公开**（PRD 铁律 5 / ADR-0007）。任何人可以实现读写器，无需授权。
 > 变更遵循"只加不删"；完整字段定义见《Matia-产品需求文档 v2.0》附录 B。
@@ -20,7 +20,7 @@
 
 ```json
 {
-  "format_version": 2,
+  "format_version": 3,
   "engine_version": "0.1.0",
   "created": "2026-12-11T00:00:00Z",
   "modified": "2026-12-11T00:00:00Z",
@@ -33,7 +33,7 @@
 }
 ```
 
-- `format_version`：整数，当前 `2`；引擎至少能读 `当前 - 2`
+- `format_version`：整数，当前 **3**；引擎至少能读 `当前 - 2`（即 1、2、3）
 - `features_required`：读者不支持其中任一特性时**必须拒绝打开**，不得静默降级
 - `encrypted: true` → 整个 zip 用 AES-256-GCM，密钥由口令经 Argon2id 派生
 
@@ -71,6 +71,8 @@
 |---|---|---|
 | v1 | v2 | 自动升级（补 `columns: 1` 等默认值），升级前写 `.mta.bak` |
 | v2 | v3 | 自动升级：每个节点补 `text: ""`（v2 无此字段） |
+
+> **权威来源**：`crates/matia-core/src/doc/mod.rs` 的 `SUPPORTED_FORMAT` 常量。本文件若与代码不一致，以代码为准。
 | v2 | v1 | 拒绝，提示"文档由更新版本创建" |
 
 历史样本见 `bench/corpus/formats/v<N>/`（每个版本 3 个样本，永久保留）。

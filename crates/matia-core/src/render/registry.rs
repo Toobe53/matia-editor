@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 /// 导出格式标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum ExporterId {
     /// 矢量多页 PDF
     Pdf,
@@ -19,6 +20,21 @@ pub enum ExporterId {
     Svg,
     /// 单文件 HTML（含时间轴）
     Html,
+}
+
+impl std::fmt::Display for ExporterId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl ExportOpts {
+    /// 构造（non_exhaustive 后外部不能用 struct literal）
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+        }
+    }
 }
 
 impl ExporterId {
@@ -39,6 +55,24 @@ impl ExporterId {
             _ => None,
         }
     }
+}
+
+/// 单项能力（用于"装不下什么"的机器可读表达）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Capability {
+    /// 表格
+    Tables,
+    /// 分栏
+    Columns,
+    /// 公式
+    Math,
+    /// 浮动图
+    Floats,
+    /// 可检索文本层
+    TextLayer,
+    /// 动效
+    Animation,
 }
 
 /// 某格式"装得下什么"——决定导出前能否警告，而不是导完才发现丢内容。
@@ -68,6 +102,15 @@ impl Capabilities {
         text_layer: true,
         animation: false,
     };
+    /// 全 false
+    pub const NONE: Self = Self {
+        tables: false,
+        columns: false,
+        math: false,
+        floats: false,
+        text_layer: false,
+        animation: false,
+    };
     /// 屏幕阅读形态
     pub const SCREEN: Self = Self {
         tables: true,
@@ -77,23 +120,26 @@ impl Capabilities {
         text_layer: true,
         animation: true,
     };
-    /// 判断某文档需要但本格式装不下的能力
-    pub fn missing(&self, need: &Capabilities) -> Vec<&'static str> {
+    /// 判断某文档需要但本格式装不下的能力（返回机器可读枚举，文案由 i18n 取）
+    pub fn missing(&self, need: &Capabilities) -> Vec<Capability> {
         let mut v = Vec::new();
         if need.tables && !self.tables {
-            v.push("表格");
+            v.push(Capability::Tables);
         }
         if need.columns && !self.columns {
-            v.push("分栏");
+            v.push(Capability::Columns);
         }
         if need.math && !self.math {
-            v.push("公式");
+            v.push(Capability::Math);
         }
         if need.floats && !self.floats {
-            v.push("浮动图");
+            v.push(Capability::Floats);
+        }
+        if need.text_layer && !self.text_layer {
+            v.push(Capability::TextLayer);
         }
         if need.animation && !self.animation {
-            v.push("动效");
+            v.push(Capability::Animation);
         }
         v
     }
@@ -101,6 +147,7 @@ impl Capabilities {
 
 /// 导出参数。
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ExportOpts {
     /// 文档标题（用于 HTML `<title>`）
     pub title: String,
@@ -115,11 +162,13 @@ impl Default for ExportOpts {
 }
 
 /// **唯一扩展点**：所有输出格式都实现这个 trait。
-pub trait Exporter {
+pub trait Exporter: Send + Sync {
     /// 格式标识
     fn id(&self) -> ExporterId;
-    /// 能力声明（导出前用于警告）
-    fn capabilities(&self) -> Capabilities;
+    /// 能力声明（有默认实现：新增方法不破坏既有实现者，§32 R2）
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::NONE
+    }
     /// 执行导出
     fn export(&self, res: &LayoutResult, font: &FontRef<'_>, opts: &ExportOpts) -> Result<Vec<u8>>;
 }
@@ -131,7 +180,11 @@ impl Exporter for PdfExporter {
         ExporterId::Pdf
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities::PRINT
+        // 当前用字形轮廓填充，**没有文本层**（M1 嵌入字体后改回 PRINT）
+        Capabilities {
+            text_layer: false,
+            ..Capabilities::PRINT
+        }
     }
     fn export(&self, res: &LayoutResult, font: &FontRef<'_>, _o: &ExportOpts) -> Result<Vec<u8>> {
         Ok(crate::render::pdf::layout_to_pdf(res, font))
@@ -216,14 +269,14 @@ impl Registry {
         let e = self.get(id).ok_or_else(|| {
             MatiaError::new(
                 Code::ExportUnsupported,
-                format!("未注册格式 {}", id.as_str()),
+                format!("unregistered exporter: {}", id.as_str()),
             )
         })?;
         let missing = e.capabilities().missing(need);
         if !missing.is_empty() {
             return Err(MatiaError::new(
                 Code::ExportUnsupported,
-                format!("{} 装不下：{}", id.as_str(), missing.join("、")),
+                format!("{} missing capabilities: {:?}", id.as_str(), missing),
             ));
         }
         e.export(res, font, opts)
@@ -252,7 +305,16 @@ mod tests {
         };
         let pdf = r.get(ExporterId::Pdf).unwrap();
         let missing = pdf.capabilities().missing(&need);
-        assert_eq!(missing, vec!["动效"], "PDF 应向用户声明装不下动效");
+        // PDF 当前无文本层（轮廓填充），要求 text_layer 时也必须报缺失——
+        // 这是"能力声明必须诚实"的回归测试（曾经虚报 text_layer: true）
+        assert!(
+            missing.contains(&Capability::Animation),
+            "PDF 应声明装不下动效：{missing:?}"
+        );
+        assert!(
+            missing.contains(&Capability::TextLayer),
+            "PDF 当前无文本层，必须声明：{missing:?}"
+        );
     }
 
     #[test]

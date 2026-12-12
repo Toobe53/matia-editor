@@ -1,3 +1,4 @@
+use crate::geom::Length;
 use crate::layout::LayoutResult;
 use crate::outline::to_pdf_ops;
 use skrifa::FontRef;
@@ -25,13 +26,18 @@ pub fn layout_to_pdf(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
         for block in &page.blocks {
             for line in &block.lines {
                 for g in &line.glyphs {
-                    let cmds = crate::outline::glyph_path(font, g.gid, g.size.to_pt_f64() as f32);
+                    let cmds = crate::outline::glyph_path(font, g.gid, g.size);
                     if cmds.is_empty() {
                         continue;
                     }
                     let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
                     let (px, py) = to_pdf_space(x, y, h);
-                    to_pdf_ops(&cmds, px, py, &mut c);
+                    to_pdf_ops(
+                        &cmds,
+                        Length::from_milli((px * 1000.0).round() as i32),
+                        Length::from_milli((py * 1000.0).round() as i32),
+                        &mut c,
+                    );
                     c.push_str("f\n");
                 }
             }

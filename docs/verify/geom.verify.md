@@ -4,3 +4,4 @@
 
 - [ ] 磅与毫米互转精度正确（test_geom_pt_mm_conversion）
 - [ ] em 千分比换算正确（test_geom_em_per_mille）
+- [ ] mm→pt 用精确比 720000/254（test_geom_pt_mm_conversion）

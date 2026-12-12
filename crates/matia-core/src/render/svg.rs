@@ -23,11 +23,14 @@ pub fn page_to_svg(res: &LayoutResult, page_idx: usize, font: &FontRef<'_>) -> S
     };
     let _ = &s;
 
-    for (bi, block) in page.blocks.iter().enumerate() {
-        out.push_str(&format!("<g class=\"block\" data-block=\"{bi}\">\n"));
+    for block in page.blocks.iter() {
+        out.push_str(&format!(
+            "<g class=\"block\" data-block=\"{}\">\n",
+            block.id.0
+        ));
         for line in &block.lines {
             for g in &line.glyphs {
-                let cmds = crate::outline::glyph_path(font, g.gid, g.size.to_pt_f64() as f32);
+                let cmds = crate::outline::glyph_path(font, g.gid, g.size);
                 if cmds.is_empty() {
                     continue;
                 }

@@ -31,6 +31,14 @@ impl Default for Timeline {
     }
 }
 
+/// HTML 文本转义（标题可能含 `&`/`<`，单文件会被直接分发，必须转义）。
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 /// 生成单文件 HTML（资源全内联：SVG 路径 + CSS，无外部请求）。
 pub fn to_single_html(
     title: &str,
@@ -46,7 +54,7 @@ pub fn to_single_html(
     out.push_str(&format!(
         "<!doctype html><html lang=\"zh-Hans\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-<title>{title}</title>\n<style>\n\
+<title>{}</title>\n<style>\n\
 :root{{--rise:{rise}px;--dur:{dur}ms}}\n\
 html,body{{margin:0;padding:0;background:#222;font-family:system-ui,-apple-system,\"PingFang SC\",sans-serif}}\n\
 .deck{{display:flex;flex-direction:column;align-items:center;gap:24px;padding:24px}}\n\
@@ -57,6 +65,7 @@ html,body{{margin:0;padding:0;background:#222;font-family:system-ui,-apple-syste
 .hint{{color:#888;font-size:12px;text-align:center;padding:8px}}\n\
 @media print{{.deck{{gap:0;padding:0}}.slide{{box-shadow:none;width:100%}}.block{{opacity:1;transform:none;animation:none}}.hint{{display:none}}}}\n\
 </style></head><body>\n<div class=\"deck\">\n",
+        esc(title),
         rise = tl.rise_px,
         dur = tl.duration_ms,
         w = w
@@ -71,11 +80,12 @@ html,body{{margin:0;padding:0;background:#222;font-family:system-ui,-apple-syste
         for block in &page.blocks {
             let delay = block_index * tl.stagger_ms;
             out.push_str(&format!(
-                "<g class=\"block\" style=\"animation-delay:{delay}ms\">\n"
+                "<g class=\"block\" data-block=\"{}\" style=\"animation-delay:{delay}ms\">\n",
+                block.id.0
             ));
             for line in &block.lines {
                 for g in &line.glyphs {
-                    let cmds = crate::outline::glyph_path(font, g.gid, g.size.to_pt_f64() as f32);
+                    let cmds = crate::outline::glyph_path(font, g.gid, g.size);
                     if cmds.is_empty() {
                         continue;
                     }

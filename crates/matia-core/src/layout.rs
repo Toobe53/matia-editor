@@ -11,7 +11,8 @@ use crate::line::kp::{self, Item};
 use skrifa::{FontRef, GlyphId};
 
 /// 页面设置。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct PageSetup {
     /// 页宽
     pub width: Length,
@@ -27,7 +28,43 @@ pub struct PageSetup {
     pub line_height_permille: i32,
 }
 
+impl Default for PageSetup {
+    fn default() -> Self {
+        Self::a4_default()
+    }
+}
+
 impl PageSetup {
+    /// 校验：参数非法时返回 MT-2002/5001，而不是产出空白页。
+    pub fn validate(&self) -> crate::error::Result<()> {
+        use crate::error::{Code, MatiaError};
+        if self.margin.milli().saturating_mul(2) >= self.width.milli() {
+            return Err(MatiaError::new(
+                Code::LayoutPageTooShort,
+                "margin*2 >= width",
+            ));
+        }
+        if self.margin.milli().saturating_mul(2) >= self.height.milli() {
+            return Err(MatiaError::new(
+                Code::LayoutPageTooShort,
+                "margin*2 >= height",
+            ));
+        }
+        if !(100..=10_000).contains(&self.line_height_permille) {
+            return Err(MatiaError::new(
+                Code::InternalInvariant,
+                "line_height_permille 必须在 100..=10000",
+            ));
+        }
+        if self.body_size.milli() <= 0 {
+            return Err(MatiaError::new(
+                Code::InternalInvariant,
+                "body_size 必须 > 0",
+            ));
+        }
+        Ok(())
+    }
+
     /// A4 竖版，25mm 边距，正文 10.5pt，标题 18pt，行距 1.5。
     pub fn a4_default() -> Self {
         Self {
@@ -54,11 +91,21 @@ impl PageSetup {
 
     /// 版心宽度
     pub fn content_width(&self) -> Length {
-        self.width - self.margin - self.margin
+        let w = self.width - self.margin - self.margin;
+        if w.milli() < 0 {
+            Length::ZERO // 正常路径已被 validate() 拦住
+        } else {
+            w
+        }
     }
     /// 版心高度
     pub fn content_height(&self) -> Length {
-        self.height - self.margin - self.margin
+        let h = self.height - self.margin - self.margin;
+        if h.milli() < 0 {
+            Length::ZERO
+        } else {
+            h
+        }
     }
     /// 某一字号的正文行高
     pub fn line_height(&self, size: Length) -> Length {
@@ -101,9 +148,15 @@ pub struct Line {
     pub badness: i64,
 }
 
+/// 文档内**全局稳定**的块标识：书版与演示版同一块同 id（动效按此寻址）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BlockId(pub u32);
+
 /// 一个块（标题或段落）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
+    /// 稳定 id（= 块在文档中的序号，跨版式一致）
+    pub id: BlockId,
     /// 类型
     pub kind: BlockKind,
     /// 行
@@ -122,10 +175,18 @@ pub fn layout_slides(
 ) -> LayoutResult {
     let mut pages = Vec::with_capacity(blocks.len());
     let mut glyph_count = 0usize;
+    let mut offset = 0u32;
     for b in blocks {
         // 逐块单独排版：一个块 = 一个 Page（超高块会自然分成多页）
-        let one = layout_blocks(std::slice::from_ref(b), font, setup);
+        // id_offset 保证跨版式同一块同 id（动效按 id 寻址）
+        let one = layout_blocks_at(std::slice::from_ref(b), font, setup, offset);
         glyph_count += one.glyph_count;
+        offset += one
+            .pages
+            .iter()
+            .map(|p| p.blocks.len() as u32)
+            .max()
+            .unwrap_or(1);
         pages.extend(one.pages);
     }
     LayoutResult {
@@ -208,11 +269,6 @@ fn paragraphs(tree: &Tree) -> Vec<(BlockKind, String)> {
     out
 }
 
-fn to_len_pt(v: f32) -> Length {
-    // f32(pt) → 1/1000pt 定点，四舍五入
-    Length::from_milli((v * 1000.0).round() as i32)
-}
-
 /// 执行布局。
 pub fn layout(tree: &Tree, font: &FontRef<'_>, setup: &PageSetup) -> LayoutResult {
     layout_blocks(&paragraphs(tree), font, setup)
@@ -224,13 +280,34 @@ pub fn layout_blocks(
     font: &FontRef<'_>,
     setup: &PageSetup,
 ) -> LayoutResult {
+    layout_blocks_at(blocks, font, setup, 0)
+}
+
+/// 带 id 偏移的排版（供 `layout_slides` 逐块调用时保持全局 id 连续）。
+pub fn layout_blocks_at(
+    blocks: &[(BlockKind, String)],
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+    id_offset: u32,
+) -> LayoutResult {
+    if let Err(e) = setup.validate() {
+        // 参数非法：返回空结果（调用方应先用 validate() 拦截）
+        debug_assert!(false, "PageSetup 非法：{e}");
+        return LayoutResult {
+            setup: *setup,
+            pages: Vec::new(),
+            glyph_count: 0,
+        };
+    }
+
     let mut pages: Vec<Page> = Vec::new();
     let mut current = Page { blocks: Vec::new() };
     let mut cursor_y = Length::ZERO; // 距版心顶部
     let mut glyph_count = 0usize;
 
-    for (kind, text) in blocks.iter() {
+    for (block_seq, (kind, text)) in blocks.iter().enumerate() {
         let kind = *kind;
+        let block_seq = id_offset + block_seq as u32;
         let text = text.clone();
         let size = match kind {
             BlockKind::Heading1 => setup.heading_size,
@@ -243,11 +320,7 @@ pub fn layout_blocks(
         let mut glyphs: Vec<(GlyphId, Length, char)> = Vec::new();
         for c in text.chars() {
             if let Some(gid) = crate::outline::glyph_for(font, c) {
-                let adv = to_len_pt(crate::outline::advance_pt(
-                    font,
-                    gid,
-                    size.to_pt_f64() as f32,
-                ));
+                let adv = crate::outline::advance(font, gid, size);
                 glyphs.push((gid, adv, c));
             } else if c.is_whitespace() {
                 // 空白字符在 cmap 里可能查不到；但它的宽度不能丢，否则英文词会粘在一起
@@ -319,6 +392,7 @@ pub fn layout_blocks(
         // 4) 生成行与字形位置（骨架：左对齐不撑满）
         let mut from_glyph = 0usize;
         let mut block = Block {
+            id: BlockId(block_seq),
             kind,
             lines: Vec::new(),
             top: cursor_y,
@@ -364,6 +438,7 @@ pub fn layout_blocks(
                 current = Page { blocks: Vec::new() };
                 cursor_y = Length::ZERO;
                 block = Block {
+                    id: BlockId(block_seq),
                     kind,
                     lines: Vec::new(),
                     top: Length::ZERO,
@@ -456,17 +531,26 @@ mod tests {
         let blocks = paragraphs_from_text("# 标题\n\n第一段内容。\n\n第二段内容。");
         let deck = layout_slides(&blocks, &font, &PageSetup::slide_16x9());
         let handout = layout_blocks(&blocks, &font, &PageSetup::a4_default());
-        // 块序列一致：三块三类，顺序相同（行断点允许不同）
-        let deck_kinds: Vec<_> = deck
-            .pages
-            .iter()
-            .flat_map(|p| p.blocks.iter().map(|b| b.kind))
-            .collect();
-        let hand_kinds: Vec<_> = handout
-            .pages
-            .iter()
-            .flat_map(|p| p.blocks.iter().map(|b| b.kind))
-            .collect();
-        assert_eq!(deck_kinds, hand_kinds, "两版块类型序列必须一致");
+        // 强断言：块的 id 与字形 ID 序列必须完全一致（不能只比 kind）
+        let seq = |r: &LayoutResult| -> Vec<(u32, Vec<u32>)> {
+            r.pages
+                .iter()
+                .flat_map(|p| p.blocks.iter())
+                .map(|b| {
+                    (
+                        b.id.0,
+                        b.lines
+                            .iter()
+                            .flat_map(|l| l.glyphs.iter().map(|g| g.gid.to_u32()))
+                            .collect(),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            seq(&deck),
+            seq(&handout),
+            "两版块 id 与字形序列必须完全一致"
+        );
     }
 }

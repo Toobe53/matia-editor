@@ -425,9 +425,7 @@ fn cmd_typeset(args: &[String]) -> ExitCode {
 
     // 统一走导出器注册表（开发文档 §22：唯一扩展点）
     let registry = matia_core::render::registry::Registry::with_builtin();
-    let opts = matia_core::render::registry::ExportOpts {
-        title: stem.clone(),
-    };
+    let opts = matia_core::render::registry::ExportOpts::new(stem.clone());
     let need = matia_core::render::registry::Capabilities {
         tables: false,
         columns: false,

@@ -18,6 +18,7 @@ gates:
 	cargo test --workspace
 	bash tools/check-verify-list.sh
 	python3 tools/check-standards.py
+	python3 tools/check-dead-code.py
 
 test:
 	cargo test --workspace
@@ -38,6 +39,7 @@ docs:
 
 std:
 	python3 tools/check-standards.py
+	python3 tools/check-dead-code.py
 
 clean:
 	cargo clean
