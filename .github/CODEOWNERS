@@ -1,0 +1,56 @@
+# 路径所有权（机械可执行版）。
+#
+# 为什么有这个文件：
+#   `docs/dev/module-ownership.md` 定义了 14 个单写者文件 + 11 个只读共享文件，
+#   但那是散文——GitHub 不会因为散文拒绝一次 PR。CODEOWNERS 是同一套域划分的
+#   机械版本：PR 一开就自动挂 review，路径越界在合并前就被人看见。
+#
+# 现状：本仓是单一 owner（@Toobe53）+ 多个 AI worker，因此所有路径先指向个人。
+# 升级路径（有团队后逐条替换，不需要动其它文档）：
+#   1. 建 GitHub 团队：@matia/d-core · d-page · d-render · d-cli · d-gate · d-bench
+#   2. 把下面每一行的 @Toobe53 换成对应团队
+#   3. 在分支保护里勾 "Require review from Code Owners"
+#
+# 域代码与 docs/dev/module-ownership.md 一致：D-A / D-P / D-R / D-CL / D-E / D-I / D-PR / D-T / D-GATE / D-BENCH
+
+# 兜底：任何未列出的路径
+*                                   @Toobe53
+
+# ---- 单写者汇点（W-EX，改这几处必须串行）--------------------------------
+/crates/matia-core/src/lib.rs        @Toobe53   # D-A；只许末尾追加 pub mod
+/crates/matia-core/src/layout.rs     @Toobe53   # D-P；全仓唯一枢纽，13 个读者
+/crates/matia-core/src/render/mod.rs @Toobe53   # D-R；新格式只加一行 pub mod
+/crates/matia-cli/src/main.rs        @Toobe53   # D-CL；子命令 dispatch 串行合
+/crates/matia-cli/src/cmd/           @Toobe53   # D-CL；每个新子命令一个文件
+
+# ---- 域内独占（W-DM）----------------------------------------------------
+/crates/matia-core/src/doc/          @Toobe53   # D-A 文档模型
+/crates/matia-core/src/line/         @Toobe53   # D-P 断行
+/crates/matia-core/src/page/         @Toobe53   # D-P 分页
+/crates/matia-core/src/render/       @Toobe53   # D-R 渲染
+/crates/matia-ffi/                   @Toobe53   # D-E ABI（冻结后只加不改）
+/crates/matia-i18n/                  @Toobe53   # D-I 国际化
+/crates/matia-presenter/             @Toobe53   # D-PR 呈现层
+
+# ---- 测试面（与实现分开，避免「改实现顺手改断言」）-----------------------
+/crates/*/tests/                     @Toobe53   # D-T
+/crates/*/examples/                  @Toobe53   # D-T
+
+# ---- 门禁与清单（工具的负控制是硬要求）----------------------------------
+/tools/                              @Toobe53   # D-GATE；新增门禁必须配负控制
+/docs/verify/                        @Toobe53   # D-GATE；加条目要 --bless
+/baselines/                          @Toobe53   # D-BASE；默认不改
+
+# ---- 验收物与基准 ------------------------------------------------------
+/bench/                              @Toobe53   # D-BENCH；B1 压力书与 xelatex oracle
+/docs/sample/                        @Toobe53   # D-BENCH 样张输入
+
+# ---- 构建与 CI（默认不改，改要写理由）-----------------------------------
+/Cargo.toml                          @Toobe53
+/Cargo.lock                          @Toobe53
+/rust-toolchain.toml                 @Toobe53
+/deny.toml                           @Toobe53
+/.cargo/                             @Toobe53
+/.github/                            @Toobe53
+/Makefile                            @Toobe53
+/scripts/                            @Toobe53   # D-OPS；worker/integrate/precommit
