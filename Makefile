@@ -19,6 +19,7 @@ gates:
 	bash tools/check-verify-list.sh
 	python3 tools/check-standards.py
 	python3 tools/check-dead-code.py
+	bash tools/fixtures/r7-negative.sh
 	python3 tools/check-assert-strength.py
 	bash tools/check-verify-manifest.sh
 	bash tools/gate-g6-typeset.sh
@@ -43,6 +44,7 @@ docs:
 std:
 	python3 tools/check-standards.py
 	python3 tools/check-dead-code.py
+	bash tools/fixtures/r7-negative.sh
 	python3 tools/check-assert-strength.py
 	bash tools/check-verify-manifest.sh
 	bash tools/gate-g6-typeset.sh

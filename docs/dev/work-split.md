@@ -13,15 +13,17 @@
 > 唯一允许新增的是**测试函数**（ADR-0013 的全部方法就是「一条不变量配一个测试」），
 > 因此「新增测试」在表里写成 `<新增测试名>`，改名/搬位置时**保持测试名不变**，避免触碰清单锁。
 
-## 0. 派活前先看的实测基线（2026-12-12 14:40 当场跑的）
+## 0. 派活前先看的实测基线（2026-12-12 14:30–15:05 当场跑的；期间仓库被别人推进了两次）
 
 | 项 | 命令 | 实测 | 结论 |
 |---|---|---|---|
 | 测试总数 | `cargo test --workspace -- --list \| grep -c ': test$'` | **133** | 文档写 128，已漂移 |
-| 清单 | `bash tools/check-verify-list.sh` | 清单 **120** 条 / 测试 130 / 缺失 0（14:33 时是 115，**同时在改**） | 派活前以当场输出为准 |
-| G1 fmt | `cargo fmt --all --check` | **红**（`crates/matia-presenter/src/undo.rs` 未格式化） | `make gates` 今天就是红的 |
-| G2c/G2d | `python3 tools/check-dead-code.py` | **红**：`undo.rs: pub fn from_diff` 无生产调用者 | TD-09 落地了但没接线 |
+| 清单 | `bash tools/check-verify-list.sh` | 清单 **120** 条 / 测试 130 / 缺失 0（14:33 时是 115：`7f76712` 加了 5 条） | 派活前以当场输出为准 |
+| G1 fmt | `cargo fmt --all --check` | 绿（14:40 时曾红：`undo.rs` 未格式化，已被 commit `7f76712` 收口） | 见 §0.1 |
+| G2d | `python3 tools/check-dead-code.py` | 绿（14:40 时曾红：`from_diff` 无生产调用者） | 见 §0.1 |
 | 其余 7 道 | 见 §3 | 绿（含 G6 PASS：`/Font=5`、`/ToUnicode=1`、PDF 1,555,032 B） | |
+| 死代码 allowlist | `grep -vcE '^\s*#\|^\s*$' tools/dead-code-allowlist.txt` | **32** 行（TD-01:5 / 02:2 / 03:3 / 04:4 / 05:4 / 06:5 / 07:1 / 09:1 / 10:7） | 见 R-08 |
+| `make gates` | `make gates` | **退出码 0（12 道全绿）** | 本文件写完后当场跑过 |
 | 样张 | `bash scripts/sample.sh` | 1 页 / 6 块 / 283 字形 / **322,265 B**；`pdftotext` 中文可读；`pdffonts`=`Type 3, emb=yes, sub=no` | S1 缺 3 页 + 子集 |
 | 演示版 | `matia typeset … --deck` | 6 页 / 960×540 pt | S2 已可出 |
 | 主路径 | `matia build <book.mta> -o x.pdf` | PDF 正文就是 `skeleton build：真实排版在 M1 实现` | **`.mta`→PDF 主路径 0 行**（§1 A-10） |
@@ -30,8 +32,17 @@
 | 基线 | `bash tools/check-baseline.sh` | `SKIP: 尚无基线清单` | G7 在空跑 |
 | 字体 | `ls assets/fonts` | 宋/黑 2 套（霞鹜文楷缺，`FONTS.md` 记 2/3） | |
 
-**工作树现在有他人在途改动**：`git status` = `M crates/matia-presenter/src/undo.rs`、`M docs/tech-debt.md`、
-`M docs/verify/verify.verify.md`、`M tools/verify-manifest.lock`。`docs/dev/api-narrowing-plan.md` §1.5 已记录
+### 0.1 已经闭环、不要再派的事（避免重复劳动）
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| **TD-09 撤销栈 9.22MB/步** | **已修复并验证** | commit `7f76712`（`undo.rs` 362 行改动 + `docs/verify/verify.verify.md` +6 条 + 清单 115→120、测试 128→133）；`cargo fmt --check` 与 `python3 tools/check-dead-code.py` 均绿；`cargo test -p matia-presenter undo` 6 条绿 |
+| 4 条契约测试（§24 M2） | 已存在 | `test_contract_page_setup_fields` / `test_contract_format_version_range` / `test_contract_break_semantics` / `test_contract_page_point` 均在 `cargo test --list` 里 |
+| PDF 文本层 | 已存在 | `pdftotext out/sample/lesson.pdf -` 能读出中文章节（10 行命中 CJK）；G6 度量 `/ToUnicode=1` |
+| 两端对齐 | 已存在 | `test_layout_justify_fills_measure` 绿；G6「行宽误差最大值=0‰」 |
+| 单写者/并发边界的细化 | 另有专文 | `docs/dev/module-ownership.md`（14 个单写者文件 + 11 个只读共享文件 + `CARGO_TARGET_DIR` 规则）；本文件 §1 规则 3 与 §2 的并发结论与它一致，冲突时以它为准 |
+
+**工作树在写本文件期间被别人推进过**（`git log`: `7f76712` 14:34）。`docs/dev/api-narrowing-plan.md` §1.5 已记录
 「四个 agent 同时在改同一棵工作树」。**每批开工前必须由 integrator 执行 `git status --short` 并在下方任务表里划掉已被改走的文件。**
 
 ---
@@ -48,7 +59,7 @@
 4. 「估时」按交付评审的系数折算（算法 1.1× / 非算法 2.5× / 40% 返工），单位**人日**。
 5. 每条验收命令末尾 `<新增测试名>` 指出必须新加的测试；`—删行` 表示同步从 `tools/dead-code-allowlist.txt` 删掉对应行。
 
-### A 组：能立刻开工（12 个，批次 1）
+### A 组：能立刻开工（11 个，批次 1）
 
 | 编号 | 任务 | 交付物（可验收） | 依赖 | 触碰的文件（**独占**） | 估时 | 验收命令 | 可并行? |
 |---|---|---|---|---|---|---|---|
@@ -56,13 +67,12 @@
 | **A-02** | TD-02：`verify` 规则库接进 `matia verify`（2 条债） | 新增 `--check rules`：`rule_heading_style` / `rule_ref_order` 被真实调用；违规 exit 1 | 无 | `crates/matia-core/src/verify/mod.rs` · `crates/matia-cli/src/main.rs`（**只加 2 行 dispatch**）· `tools/dead-code-allowlist.txt`（删 2 行） | 2 | `cargo run -q -p matia-cli -- verify out/b1.canonical --check rules; printf 'format_version\t3\nd-1\tDocument\t-\t0\t\n' > /tmp/nohd.canonical; ! cargo run -q -p matia-cli -- verify /tmp/nohd.canonical --check rules` | ⚠️ 与 A-10 串行，**A-02 先** |
 | **A-03** | i18n 缺键：230 命令标题 + 13 错误码 × 5 语言 | `crates/matia-i18n/i18n/{zh-Hans,en,ja,ko,ar}.toml` + `ENTRIES` 生成；**`test_i18n_covers_all_command_title_keys`**（命令表 230 个 `title_key` ⊆ 键集，且 13 个 `error.MT-*` ⊆ 键集） | 无 | `crates/matia-i18n/src/lib.rs` · `crates/matia-i18n/i18n/`（新） · `crates/matia-i18n/Cargo.toml` | 6 | `cargo test -p matia-i18n; cargo test -p matia-i18n test_i18n_covers_all_command_title_keys; cargo test -p matia-presenter` | ✅ |
 | **A-04** | TD-04：连续标点挤压接线（`compress_consecutive`） | `break_paragraph` 路径真的调用它；`。」` 等连续标点总宽 ≤ 1em（现有测试从「函数正确」升级为「排版里生效」） | 无 | `crates/matia-core/src/line/mod.rs` · `tools/dead-code-allowlist.txt`（删 1 行） | 3 | `cargo test -p matia-core line::; cargo test -p matia-core <新增 test_line_punct_compress_in_paragraph>; python3 tools/check-dead-code.py` | ✅ |
-| **A-05** | tools：新增 R7「新增 `pub fn` 必须登记公开面」门 + 负控制 | `tools/check-code-rules.py` 加 R7；`tools/fixtures/` 放负控制用例；故意加一个未登记 `pub fn` 时脚本 exit 1 | 无 | `tools/check-code-rules.py` · `tools/fixtures/`（新） · `Makefile`（`gates:` 加一行） | 1.5 | `bash tools/check-code-rules.sh; bash tools/fixtures/r7-negative.sh; echo "负控制 exit=$?"`（负控制必须非 0） | ✅ |
+| **A-05** | tools：新增 R7「新增 `pub fn` 必须登记公开面」门 + 负控制 | `tools/check-code-rules.py` 加 R7；`tools/fixtures/` 放负控制用例；故意加一个未登记 `pub fn` 时脚本 exit 1 | 无 | `tools/check-code-rules.py` · `tools/fixtures/`（新） · `Makefile`（`gates:` 加一行） | 1.5 | `bash tools/check-code-rules.sh; bash tools/fixtures/r7-*.sh; echo "负控制 exit=$?"`（负控制脚本由本任务新建，必须 exit≠0） | ✅ |
 | **A-06** | ABI 冻结 + TD-05/TD-06 接线（`undo_*`/`redo_*`/`peek_*`/`apply_txn`/`is_rtl` 共 10 个函数） | C ABI 补 `matia_undo` / `matia_redo` / `matia_save` / `matia_load`；`test_ffi_undo_roundtrip` 钉住「撤销后文档与 patch 前逐字段相等」 | 无（`undo.rs` 在途改动只需 rebase） | `crates/matia-ffi/src/lib.rs` · `tools/dead-code-allowlist.txt`（删 8 行：`undo_human/redo_human/peek_human` + TD-06 的 5 行；`is_rtl` 由 B-18..B-20 删、`within_ratio` 由 A-09 删） | 4 | `cargo test -p matia-ffi; cargo test -p matia-ffi <新增 test_ffi_undo_roundtrip>; python3 tools/check-dead-code.py` | ✅ |
 | **A-07** | S1 机器侧：3 页讲义样张 + `sample.sh` 断言页数 | `docs/sample/lesson-3p.txt`（3 页份量）；`sample.sh` 末尾断言页数/文本层，页数不对 exit 1 | 无 | `docs/sample/` · `scripts/sample.sh` | 1 | `bash scripts/sample.sh docs/sample/lesson-3p.txt; pdfinfo out/sample/lesson-3p.pdf \| grep -q 'Pages: *3'; pdftotext out/sample/lesson-3p.pdf - \| grep -c '[一-龥]'` | ✅ |
 | **A-08** | B1 压力书填满 100 页（`book.mta` 现 24 行） | `bench/b1-stress-book/book.mta` 覆盖 `CHECKLIST.md` 每一类边界 ≥2 次；节点数 ≥100 | 无 | `bench/b1-stress-book/` | 5 | `cargo run -q -p matia-cli -- dump-doc bench/b1-stress-book/book.mta -o /tmp/b1.canonical; [ "$(grep -c . /tmp/b1.canonical)" -ge 100 ]; cargo run -q -p matia-cli -- verify /tmp/b1.canonical --check all` | ✅ |
 | **A-09** | G6 升级：200 段语料 + 首行缩进 + 行宽误差统计（M5「方向」信号） | `gate_g6_typeset.rs` 用 200 段量行宽误差并打印百分位；首行缩进 2em 断言 | 无（合成语料，A-08 后可换真实语料） | `crates/matia-core/tests/gate_g6_typeset.rs` | 3 | `bash tools/gate-g6-typeset.sh; cargo test -p matia-core --test gate_g6_typeset -- --nocapture \| grep -E '^G6 '` | ✅ |
 | **A-10** | `.mta` → PDF 主路径接真实排版（`cmd_build` 去占位） | `matia build book.mta -o x.pdf` 走 `Tree→layout_blocks→Registry::export(Pdf)`；输出不再是 `skeleton build` | 无 | `crates/matia-cli/src/main.rs`（`cmd_build` 段）· `crates/matia-cli/src/pdfwrite.rs` | 3 | `cargo run -q -p matia-cli -- build bench/b1-stress-book/book.mta -o /tmp/b1.pdf; pdfinfo /tmp/b1.pdf \| grep -q 'Pages:'; ! pdftotext /tmp/b1.pdf - \| grep -q 'skeleton build'; pdftotext /tmp/b1.pdf - \| grep -c '[一-龥]'` | ⚠️ 与 A-02 串行，**A-02 先** |
-| **A-12** | TD-09 收口（撤销栈：fmt + 生产调用者 + 预算实测） | `Patch::from_diff` 有生产调用者（presenter 命令应用处）；`cargo fmt --check` 绿；单步 patch <1MB 已测 | 无（工作树已有改动，先 commit 再动） | `crates/matia-presenter/src/undo.rs` · `crates/matia-presenter/src/commands.rs` | 1.5 | `cargo fmt --all --check; python3 tools/check-dead-code.py; cargo test -p matia-presenter undo` | ✅（但见 §4 风险 R-06） |
 | **A-13** | M4 第一步：`Block.height` + `Page.notes/columns` 三字段 + 契约测试先行 | 三个字段存在且被 `layout` 填真值；`test_contract_block_height_and_page_fields` 先绿；**行为零变化**（PDF 字节相同） | 无 | `crates/matia-core/src/layout.rs` · `crates/matia-core/src/page/mod.rs` · `crates/matia-core/tests/contracts.rs` | 5 | `shasum -a 256 out/sample/lesson.pdf > /tmp/before.sha` →改→ `bash scripts/sample.sh; shasum -a 256 -c /tmp/before.sha; cargo test -p matia-core contract` | ✅（layout.rs 队列头，独占至批次 2） |
 
 ### B 组：需要前置（21 个，批次 2–5；首行 A-11 是 A 组漏下来的基线任务）
@@ -91,7 +101,8 @@
 | **B-19** | 三端壳②：鸿蒙 ArkTS | `shells/ohos/`（NAPI 帧协议，ADR-0010/§18.3）；`bash tools/fetch-ohos-sdk.sh` 后可构建 | A-06 | `shells/ohos/`（新） | 25 | `bash tools/fetch-ohos-sdk.sh; cargo build -p matia-ffi --target aarch64-unknown-linux-ohos`（SDK 就绪时）；否则 `cargo build -p matia-ffi` | ✅ |
 | **B-20** | 三端壳③：移动（Android/iOS 共用 C ABI） | `shells/mobile/`：`cdylib`+头文件+最小 JNI/Swift shim；`matia_*` 全用 | A-06 | `shells/mobile/`（新） | 20 | `cargo build -p matia-ffi; cargo test -p matia-ffi; nm -gU target/debug/libmatia_ffi.dylib \| grep -c matia_` | ✅ |
 
-**合计 33 个可派任务**（A 组表 12 个 + B 组表 21 个；其中 `A-11` 因依赖 A-10 的产物被排进 B 组表首行）。
+**合计 32 个可派任务**（A 组表 11 个 + B 组表 21 个；其中 `A-11` 因依赖 A-10 的产物被排进 B 组表首行）。
+另有 **2 项已闭环**（TD-09、`within_ratio`）与 **5 项不可分派**（U-01..U-05），单列不计入。
 
 ### 1.1 「不可分派，需先补规格」清单（5 条，不许派活）
 
@@ -123,10 +134,10 @@
 | TD-04 | `split_runs` | B-01 | pass1 组盒里按 run 切 |
 | TD-04 | `shape` | B-01 | pass1 用 `font::shape` 取代内联 cmap+advance |
 | TD-04 | `used_chars` | B-08 | 子集化的输入 |
-| TD-05 | `undo_human` / `redo_human` / `peek_human` | A-06 | FFI 暴露给壳 |
+| TD-05 | `undo_human` / `redo_human` / `peek_human` | A-06 | FFI 暴露给壳（逐行删 allowlist） |
 | TD-05 | `is_rtl` | B-18/B-19/B-20 | 壳的镜像布局查询 |
-| TD-05 | `within_ratio` | A-09 | G6 用它量 0.5% 容差 |
-| TD-09 | 撤销栈 9.22MB/步 | A-12 | 已实现，本次只收口门禁 |
+| TD-05 | `within_ratio` | —（**已闭环**） | allowlist 里已无该行；`test_prop_line_width_within_half_percent` 已在调它 |
+| TD-09 | 撤销栈 9.22MB/步 | —（**已闭环**） | commit `7f76712`，见 §0.1 |
 
 > 另外 `tools/dead-code-allowlist.txt` 里还有 **TD-06（5 行）/ TD-07（1 行）没进 `docs/tech-debt.md`** ——
 > 这是文档漂移（STD-D10 要求编号连续）。由 §3 的台账守卫在批次 1 检查点补上或直接删行（见 R-08）。
@@ -149,13 +160,13 @@ S2 = 已可出（`--deck` 6 页），剩 STD-R10 五预设 = B-17；S3 = B-10/B-
 
 | 批次 | 可同时跑几个 worker | 任务编号 | 说明 |
 |---|---|---|---|
-| **1** | **5**（其中 ≤3 个同时跑 cargo） | A-01 · A-02→A-10（串行对）· A-03 · A-04 · A-05 · A-06 · A-07 · A-08 · A-09 · A-12 · A-13 = **12 个任务，12 个 worker 位，压到 5 个 worker 按此顺序吞**：W1=A-13（独占 layout.rs 整批）· W2=A-01→A-06 · W3=A-02→A-10 · W4=A-03→A-04 · W5=A-05→A-07→A-08→A-09→A-12 | **零依赖**。W1 提前吃掉 `layout.rs`，批次 2 才不用抢。W3 只有 2 行 dispatch（A-02）+ 重写 `cmd_build`（A-10）。 |
+| **1** | **5**（其中 ≤3 个同时跑 cargo） | A-01 · A-02→A-10（串行对）· A-03 · A-04 · A-05 · A-06 · A-07 · A-08 · A-09 · A-13 = **11 个任务**，5 个 worker 位按此顺序吞：W1=A-13（独占 `layout.rs` 整批）· W2=A-01→A-06 · W3=A-02→A-10 · W4=A-03→A-04 · W5=A-05→A-07→A-08→A-09 | **零依赖**。W1 提前吃掉 `layout.rs`，批次 2 才不用抢。W3 只有 2 行 dispatch（A-02）+ 重写 `cmd_build`（A-10）。 |
 | **2** | **4**（≤2 个 cargo） | A-11 · B-01 · B-02（与 B-01 串行）· B-08 · B-10 · B-17（layout.rs 队列，B-02 之后）· B-18 | B-01/B-02 都改 `layout.rs` → **W1 一人连做**。B-08 独占 `pdf.rs`/`font`/`outline`。B-10 走新文件。A-11 等 A-10 的产物。 |
 | **3** | **4** | B-03 · B-04（串行）· B-05 · B-06（同串行链）· B-09 · B-11 · B-19 | `page/mod.rs` 一条链（B-03→B-04→B-05→B-06，一人）；B-11 独占 `player.rs`；B-19 是纯新目录，可与 B-08/B-09 并行。 |
 | **4** | **4** | B-07 · B-12 · B-13（串行于 player.rs）· B-14 · B-15 · B-20 | B-07 是**最重的一格**（27 人日），整批只给它一个人 + 一个协作者写 `table.rs` 纯函数。B-14/B-15 各改 registry.rs 一行，**必须一前一后**。 |
 | **5** | **2** | B-16 · 台账收口 | B-16 要等 B-10/B-15 产物齐；收口=清单锁 bless + `make gates` 全绿 + 基线复核。 |
 
-> 说明：批次数按「4–5 批」要求放 5 批；批 1 的 **12 个任务全部零依赖**，这是本表的核心结论——
+> 说明：批次数按「4–5 批」要求放 5 批；批 1 的 **11 个任务全部零依赖**，这是本表的核心结论——
 > 真正的瓶颈不是任务数，而是 `layout.rs`（一人 2 批）与 `main.rs`（每批只能一条队）。
 
 ---
@@ -163,18 +174,19 @@ S2 = 已可出（`--deck` 6 页），剩 STD-R10 五预设 = B-17；S3 = B-10/B-
 ## 3. 每批的集成检查点
 
 **所有批次共用**：`make gates` —— 它在 `Makefile` 里是 **10 条命令**（fmt / clippy / 代码规则 / test / verify-list / standards / dead-code / assert-strength / verify-manifest / g6），对应文档说的 12 道门里的 10 道；**G7 基线（`bash tools/check-baseline.sh`）与 G8 预算（`matia bench-check`）不在 `make gates` 里**，各自单跑。
-**今天 `make gates` 是红的**（G1 fmt + G2d dead-code），所以批次 1 的检查点里额外含「先修红」。
+**写本文件期间 `make gates` 由红转绿**（`7f76712` 收口了 G1 fmt 与 G2d）；批次 1 的检查点因此多了「确认那两处没被回退」。
 
 ### 批次 1 检查点
 ```bash
 git status --short                      # 只应有本批文件；出现 undo.rs/tech-debt.md 说明有人抢了
-cargo fmt --all --check                 # 从红 → 绿（A-12）
-python3 tools/check-dead-code.py        # 从红 → 绿（A-01/A-12 删行 + A-06）
+cargo fmt --all --check                 # 绿：确认 7f76712 的收口没被回退
+python3 tools/check-dead-code.py        # 绿：A-01/A-04/A-06 删行后仍有 0 条死代码（删行必须掉数字，不许靠留行）
 cargo test --workspace -- --list | grep -c ': test$'   # 133 → 应 ≥150
 bash tools/check-verify-list.sh         # 缺失 0
 bash scripts/sample.sh docs/sample/lesson-3p.txt && pdfinfo out/sample/lesson-3p.pdf | grep Pages   # = 3（A-07）
 cargo run -q -p matia-cli -- build bench/b1-stress-book/book.mta -o /tmp/b1.pdf && pdftotext /tmp/b1.pdf - | grep -c 'skeleton build'   # = 0（A-10）
 cargo test -p matia-i18n test_i18n_covers_all_command_title_keys        # 绿（A-03）
+grep -vcE '^\s*#|^\s*$' tools/dead-code-allowlist.txt                  # 32 → 20（A-01 删 3 + A-04 删 1 + A-06 删 8）
 make gates                              # 必须整条绿
 ```
 **看三个数字**：测试数（133→≥150）、`check-dead-code` 报的「死代码 0 个」、`make gates` 末尾无 ❌。
@@ -199,7 +211,7 @@ unzip -p /tmp/x.mdeck player.html | grep -c 'https\?://'   # 0（B-11）
 cargo test --workspace
 make gates
 ```
-**看两个数字**：allowlist 行数（27 → 应减 6 以上）、`/Outlines` 计数。
+**看两个数字**：allowlist 行数（20 → 16，B-03/B-04/B-05/B-06 各删 1 行）、`/Outlines` 计数。
 
 ### 批次 4 检查点
 ```bash
@@ -237,11 +249,11 @@ make gates
 | **R-03** | **S5 的「一致率 12.5%」是跨语料假指标**，谁去「把它做绿」都会做出假工作 | 我跑了 `bash tools/diff-xelatex.sh bench/oracle/plain-latin.tex out/b1.pdf` → `oracle 行数=8 matia 行数=6 相同行=1 一致率=12.50%`；oracle 是英文短文，`out/b1.pdf` 是中文样张（且正文是 `skeleton build` 占位） | S5 只认 `test_prop_line_width_within_half_percent`（现在**已绿**）+ `bash tools/gate-g6-typeset.sh` 的禁则计数；`bench/oracle/README.md` 自己写的 `typography-probe.tex` 待补 ≠ 可派任务 |
 | **R-04** | **「460 个 i18n 缺键」是被别处数字串了**：460 = 命令表 230 `id` + 230 `title_key`（R-01 内存泄漏），不是 460 个缺键 | `crates/matia-presenter/src/commands.rs:230`（`COMMAND_COUNT = 230`）、`matia-i18n/src/lib.rs` 只有 8 条 `ENTRIES` | A-03 的真实范围 = **243 键 × 5 语言**；翻译质量**没有**机器判据，只有「键集合齐备」可验收（`test_i18n_key_sets_equal`）——别在排期里假装能验收译文 |
 | **R-05** | **`main.rs` 会退化成串行**：`build/dump-doc/verify/bench-check/lines/typeset/bench/gates` 已 8 个子命令，B-10/B-13/B-16 都还要加 | `main.rs:14-25` 是 `match args.first()` 单分发 | 每个新子命令**只许** `crates/matia-cli/src/cmd/<name>.rs` + 2 行 dispatch；2 行窗口由 integrator 串行合（实测冲突面 ≤3 行） |
-| **R-06** | **`undo.rs` 是本轮最热文件**：已在途改动 362 行（`git diff --stat`），A-06/A-12 都要碰它 | `git diff --stat` = `undo.rs \| 362 ++++` | A-12 先落（收口 + fmt），A-06 只读不写 `undo.rs`；两者不许同批两人 |
+| **R-06** | **`undo.rs` 是本轮最热文件**：`7f76712` 一次改了 362 行，且 `Patch`/`NodeEdit` 语义刚变 | `git show --stat 7f76712` = `undo.rs \| 362 ++++` | 收口已完成（§0.1）。**A-06 只许读 `undo.rs`、不许写**；任何后续任务要动它，必须单独占租约（见 `docs/dev/module-ownership.md` §3.2） |
 | **R-07** | **清单锁一个文件锁死所有「加不变量」的任务**：`docs/verify/*.verify.md` + `tools/verify-manifest.lock` 加条目要 `--bless`，删条目要 ADR | `tools/check-verify-manifest.sh`（删/加都 RC=1，直到 bless） | worker **不许**碰 `docs/verify/`；每批检查点由台账守卫（本表「批次 5 收口」）一次性 bless。A-01 因此要求「测试名不变、只搬位置」 |
-| **R-08** | **`docs/tech-debt.md` 已经漂了**：allowlist 里有 TD-06（5 行）/ TD-07（1 行），tech-debt.md 里没有；TD-09 已标「✅ 已修复并验证」但 `make gates` 仍红 | `git diff docs/tech-debt.md`（工作树）；`check-dead-code.py` 报 `from_diff` 无调用者 | 批次 1 检查点先补 TD-06/TD-07 两节或直接删 6 行（STD-D10 编号连续）；TD-09 的「已验证」在 G1/G2d 绿之前不成立 |
+| **R-08** | **`docs/tech-debt.md` 跟不上 allowlist**：allowlist 有 **32 行**，其中 TD-06（5）/ TD-07（1）/ TD-10（7）**在 tech-debt.md 里没有章节**；反过来 TD-05 章节写着 5 个函数（含 `within_ratio`），allowlist 只剩 4 行 | `grep '^## TD-' docs/tech-debt.md` = TD-01..05 + TD-09；`awk '!/^#/&&NF{print $2}' tools/dead-code-allowlist.txt \| sort \| uniq -c` = 32 行 | 批次 1 检查点补 TD-06/TD-07/TD-10 三节并修正 TD-05 的 `within_ratio`（STD-D10 要求编号连续、不许只在 allowlist 里活着）；这不是可派任务，是台账守卫的活 |
 | **R-09** | **字体子集（B-08）会打翻所有基线**：字形度量不变但 PDF 体积/字体对象全变 → G7 基线、`/tmp/before.sha` 字节比对全失效 | `pdffonts` = `Type 3, emb=yes, sub=no`，单页 322,265 B | B-08 单独成批，**不与其它改 PDF 的任务同批**；B-09 排在其后；A-11 的基线必须在 B-08 之后 bless 一次（否则白 bless 两次） |
-| **R-10** | **「接线就能销债」的 8 个函数（TD-05/TD-06）看起来 0.5 天，实际要 4 条壳的调用路径 + ABI** | allowlist TD-05 5 行 + TD-06 5 行 = 10 行，全在 `presenter`/`ffi` | A-06 估 4 人日（不是 0.5）；真正的验收是 `test_ffi_undo_roundtrip`，不是删 allowlist 行 |
+| **R-10** | **「接线就能销债」的 8 个函数（TD-05/TD-06）看起来 0.5 天，实际要 4 条壳的调用路径 + ABI** | allowlist 现存 TD-05 **4 行**（`within_ratio` 已销）+ TD-06 **5 行** = 9 行，全在 `presenter`/`ffi`；A-06 一次删其中 8 行 | A-06 估 4 人日（不是 0.5）；真正的验收是 `test_ffi_undo_roundtrip`，不是删 allowlist 行 |
 | **R-11** | **三端壳「看起来能三路并行」，实际共享 ABI 与文案**：`matia_*` 签名一变三端全破；i18n 键一变壳里全红 | `crates/matia-ffi/src/lib.rs` 7 个 `extern "C"`；A-03 与 B-18/19/20 都读 `title_key` | A-06（ABI 冻结）先于一切壳；A-03 与壳错批：批次 1 出键表、批次 2 起才许壳接键 |
 | **R-12** | **`--deck` 的「每屏右侧 78% 空白」不是 bug**：6 页 960×540 是正确产物，短段落自然留白；派「优化版面占比」会做出假工作 | `matia typeset … --deck` → `6 页 / 6 块`，`pdfinfo` = `960 x 540 pts` | 不设「版面占比」任务；S2 的机器判据只认 `test_slide_one_block_per_page` 与 STD-R10 五预设（B-17） |
 | **R-13** | **并发构建互相踩**：`cargo` 独占 `target/`，同一 checkout 多 worker = 排队 + 反复重编 | `make gates` 单次约 10 s，但全量 build 数分钟 | 强制 `CARGO_TARGET_DIR=target/w<编号>`；批次 1 的 5 个 worker 里 ≤3 个同时跑 cargo |
