@@ -741,6 +741,12 @@ fn cmd_typeset(args: &[String]) -> ExitCode {
 }
 
 /// 性能预算实测（开发文档 §29：预算必须有测点，否则形同虚设）。
+///
+/// T-032 起输出**两个不同口径**（不许混成一个数）：
+///   · `page-layout`：仅排版（`layout_blocks`）的中位 ms/页；
+///   · `export-pdf`：排版 + PDF 导出（`Registry::export(Pdf)`）的中位 ms/页。
+/// 两者用同一批 blocks / 同一字体，差别只在"要不要把 PDF 序列化出来"。
+/// 页数是**排版结果**（不是切出来的），与 `docs/dev/perf-measurement.md` §2.3 的密度口径同源。
 fn cmd_bench(args: &[String]) -> ExitCode {
     let mut font_path = None;
     let mut size = 40usize; // 每次测量的块数（≈页数）
@@ -800,27 +806,67 @@ fn cmd_bench(args: &[String]) -> ExitCode {
         })
         .collect();
 
-    let mut samples = Vec::with_capacity(rounds);
+    // T-032 双口径：每轮先量"仅排版"，紧接着量"排版 + PDF 导出"。
+    // 导出走与 `matia build` 相同的唯一入口 `Registry::export`，能力需求全 false
+    //（bench 语料只有正文块，没有表格/公式/浮动体/动效，不会因能力不足被拒）。
+    let registry = matia_core::render::registry::Registry::with_builtin();
+    let export_opts = matia_core::render::registry::ExportOpts::new("bench");
+    let export_need = matia_core::render::registry::Capabilities {
+        tables: false,
+        columns: false,
+        math: false,
+        floats: false,
+        text_layer: false,
+        animation: false,
+    };
+    let mut layout_samples = Vec::with_capacity(rounds);
+    let mut export_samples = Vec::with_capacity(rounds);
     for _ in 0..rounds {
         let t = std::time::Instant::now();
         let res = matia_core::layout::layout_blocks(&blocks, &font, &setup);
-        samples.push((
-            t.elapsed().as_micros() as u64,
-            res.glyph_count,
-            res.pages.len(),
-        ));
+        let layout_us = t.elapsed().as_micros() as u64;
+
+        let t = std::time::Instant::now();
+        let pdf = match registry.export(
+            matia_core::render::registry::ExporterId::Pdf,
+            &res,
+            &font,
+            &export_opts,
+            &export_need,
+        ) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("MT-4001 导出 PDF 失败：{e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let export_us = t.elapsed().as_micros() as u64;
+
+        layout_samples.push((layout_us, res.glyph_count, res.pages.len()));
+        export_samples.push((layout_us + export_us, pdf.len()));
     }
-    samples.sort_by_key(|s| s.0);
-    let median_us = samples[samples.len() / 2].0;
-    let (_, glyphs, pages) = samples[samples.len() / 2];
+    // 两个口径各自取中位数：合成同一个排序键会让"导出慢的一轮"顶掉"排版快的一轮"，
+    // 两个数字就不再是同一件事的中位。
+    layout_samples.sort_by_key(|s| s.0);
+    export_samples.sort_by_key(|s| s.0);
+    let median_us = layout_samples[layout_samples.len() / 2].0;
+    let (_, glyphs, pages) = layout_samples[layout_samples.len() / 2];
     let total_ms = median_us / 1000;
 
     // 按页数线性外推到 100 页，与本预算 B1_100P_TOTAL 比较
     let per_page_ms = total_ms as f64 / pages.max(1) as f64;
     let proj_100p = (per_page_ms * 100.0) as u64;
 
-    use matia_core::budget::{check, BudgetVerdict, B1_100P_TOTAL, PAGE_LAYOUT};
+    // export-pdf = 排版 + PDF 导出。EXPORT_PDF 是"100 页 PDF 导出 ≤ 10s"的整份预算
+    //（见 cmd_bench_check 的 export_pdf_ms 阈值），所以同样按页数线性外推到 100 页再比。
+    let (export_us, pdf_bytes) = export_samples[export_samples.len() / 2];
+    let export_total_ms = export_us / 1000;
+    let export_per_page_ms = export_total_ms as f64 / pages.max(1) as f64;
+    let export_100p = (export_per_page_ms * 100.0) as u64;
+
+    use matia_core::budget::{check, BudgetVerdict, B1_100P_TOTAL, EXPORT_PDF, PAGE_LAYOUT};
     let page_ms = per_page_ms.round() as u64;
+    let export_page_ms = export_per_page_ms.round() as u64;
     println!("测量：{pages} 页 / {glyphs} 字形 / 中位耗时 {total_ms} ms（{rounds} 轮）");
     println!(
         "  page-layout        实测 {page_ms} ms / 上限 {} ms  {}",
@@ -840,9 +886,20 @@ fn cmd_bench(args: &[String]) -> ExitCode {
             "❌ 超预算"
         }
     );
+    println!(
+        "  export-pdf         实测 {export_page_ms} ms/页（排版+导出 {export_total_ms} ms，PDF {pdf_bytes} 字节）\
+         / 100 页外推 {export_100p} ms / 上限 {} ms  {}",
+        EXPORT_PDF.limit_ms,
+        if check(EXPORT_PDF, export_100p) == BudgetVerdict::Pass {
+            "✅"
+        } else {
+            "❌ 超预算"
+        }
+    );
 
     if check(PAGE_LAYOUT, page_ms) == BudgetVerdict::Exceeded
         || check(B1_100P_TOTAL, proj_100p) == BudgetVerdict::Exceeded
+        || check(EXPORT_PDF, export_100p) == BudgetVerdict::Exceeded
     {
         eprintln!("\n超预算属于 bug（开发文档 §29）：不得改阈值了事。");
         return ExitCode::FAILURE;
