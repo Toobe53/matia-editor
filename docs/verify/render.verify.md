@@ -22,3 +22,15 @@
 - [ ] 两版块 id 集合等于源块号（test_dual_layout_block_ids_are_unique_and_stable）
 - [ ] 两版内容哈希等于源文本（test_dual_layout_content_hash_equals_source）
 - [ ] 内容哈希非空（test_dual_layout_hash_is_not_vacuous）
+
+## M1 验收（待实现，测试未写）
+> **本节条目的测试尚未实现，G5 会报缺失；实现那项功能时同时补测试并删掉本注释。**
+> 判据口径（M1-6 印刷级 · 书签可点）：
+> - **只断言真实 PDF 字节**，不断言"书签计划"结构体（`render/registry.rs` 已有教训：旧书签断言只数结构体数组，与产物无关，实际 `/Outlines` 一条都没写）。解析方式：在自己写的测试里按 PDF 语法扫 `/Outlines`、`/First`、`/Next`、`/Parent`、`/Dest`、`/Title`；或调用 poppler（`pdftotext -bbox` / `pdfinfo`）并断言其输出。
+> - **标题文本**：PDF 字符串写 UTF-16BE + BOM `FE FF`（CJK 必须），解码后逐字比对，不比 `contains`。
+> - **页对象比对**：条目 `/Dest`（或 `/A << /S /GoTo /D ... >>`）解到页对象引用号，必须等于该 `Heading` 所在页的 `/Type /Page` 对象引用号；只断言"有 /Dest"不算可点。
+> - 旧条目 `test_render_bookmarks_plan` **保留不动**（清单只增不删），它现在验的是"标题能进 ToUnicode 被搜到"，与本节判据不重叠；本节三条落地后，PR 描述里说明两者分工即可。
+
+- [ ] **PDF 必须有 `/Outlines`，且条目数 == 标题数**：导出字节里存在 `/Outlines` 字典；**以遍历出的条目数为准**（沿 `/First`/`/Next` 数完全部项），必须 == 语义树 `Heading` 节点总数（b1 逐条可数）且 > 0。`/Count` 只做一致性检查：按 PDF 规范 `/Count` 为顶层可见项数，`/Outlines` 根上为负表示折叠树，故断言 `abs(/Count) == 顶层条目数`，**不**要求为正（否则合法的折叠实现会被误判）。负控制：把文档的 `Heading` 全换成 `Paragraph` 后导出，必须没有条目、`/Outlines` 缺失或 `/Count 0`（不得留空壳字典算通过）（test_pdf_outlines_count_matches_headings）
+- [ ] **书签层级深度 == 标题层级**：从 `/Outlines /First` 沿 `/Next`（同级）与 `/First`（下级）遍历整棵书签树，`/Parent` 链深度最大值 == 文档 `Heading` 的最大 `level`；每个 level=n 条目的父链长度 == n-1；父子归属 == 文档顺序里最近的上一级标题（章→节→小节）。负控制：把某章标题降为节（level 2）后，该章的书签必须挂到上一章下、深度不变（test_pdf_outlines_nesting_matches_heading_levels）
+- [ ] **书签可点且标题正确**：每个条目都有 `/Dest` 或 `/A` 的 GoTo 动作，解析到的页对象引用号 == 该 `Heading` 所在页的 `/Type /Page` 对象；`/Title` 含非 ASCII 时必须是 UTF-16BE 且以 BOM `FE FF` 开头（纯 ASCII 允许字面串），解码后 == 该 `Heading` 的解析文本（逐条相等，0 处差异，不比 `contains`）。负控制：页数 ≥ 2 的文档里，若某条目 `/Dest` 恒指第 1 页（"能点但点错"），本条必须红（test_pdf_outline_dest_and_title_match_heading）（test_pdf_outlines_dest_and_title_match_heading）

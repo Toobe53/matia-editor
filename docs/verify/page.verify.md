@@ -14,3 +14,18 @@
 - [ ] 分页是块下标的排列（不丢块、不重排）（test_prop_paginate_is_a_partition）
 - [ ] 分页结果里没有空页（test_prop_paginate_has_no_empty_page）
 - [ ] 除单块高于整页这一物理例外外，页内块高之和不溢出（test_prop_paginate_never_overflows）
+
+## M1 验收（待实现，测试未写）
+> **本节条目的测试尚未实现，G5 会报缺失；实现那项功能时同时补测试并删掉本注释。**
+> 判据口径（M1-1 目录页码/奇偶页眉 + M1-4 图与题注）：
+> - **页码口径**：`TocEntry.page` 与断言里的页号都是**物理页序，1 起**（`LayoutResult.pages` 下标 + 1），含 `start_parity=odd` 插进来的空白页；空白页不印页码但**占页号**。全节 0 处「1 起 / 0 起」混用。
+> - **文本来源**：凡涉及"文字是什么"，一律从排版产物取——语义树文本 → `Block` 的 `lines[].glyphs[].ch` 拼串，或 PDF 文本层逆 `ToUnicode`；**不得**只断言计划结构体里数组的长度（`render/registry.rs` 已有先例：旧书签断言只数数组，与真实产物无关）。
+> - **数据依赖（当前缺）**：`doc::Node` 只有 `id/kind/parent/unknown/text`，没有 `props`，因此 `Heading.props.level`、`Caption.props.target` 读不到；实现时需补 props 访问器（PRD §5.2 已定义 `Heading(n)`/`TOC`/`Figure`/`FigureCaption`/`FigureList`，**不新增节点类型**，不违反 M2 前冻结）。
+> - **负控制**：每条都要有一条"必须不成立"的对照（见各条括注），否则"永远真"的断言会被当成通过。
+
+- [ ] **目录条目 == Heading 节点，且逐条同序同级**：`TOC` 解析出的 `TocEntry` 数 == 语义树 `Heading` 节点数；第 i 条的 `target` == 文档顺序里第 i 个 `Heading` 的 id，`level` == 该 `Heading` 的 `props.level`（1–3）。多一条 / 少一条 / 换序 / 层级错位都算失败；负控制：把某个 `Heading` 降级的文档，目录必须随之少一条二级项（test_toc_entries_match_headings_in_order）
+- [ ] **目录页码 == 目标标题所在页，且目录自身占页后仍收敛**：重排到目录条目不再变化（最多 5 轮；第 5 轮仍变化即判失败，防"目录撑页→页码全错"的不动点缺失）；收敛后每条条目的**页码标签**必须 == 目标页页脚上实际印出的页码标签（同一个标签，逐字相等），且该标签所属页 == 该 `Heading` 首个 `Block` 在 `LayoutResult.pages` 里的下标 + 1。判据按**标签**而非整数写，因此前置罗马数字分段（T1 模板）与阿拉伯分段都适用；仅在通篇阿拉伯数字时额外断言标签数值 == 页下标 + 1。负控制：故意把某条条目的页码标签加 1，断言必须红（test_toc_page_matches_heading_page）
+- [ ] **奇偶页眉各自取源、互不串页**：从 PDF 文本层按页抽出的页眉行满足——奇数页 == 该页所属章（最近的 `Heading(level=1)` 解析文本），偶数页 == 书名（`manifest.title`，缺省取首个 `Heading(level=1)`）；且偶数页页眉里 0 处出现章名、奇数页页眉 0 处等于书名。书名与章名相同时该子比较标注跳过（不假装通过）。负控制：节属性清空时页眉必须为空的文档，断言不得出现任何页眉文本（test_header_odd_even_follows_section）
+- [ ] **图与题注同页且相邻**：每个 `Figure` 在文档顺序里的下一个可排版兄弟必须是其 `FigureCaption`（中间夹任何块即失败）；两者在 `LayoutResult` 里页号相同——通用式 `page(首片段) == page(末片段)` 对 figure/caption 各自成立，且 `page(figure 末片段) == page(caption 首片段)`（跨页拆分时这一条最严）。子图（`FigureGroup` 的 a/b/c）同规则下移一级：每个子图的子题注与其子图同页且相邻，逐对判定（b1 有 28 个 `FigureSub`）。负控制：把题注节点换成普通 `Paragraph` 的文档，本断言必须红（test_figure_caption_same_page_and_adjacent）
+- [ ] **图与题注不得在页底分家**：对所有页断言 0 处「figure 末片段在 p 页、caption 首片段在 p+1 页」；构造用例 ① 图高 + 题注高 > 页底剩余高 → figure 与 caption 的首页都必须是下一页（整体下移）；② 剩余高够 → 两者仍同页。两向都断言，只测 ① 会漏"永不下移"的实现（test_figure_not_separated_at_page_bottom）
+- [ ] **图目录与正文题注同源**：`FigureList` 条目数 == `Figure` 节点数 == 正文 `FigureCaption` 节点数；第 i 条的题注文本 == 第 i 个 `FigureCaption` 的解析文本、页码 == 该 figure 所在页。负控制：删掉一个 `FigureCaption` 的文档，条目数必须跟着少 1（防"图目录自己数自己"）（test_figure_list_matches_figures_and_pages）

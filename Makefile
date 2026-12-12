@@ -26,6 +26,7 @@ gates:
 	bash tools/fixtures/r8-api-negative.sh
 	python3 tools/check-assert-strength.py
 	bash tools/check-verify-manifest.sh
+	bash tools/check-known-missing.sh
 	bash tools/fixtures/manifest-negative.sh
 	bash tools/gate-g6-typeset.sh
 
@@ -52,6 +53,7 @@ std:
 	bash tools/fixtures/r7-negative.sh
 	python3 tools/check-assert-strength.py
 	bash tools/check-verify-manifest.sh
+	bash tools/check-known-missing.sh
 	bash tools/gate-g6-typeset.sh
 
 clean:

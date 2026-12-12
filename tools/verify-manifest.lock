@@ -8,6 +8,8 @@ test_contract_break_semantics	docs/verify/doc.verify.md
 test_contract_format_version_range	docs/verify/doc.verify.md
 test_contract_page_point	docs/verify/doc.verify.md
 test_contract_page_setup_fields	docs/verify/doc.verify.md
+test_crossref_has_no_dangling_targets	docs/verify/verify.verify.md
+test_crossref_text_tracks_renumbering	docs/verify/verify.verify.md
 test_doc_features_empty_requirement_always_ok	docs/verify/doc.verify.md
 test_doc_features_unsupported_is_refused	docs/verify/doc.verify.md
 test_doc_key_order_stable	docs/verify/doc.verify.md
@@ -40,6 +42,9 @@ test_ffi_frame_double_buffer	docs/verify/ffi.verify.md
 test_ffi_handles_are_isolated	docs/verify/ffi.verify.md
 test_ffi_release_wrong_pointer_rejected	docs/verify/ffi.verify.md
 test_ffi_version_not_empty	docs/verify/ffi.verify.md
+test_figure_caption_same_page_and_adjacent	docs/verify/page.verify.md
+test_figure_list_matches_figures_and_pages	docs/verify/page.verify.md
+test_figure_not_separated_at_page_bottom	docs/verify/page.verify.md
 test_float_area_limit	docs/verify/page.verify.md
 test_font_missing_is_error	docs/verify/font.verify.md
 test_font_subset_covers_used_glyphs	docs/verify/font.verify.md
@@ -48,6 +53,7 @@ test_gate_g6_typeset_invariants	docs/verify/typeset.verify.md
 test_geom_em_per_mille	docs/verify/geom.verify.md
 test_geom_pt_mm_conversion	docs/verify/geom.verify.md
 test_grid_snap_up_and_lines_for	docs/verify/page.verify.md
+test_header_odd_even_follows_section	docs/verify/page.verify.md
 test_i18n_covers_all_command_title_keys	docs/verify/verify.verify.md
 test_i18n_key_sets_equal	docs/verify/i18n.verify.md
 test_i18n_lookup	docs/verify/i18n.verify.md
@@ -68,6 +74,7 @@ test_line_knuth_plass_beats_greedy	docs/verify/line.verify.md
 test_line_tokenize_items_boxes_match_tokens_and_kinsoku	docs/verify/line.verify.md
 test_line_width_tolerance	docs/verify/line.verify.md
 test_multicolumn_balance	docs/verify/page.verify.md
+test_numbering_is_contiguous_per_chapter	docs/verify/verify.verify.md
 test_orphan_levels	docs/verify/page.verify.md
 test_outline_coordinates_are_fixed_point	docs/verify/render.verify.md
 test_outline_glyph_counter_not_filled	docs/verify/render.verify.md
@@ -80,6 +87,10 @@ test_paginate_deterministic	docs/verify/page.verify.md
 test_patch_txn_rollback	docs/verify/presenter.verify.md
 test_pdf_escapes_parens_and_backslash	docs/verify/cli.verify.md
 test_pdf_is_ascii_only	docs/verify/cli.verify.md
+test_pdf_outline_dest_and_title_match_heading	docs/verify/render.verify.md
+test_pdf_outlines_count_matches_headings	docs/verify/render.verify.md
+test_pdf_outlines_dest_and_title_match_heading	docs/verify/render.verify.md
+test_pdf_outlines_nesting_matches_heading_levels	docs/verify/render.verify.md
 test_pdf_output_is_deterministic	docs/verify/cli.verify.md
 test_prop_length_add_sub_saturate	docs/verify/geom.verify.md
 test_prop_length_from_pt_saturates	docs/verify/geom.verify.md
@@ -109,6 +120,8 @@ test_shape_deterministic	docs/verify/font.verify.md
 test_slide_one_block_per_page	docs/verify/line.verify.md
 test_slide_preset_sizes	docs/verify/line.verify.md
 test_table_span_min_rows	docs/verify/page.verify.md
+test_toc_entries_match_headings_in_order	docs/verify/page.verify.md
+test_toc_page_matches_heading_page	docs/verify/page.verify.md
 test_undo_does_not_merge_across_window_or_nodes	docs/verify/verify.verify.md
 test_undo_memory_is_bounded_per_patch	docs/verify/verify.verify.md
 test_undo_merges_consecutive_keystrokes	docs/verify/verify.verify.md

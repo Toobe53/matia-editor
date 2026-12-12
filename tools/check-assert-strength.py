@@ -205,6 +205,22 @@ def manifest_entries():
     return out
 
 
+def load_known_missing() -> set:
+    """台账里的测试名（xfail-strict：由 check-known-missing.sh 保证它不会被滥用）。"""
+    import pathlib
+    p = pathlib.Path(__file__).resolve().parent / "known-missing.txt"
+    out = set()
+    if p.exists():
+        for line in p.read_text(encoding="utf-8").splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            out.add(line.split("\t")[0].strip())
+    return out
+
+
+KNOWN_MISSING = load_known_missing()
+
+
 def lock_entries():
     """清单锁 → (test 名, 文件相对路径)。"""
     if not MANIFEST.exists():
@@ -245,6 +261,8 @@ def check_manifest(per_test: dict) -> tuple[list[str], int]:
         checked += 1
         info = per_test.get(test)
         if info is None:
+            if test in KNOWN_MISSING:
+                continue   # 已知未实现（台账），由 check-known-missing.sh 管其严格性
             fails.append(f"❌ 条目 {desc} 的测试 {test} 在源码里找不到")
             continue
         if info["strong"]:
