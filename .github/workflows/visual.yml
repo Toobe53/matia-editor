@@ -22,12 +22,19 @@ jobs:
           mkdir -p out/b1
           pdftoppm -gray -r 100 out/b1.pdf out/b1/page
           ls out/b1 | head
+      # 负控制先跑：证明这层门能红也能绿（ADR-0020 §3）。负控制不过，下面的比对结果没有意义。
+      - name: 像素判据负控制（6 组：平移必红 / 色差必绿 / 行内错位必红 / 边界必红）
+        run: bash tools/fixtures/pixel-diff-negative.sh
       - name: 与基线比对（无基线则跳过）
         run: |
           if [ -z "$(ls -A baselines/desktop/b1 2>/dev/null)" ]; then
             echo "SKIP: 尚无基线（首次需人工 bless，ADR-0005）"
           else
-            python3 tools/pixel-diff.py out/b1 baselines/desktop/b1 0.001
+            # 两条正交判据（ADR-0020，口径见 docs/dev/visual-baseline.md）：
+            #   几何（硬）：墨迹包围盒 左/右/上/下 端点差 ≤ 1px
+            #   视觉（软）：σ=3px 高斯模糊后 |Δ|>32 的占比 ≤ 0.05%（先模糊再统计）
+            python3 tools/pixel-diff.py out/b1 baselines/desktop/b1 \
+              --geom-tol 1 --blur-sigma 3 --blur-radius 9 --pix-tol 32 --vis-ratio 0.0005
           fi
       - name: 基线清单未被绕过修改
         run: bash tools/check-baseline.sh
