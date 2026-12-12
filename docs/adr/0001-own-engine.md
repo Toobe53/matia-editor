@@ -1,5 +1,9 @@
 # ADR-0001: 为什么自研排版引擎而不是嵌入 TeX/Typst / Why We Build Our Own Typesetting Engine
 
+> **部分条款已被 ADR-0018 取代（2026-12-12）**：文字整形改用 HarfBuzz。
+> 原文保留以记录决策历史——排版算法自研、长度定点这两条**仍然有效**。
+
+
 - **日期 / Date**：2026-12-11
 - **状态 / Status**：已接受（Accepted）
 - **关联 / Related**：PRD 铁律 1；开发文档 §1〔ED01〕
