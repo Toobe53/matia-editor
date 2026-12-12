@@ -445,7 +445,11 @@ pub fn subset_cff_plan(
     // ---- 7) 新 gid 表：调用方给的顺序（要求 gid 0 打头）+ 只保留表内的 gid ----
     let mut wanted: Vec<(u16, u16)> = Vec::with_capacity(glyphs.len() + 1);
     for &(gid, cid) in glyphs {
-        if u32::from(gid) >= n_glyphs || gid == 0 {
+        // R-05（2026-12-13）：不许跳过 gid == 0。缺字（.notdef）在不同字符上会有**不同的
+        // CID 别名**（cid_of 给每个不同的缺字分配独立 CID，同 gid 不同字符），
+        // 跳过 gid 0 会让"第 2 个及以后的缺字"在子集里没有字形 → PDF 里空白。
+        // gid 0 本身（cid 0）由下面的"必须打头"分支补进来，不会重复。
+        if u32::from(gid) >= n_glyphs {
             continue;
         }
         wanted.push((gid, cid));
