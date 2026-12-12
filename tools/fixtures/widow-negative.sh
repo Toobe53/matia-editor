@@ -27,6 +27,8 @@
 # 用法：bash tools/fixtures/widow-negative.sh
 #       CARGO_TARGET_DIR=… 会被忽略（快照必须自带 target，见下面 export）
 set -uo pipefail
+# 注入探针期间必须持有门禁锁，否则并行者的 check-code-rules 会假红
+. "$(cd "$(dirname "$0")/../.." && pwd)/scripts/gate-lock.sh" && matia_gate_lock
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT"
 
 TMP="$(mktemp -d)"

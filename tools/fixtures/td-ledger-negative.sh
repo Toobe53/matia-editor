@@ -5,6 +5,8 @@
 # 靠 git checkout 才救回来 —— 这正是 AGENTS.md R2 禁止的破坏性实验）。
 # 现在全程在 mktemp 副本里改，用 --root 参数指向副本。
 set -uo pipefail
+# 注入探针期间必须持有门禁锁，否则并行者的 check-code-rules 会假红
+. "$(cd "$(dirname "$0")/../.." && pwd)/scripts/gate-lock.sh" && matia_gate_lock
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fail(){ echo "❌ 负控制失败：$1"; exit 1; }

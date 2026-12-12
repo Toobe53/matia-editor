@@ -12,6 +12,8 @@
 #
 # 用法：bash tools/fixtures/r1-float/run.sh
 set -uo pipefail
+# 注入探针期间必须持有门禁锁，否则并行者的 check-code-rules 会假红
+. "$(cd "$(dirname "$0")/../.." && pwd)/scripts/gate-lock.sh" && matia_gate_lock
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"; cd "$ROOT"
 
 CHECK=(python3 tools/check-code-rules.py)

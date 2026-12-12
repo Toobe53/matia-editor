@@ -8,4 +8,6 @@
 #
 # 新增引用请直接写 r8-api-negative.sh。
 set -uo pipefail
+# 注入探针期间必须持有门禁锁，否则并行者的 check-code-rules 会假红
+. "$(cd "$(dirname "$0")/../.." && pwd)/scripts/gate-lock.sh" && matia_gate_lock
 exec bash "$(cd "$(dirname "$0")" && pwd)/r8-api-negative.sh" "$@"

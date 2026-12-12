@@ -18,6 +18,8 @@
 #
 # 用法：bash tools/fixtures/pixel-diff-negative.sh     # 通过 exit 0，失败 exit 1
 set -uo pipefail
+# 注入探针期间必须持有门禁锁，否则并行者的 check-code-rules 会假红
+. "$(cd "$(dirname "$0")/../.." && pwd)/scripts/gate-lock.sh" && matia_gate_lock
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$ROOT"
 TOOL="tools/pixel-diff.py"
 TMP="$(mktemp -d -t matia-pixdiff)"
