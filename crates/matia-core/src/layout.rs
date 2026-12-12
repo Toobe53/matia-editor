@@ -42,8 +42,9 @@ impl PageSetup {
     /// 演示版 16:9 预设（docs/dev/dual-layout.md）
     pub fn slide_16x9() -> Self {
         Self {
-            width: Length::from_mm(339),
-            height: Length::from_mm(190),
+            // 13.333×7.5 in = 960×540 pt（精确值，不用 mm 近似）
+            width: Length::from_milli(960_000),
+            height: Length::from_milli(540_000),
             margin: Length::from_mm(40),
             body_size: Length::from_milli(24_000),
             heading_size: Length::from_milli(40_000),

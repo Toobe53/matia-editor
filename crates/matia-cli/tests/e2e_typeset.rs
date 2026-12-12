@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: LicenseRef-Proprietary
+//! 端到端交付测试：一份输入 → 三份输出 → 三者一致。
+//!
+//! 这是"交付率"的护栏：单元测试保证零件，这里保证**成品**。
+
+use std::path::PathBuf;
+
+fn asset(rel: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(rel)
+}
+
+fn pipeline() -> (String, String, String, usize) {
+    let font_bytes = std::fs::read(asset("assets/fonts/SourceHanSerifSC-Regular.otf"))
+        .expect("字体缺失：先跑 scripts/bootstrap.sh");
+    let font = skrifa::FontRef::new(&font_bytes).expect("字体解析失败");
+    let text = std::fs::read_to_string(asset("docs/sample/lesson.txt")).expect("样张缺失");
+
+    let setup = matia_core::layout::PageSetup::a4_default();
+    let blocks = matia_core::layout::paragraphs_from_text(&text);
+    let res = matia_core::layout::layout_blocks(&blocks, &font, &setup);
+
+    let pdf = matia_core::render::pdf::layout_to_pdf(&res, &font);
+    let svg = matia_core::render::svg::all_pages_to_svg(&res, &font);
+    let html = matia_core::render::html::to_single_html(
+        "e2e",
+        &res,
+        &font,
+        &matia_core::render::html::Timeline::default(),
+    );
+    (
+        String::from_utf8_lossy(&pdf).to_string(),
+        svg,
+        html,
+        res.glyph_count,
+    )
+}
+
+#[test]
+fn test_e2e_three_outputs_share_one_layout() {
+    let (pdf, svg, html, glyphs) = pipeline();
+    let pdf_paths = pdf.matches(" f\n").count();
+    let svg_paths = svg.matches("<path").count();
+    let html_paths = html.matches("<path").count();
+
+    assert!(glyphs > 100, "样张应有足够字形，实际 {glyphs}");
+    assert_eq!(pdf_paths, svg_paths, "PDF 与 SVG 的字形数必须相同");
+    assert_eq!(svg_paths, html_paths, "SVG 与 HTML 的字形数必须相同");
+}
+
+#[test]
+fn test_e2e_pdf_is_valid_and_ascii() {
+    let (pdf, _, _, _) = pipeline();
+    assert!(pdf.starts_with("%PDF-1.4"));
+    assert!(pdf.trim_end().ends_with("%%EOF"));
+    assert!(pdf.is_ascii(), "PDF 必须全 ASCII（含字形路径）");
+}
+
+#[test]
+fn test_e2e_html_is_self_contained() {
+    let (_, _, html, _) = pipeline();
+    let external = html
+        .match_indices("http")
+        .filter(|(i, _)| !html[*i..].starts_with("http://www.w3.org"))
+        .count();
+    assert_eq!(external, 0, "HTML 不得引用任何外部资源");
+    assert!(html.contains("animation-delay"), "HTML 应含时间轴");
+}
+
+#[test]
+fn test_e2e_deterministic_across_runs() {
+    let a = pipeline();
+    let b = pipeline();
+    assert_eq!(a.0, b.0, "PDF 两次生成必须字节相同");
+    assert_eq!(a.1, b.1, "SVG 两次生成必须字节相同");
+}

@@ -68,7 +68,9 @@ fn test_robust_canonical_length_bounds() {
 
 #[test]
 fn test_robust_version_gate() {
-    assert!(is_readable(0) && is_readable(1) && is_readable(2));
-    assert!(!is_readable(3));
+    // v3 引擎：可读 v1..v3（PRD 附录B：至少读 当前-2）
+    assert!(is_readable(1) && is_readable(2) && is_readable(3));
+    assert!(!is_readable(0));
+    assert!(!is_readable(4));
     assert!(Tree::from_canonical("format_version\t65535\n").is_err());
 }

@@ -469,7 +469,14 @@ mod tests {
         let avail = Length::from_pt(60);
         let spans = break_paragraph(text, avail, em10());
         assert!(spans.len() >= 2);
-        let worst = spans.iter().map(|s| s.badness).max().unwrap_or(0);
+        // 末行受 parfillskip 豁免（badness 记 10000 属预期），只看前面的行
+        let worst = spans
+            .iter()
+            .rev()
+            .skip(1)
+            .map(|s| s.badness)
+            .max()
+            .unwrap_or(0);
         // TeX 意义上 badness=200 已相当难看；KP 在可断点充足时应明显更低
         assert!(worst < 2000, "最优断行的最大 badness 过高: {worst}");
     }
