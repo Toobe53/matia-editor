@@ -1788,6 +1788,8 @@ mod tests {
         };
         let conf = test_conf_path("layout");
         reset_ui(&mut app, &conf);
+        let res_before = app.engine().res().clone();
+        let layout_ms_before = app.engine().layout_ms();
 
         // 默认：菜单/活动栏/侧栏/画布/状态栏显示，底部面板**隐藏**（spec §2.1）。
         assert_eq!(
@@ -1818,6 +1820,17 @@ mod tests {
             app.regions_drawn(),
             [true; 6],
             "折叠侧栏后其余区域仍必须被处理"
+        );
+        // 布局切换**不重排**：折叠只改可用宽度（页是派生量，spec §2.1 尾注）。
+        assert_eq!(
+            *app.engine().res(),
+            res_before,
+            "Ctrl/Cmd+B 折叠侧栏不得重排（LayoutResult 逐字段不变）"
+        );
+        assert_eq!(
+            app.engine().layout_ms(),
+            layout_ms_before,
+            "Ctrl/Cmd+B 折叠侧栏不得触发排版"
         );
 
         // Ctrl/Cmd+J：展开底部面板。
@@ -1852,6 +1865,16 @@ mod tests {
             app.regions_visible(),
             [true, true, true, true, false, true],
             "再次 Ctrl/Cmd+B / Ctrl/Cmd+J 必须逐项恢复默认可见性"
+        );
+        assert_eq!(
+            *app.engine().res(),
+            res_before,
+            "Ctrl/Cmd+J 展开底部面板不得重排（LayoutResult 逐字段不变）"
+        );
+        assert_eq!(
+            app.engine().layout_ms(),
+            layout_ms_before,
+            "Ctrl/Cmd+J 展开底部面板不得触发排版"
         );
         let _ = std::fs::remove_file(&conf);
     }
@@ -2086,14 +2109,23 @@ mod tests {
         let setup_before = *app.engine().setup();
         let layout_ms_before = app.engine().layout_ms();
 
+        // 同一条件下先量一帧"不换主题"的基线帧，再量切换后的首帧（公平对比）。
+        let t_base = std::time::Instant::now();
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        let baseline_frame_ms = t_base.elapsed().as_secs_f64() * 1000.0;
+
         // 亮 → 暗：只换 token 表，不该碰引擎。
+        let t_apply = std::time::Instant::now();
         app.dispatch_activity(ActivityButton::Theme);
+        let apply_ms = t_apply.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(app.ui_config.theme, ThemeKind::Dark);
         let t0 = std::time::Instant::now();
         run_frame(&ctx, &mut app, &mut painter, Vec::new());
         let switch_frame_ms = t0.elapsed().as_secs_f64() * 1000.0;
         run_frame(&ctx, &mut app, &mut painter, Vec::new());
-        eprintln!("主题切换后首帧：{switch_frame_ms:.1} ms（chrome 重绘，不重排/不重光栅化纸面）");
+        eprintln!(
+            "主题切换实测：dispatch/apply {apply_ms:.3} ms；切换后首帧 {switch_frame_ms:.1} ms vs 基线帧 {baseline_frame_ms:.1} ms（同为整帧 chrome 重绘；不重排/不重光栅化纸面）"
+        );
 
         // 纸面：纹理键、墨像素数、LayoutResult、页面设置、排版耗时逐项不变。
         assert_eq!(
