@@ -203,3 +203,47 @@ harmony  = "reduced"       # 用 matia.compute 代替 numpy 的版本
 7. 若鸿蒙真机**允许** wasmer+cranelift 的 JIT（W^X 放行），则 Tier B 的鸿蒙预算从 2000 ms 收紧到 200 ms
    （wasmi 的 15× 惩罚消失），T-39 的验收门同步收紧；若不允许，则**永久钉 wasmi**，并把
    "鸿蒙上只做小数据 + 文本规则"写进产品文档。
+
+---
+
+## 6. N1 实测后的修正（**本节推翻了我自己的 F3 推论**）
+
+> **诚实记录**：本 ADR 第 2.1 节把"性能押在批处理 ABI 上"的论证用的是 **F3（CPython 解析 301KB 要 1.92ms）**。
+> 但 **F3 只在桌面成立**——鸿蒙上没有 CPython，只有 RustPython-on-wasm。N1 实测：
+
+| 负载 | 桌面 CPython | RustPython+wasmtime | RustPython+wasmi | wasmi/CPython |
+|---|---|---|---|---|
+| `print(1+1)` | ✅ | ✅ | ✅ | — |
+| `re.sub` 400 行 | 0.41 ms | 11.6–13.7 ms | 74.0 ms | **181×** |
+| Python 循环 30 万 | 20.0 ms | 61–67 ms | 1027 ms | 51× |
+| **json 2000 节点往返** | 6.4 ms | 2618–3477 ms | **23139 ms** | **3621×** |
+| 整段脚本总计 | ~26 ms | 2.9–10.8 s | **73.4 s** | 2823× |
+
+**所以 F3 的推论必须收窄**：批处理 ABI 解决的是"IPC 粒度"，它救不了"解释器本身慢 3600 倍"。
+
+### 6.1 由此产生的三条硬约束
+
+1. **Tier B（鸿蒙）禁止做数据加工**：整篇文档的 JSON 序列化/反序列化不许进 Tier B
+   （实测 2000 节点 2.6s → 23s）。插件的职责必须是"**给选择器和规则，让宿主干活**"，
+   不是"拿到全部数据自己算"。
+2. **Tier B 的钩子预算必须显式**：桌面 wasmtime 200 ms、鸿蒙 wasmi 2000 ms；
+   超预算即中止并提示"这个插件在移动端太慢，请用桌面版"。
+3. **数据密集的插件上 Tier C（声明式）或 Tier A（桌面）**，不要试图在鸿蒙上用 Python 硬扛。
+
+### 6.2 三个推翻条件的裁决（N1 实测）
+
+| 原推翻条件 | 裁决 | 依据 |
+|---|---|---|
+| 1. CPython wasm > 40MB → 改 RustPython | **触发** | 官方 CPython 的 `python.wasm` 根本没产出（缺真 wasi-sdk）；RustPython 35.5 MiB 是唯一可行产物 |
+| 2. wasmi 启动 > 500ms → 改常驻实例 | **不成立** | wasmi 加载 35.5 MiB 模块只要 **62 ms** |
+| 3. 若有 numpy wasm 构建 → 升级承诺 | **不成立（机制性）** | `pip download --platform wasm32-wasip1 numpy` → `from versions: none`；numpy 2.5.5 的 66 个 wheel 无 wasm 标签；Pyodide 的 numpy 是 **emscripten ABI**（要 JS glue），wasmi/wasmtime 加载不了；wasip1 无 `dlopen`，唯一出路是把 numpy 静态链进解释器 = 自建发行版 |
+| **4. wasmtime 能交叉 → 换 AOT** | **不成立（新发现）** | **wasmtime 已不是纯 Rust**：它自带 `src/runtime/vm/helpers.c`，`setjmp.h: not found`。与 `harfbuzz_rs` 撞同一堵墙。**`wasmi` 交叉只要 6.94s / 3.58 MB** |
+
+**新增候选**：`wasmer 6.1 + cranelift` 能交叉（36.25s），理论提速 5–10×，
+但 **JIT 需运行期 W^X，移动端通常禁用**——记为待真机验证（T-40）。
+
+### 6.3 一个意外的收获：wasmtime 的 fuel 机制
+
+N1 实测：`Store::set_fuel(5_000_000)` 能让 `while True: pass` 的插件直接
+`wasm trap: all fuel consumed` —— **指令级预算，不需要信号或杀进程**。
+这是"插件卡死"问题的干净解法，Tier B 应当默认启用（按钩子预算折算 fuel 配额）。
