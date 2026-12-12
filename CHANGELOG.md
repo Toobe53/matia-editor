@@ -5,6 +5,38 @@
 ## [Unreleased]
 
 ### Added
+- **编辑手感补齐：选区高亮 / 双击三击 / 退格删除 / Up-Down 保列 / 滚动跟随（T-E6 未覆盖项，2026-12-13）**。
+  core：`selection_rects`（按页分组、逐行求交，矩形面积和 == 簇盒面积和，跨页 page 集合 {0,1}）、
+  `CaretMove`/`move_caret`（10 个变体；↑/↓ 保列，§3.7）；desktop：双击选词、三击选段、
+  Shift+点击扩展、左键拖选、**Backspace/Delete**（有选区删选区、无选区删字，走同一 Patch/undo）、
+  Up/Down/Home/End/Word 键、Ctrl/Cmd+A、滚动跟随光标页；选区高亮为矢量叠层（15% 强调色占位，
+  **不进纹理/PDF**，拖选不触发重光栅化）。证据：core `selection` 11 条 / `caret` 6 条、
+  desktop 36 条（含 `test_selection_rects_cover_exactly`、`test_caret_arrow_down_keeps_column`、
+  `test_double_click_selects_word`、`test_backspace_deletes_char_or_selection`、
+  `test_drag_select_does_not_rerasterize`、`test_keyboard_follows_caret_page`）；smoke PASS。
+  性能（debug）：全选 `selection_rects` ≈ 62.7 µs/帧、`caret_rect` ≈ 1.2 µs/帧；仍为全量重排
+  （T-E7）与整页重光栅化。已知未做：拖出页面不自动翻页、100 页级全选叠层无按页缓存。
+- **T-009 分页回滚事务化：PageMark + RetreatBudget + 硬切兜底（TD-23 结构保证，2026-12-13）**。
+  `PageMark` 五项快照（`plan_len`/`cursor_y`/`pc`/`frag_start`/`bi`）全还；
+  `RetreatBudget` 每块撤回额度 1 次（字面 `open_page()` 清空会让 3/2 容量永远退到闸 2、
+  额度形同虚设 → 改为块级跨页累计、正常换页 `reset()`，已备案）；额度耗尽走硬切（返回 `Ok`、
+  内容守恒、片段 1 行是可机检签名），P0 病态输入仍在 ~10ms 内报既有 `MT-2002` 逐字文案；
+  `PageCursor` 成为唯一游标观察点（E-6：`open_page` 清 `frag_lines`）。
+  **零行为变化**：样张三形态 sha 与改前完全相同（`a0b20265…`/`294ff18f…`/`53dfe105…`）、
+  I2 摘要不变、b1 压力书 14 项仍全过。**规格验收句自相矛盾已备案**：原文要求
+  `pages.len()==2` 且无 1 行片段，而 3 行 / 2 行容量只能是 2+1 或 1+2；唯一"整块"落页要允许
+  块溢出，会改红既有 P0 契约 → 实际按"终止性 + P0 契约 + 硬切测试"落地（见 `page.verify.md`）。
+  证据：`tests/rollback_termination.rs` 2 条 + `page_overflow.rs` 新增 1 条 + 原 4 条仍绿。
+- **T-065 插件撤销分桶：`PatchSource::Plugin` + 精确来源比较 + 全局 seq 跨桶撤销（O2，2026-12-13）**。
+  `UndoStack` 改为 Human/AI 桶 + `BTreeMap<plugin_id, bucket>`；`mergeable` 从 `discriminant`
+  改为**精确来源比较**（两个插件不再误合并；不同 AI 模型也不合并）；每条 patch 带内部全局 seq，
+  `undo_last_any` 取各桶顶 seq 最大者（跨来源 O2 顺序由测试钉住）；`redo_any` 按来源回原桶。
+  既有 7 条 human/ai undo 测试逐条仍绿、签名与预算行为不变。**公开面**：新增 fn 暂为
+  `pub(crate)` + 独立 impl 块 `#[allow(dead_code)]`（T-066 接线后删除；不碰共享 allowlist 文件），
+  `tools/api-surface.txt` 按 R8 实际口径登记（R8 把 `pub(crate) fn` 也计入，见 R-08 注）。
+  证据：`undo.rs` 新增 4 条（`test_undo_does_not_merge_across_plugins` /
+  `test_undo_global_order_across_sources` / `test_undo_merge_requires_exact_source` /
+  `test_redo_routes_patch_back_to_own_bucket`）。
 - **T-E6：IME + 编辑闭环 —— 里程碑"能打字"打通（2026-12-13）**。
   新增 `matia-core/edit/preedit.rs`（预编辑串按版心宽断行、遵守禁则）与
   `matia-desktop/editor.rs`（编辑状态机：Tree 真值 + `DocMap` + `Selection` + `UndoStack` +

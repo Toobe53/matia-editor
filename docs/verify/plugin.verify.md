@@ -25,3 +25,9 @@
 - [ ] 卸载插件后其命令干净消失（test_plugin_unload_removes_commands）
 - [ ] manifest 的命令声明转成 presenter 描述符（带 plugin_id 与 `plugin.*` 前缀）（test_plugin_manifest_commands_become_presenter_descriptors）
 - [ ] manifest 里非声明式 `when` 在安装前被拒（MT-7001）（test_plugin_manifest_rejects_non_declarative_when）
+
+## 撤销分桶（T-065，`3ba06ff`）
+- [ ] 两个不同插件在 500ms 内连续 push 不得合并（各自桶各 1 条；A 桶只有 A 的 patch；插件 patch 不进人类桶）（test_undo_does_not_merge_across_plugins）
+- [ ] 全局 seq 跨来源撤销：H→A→B→H 交错，`undo_last_any` 依次返回 H3→B2→H0 并维护 `last_seq`，空桶返回 None（O2）（test_undo_global_order_across_sources）
+- [ ] 合并必须精确同来源：不同 AI 模型不得合并，同模型仍可（负控制）（test_undo_merge_requires_exact_source）
+- [ ] `redo_any` 按 patch 来源回原桶：插件 patch 不得被塞进人类栈（test_redo_routes_patch_back_to_own_bucket）

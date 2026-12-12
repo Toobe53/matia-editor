@@ -15,6 +15,11 @@
 - [ ] 分页结果里没有空页（test_prop_paginate_has_no_empty_page）
 - [ ] 除单块高于整页这一物理例外外，页内块高之和不溢出（test_prop_paginate_never_overflows）
 
+## 分页回滚事务化（T-009，`99500e7`）
+- [ ] **病态输入结构化终止**：3 行块 / 2 行容量在 thread+5s 看门狗内返回；既有 P0 契约保持 `MT-2002` 逐字文案；回滚次数有界（规格原句「pages.len()==2 且无 1 行片段」数学不可兼得，已备案为偏离）（test_three_line_block_over_two_page_capacity_terminates）
+- [ ] 撤回「五项全还」：按页序拼回的字形序列 == 源文本、总行数 == pass 1 行数（test_retreat_rollback_preserves_content）
+- [ ] 撤回额度耗尽走硬切：返回 Ok（不整篇失败）、内容守恒（字形逐字等于源文本）、所有片段行数 <2（硬切可机检签名）、<1s（test_retreat_budget_exhaustion_hard_cuts）
+
 ## M1 验收（待实现，测试未写）
 > **本节条目的测试尚未实现，G5 会报缺失；实现那项功能时同时补测试并删掉本注释。**
 > 判据口径（M1-1 目录页码/奇偶页眉 + M1-4 图与题注）：

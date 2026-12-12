@@ -58,3 +58,16 @@
 - [ ] Right / Shift+Right / End / Home 的 caret 移动与选区扩展（test_keyboard_moves_caret_and_shift_extends）
 - [ ] 5 次上屏后文本恰好 +15 字节（test_type_to_relayout_latency_measured）
 - [ ] app 端到端无头：点画布 → IME 锚点置位 → Commit → `ShellEngine` 收到编辑后的树并重光栅化（test_app_ime_commit_roundtrip_headless）
+
+## 编辑手感补齐（T-E6 未覆盖项，`398965a`）
+- [ ] 选区高亮矩形面积和 == 选中各簇盒面积和（容许 overlap=0）；折叠选区/退化缩放到空 `Vec`（test_selection_rects_cover_exactly）
+- [ ] 跨页选区 page 集合 == {0,1}，两侧矩形与 `caret_rect` 同源（test_selection_rects_spans_two_pages）
+- [ ] 同段连按 5 次 ↓：caret 落到第 step 个视觉行同一列，x 不变、y 精确（§3.7 保列）（test_caret_arrow_down_keeps_column）
+- [ ] 双击选词：`selection_text` == 单个汉字（test_double_click_selects_word）
+- [ ] 三击选段：`selection_text` == 整块文本（test_triple_click_selects_block）
+- [ ] Shift+点击保持 anchor 不动、focus 扩展（test_shift_click_extends）
+- [ ] Backspace：无选区删前一字且一步撤销回原树；有选区删选区（test_backspace_deletes_char_or_selection）
+- [ ] Delete 删除选区 / 无选区删后一字（test_delete_selection_removes_text）
+- [ ] Editor 级 ↑/↓ 保列（字节位置与矩形 x 同源）（test_arrow_up_down_keep_column）
+- [ ] 拖选只重画叠层，不触发重光栅化（tex_key 与墨像素数不变）（test_drag_select_does_not_rerasterize）
+- [ ] 键盘移动后当前页跟随 caret（Ctrl/Cmd+End → 末页）（test_keyboard_follows_caret_page）
