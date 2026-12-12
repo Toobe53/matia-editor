@@ -457,6 +457,58 @@ fn test_wire_ligature_fi_is_one_token_covering_two_chars() {
 }
 
 // ---------------------------------------------------------------------------
+// 补充：`PageSetup::shape_features` **真的被读**（T-25 那条判据在今天已恒真）
+// ---------------------------------------------------------------------------
+
+/// `shape_features` 从"只是数据"变成"影响几何"（T-22 接线的直接后果）。
+///
+/// 为什么要单独钉：T-25 的 `shape_features.rs::test_page_setup_field_does_not_change_geometry`
+/// 用的是 `ShapeFeatures::none()` 当对照——而"空集合"是**走字体默认**（`kern`/`liga`
+/// 默认就开），不是"全关"。所以那条测试今天**照样绿但已恒真**（它证明不了"没人读这个字段"）。
+/// 真正的对照必须是**显式 0**（`with("kern", false)`），本测试补上这个缺口。
+#[test]
+fn test_wire_page_setup_features_are_live() {
+    let bytes = source_han_serif();
+    let font_ref = FontRef::new(&bytes).expect("skrifa 解析");
+    let text = "中文 AV 混排：字距与连字都要生效。";
+
+    let on = PageSetup::a4_default();
+    let mut off = PageSetup::a4_default();
+    off.shape_features = off.shape_features.with("kern", false).with("liga", false);
+    assert_eq!(on.shape_features.get("kern"), Some(1));
+    assert_eq!(off.shape_features.get("kern"), Some(0), "关是**显式 0**");
+
+    let blocks = paragraphs_from_text(text);
+    let a = layout_blocks(&blocks, &font_ref, &on);
+    let b = layout_blocks(&blocks, &font_ref, &off);
+    assert_eq!(
+        a.glyph_count, b.glyph_count,
+        "kern 不改字形数（这条语料没有连字）"
+    );
+
+    // 几何必须不同：`AV` 的 `A` 在两条设置下差 1386 milli
+    let advs = |res: &matia_core::layout::LayoutResult| -> Vec<i32> {
+        res.pages
+            .iter()
+            .flat_map(|p| p.blocks.iter())
+            .flat_map(|bl| bl.lines.iter())
+            .flat_map(|l| l.glyphs.iter().map(|g| g.advance.milli()))
+            .collect()
+    };
+    let (ka, ua) = (advs(&a), advs(&b));
+    assert_ne!(ka, ua, "两条设置的 advance 序列必须不同（否则字段没被读）");
+    let total_a: i32 = ka.iter().sum();
+    let total_b: i32 = ua.iter().sum();
+    println!("[wire/live] kern=1 总宽 {total_a} / kern=0 总宽 {total_b}");
+    assert_eq!(total_b - total_a, 1_386, "整段只该差 `AV` 那一笔 kern");
+
+    // PDF 字节也必须不同（字段一路传到渲染层，不是只到断行层）
+    let pa = layout_to_pdf(&a, &font_ref);
+    let pb = layout_to_pdf(&b, &font_ref);
+    assert_ne!(pa, pb, "shape_features 必须影响到成品 PDF 字节");
+}
+
+// ---------------------------------------------------------------------------
 // 验收 5：大幅面回归（3 页讲义）
 // ---------------------------------------------------------------------------
 
