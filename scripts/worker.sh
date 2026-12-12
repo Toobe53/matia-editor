@@ -103,7 +103,14 @@ cmd_gate() {
   # `make gates` 跑 12 道，worker 报绿而清单锁/G6 红，正是要消灭的假绿。
   gate_cmds() {
     if [ -f "${ROOT}/Makefile" ]; then
-      awk '/^gates:/{f=1;next} f&&/^\t/{sub(/^\t/,"");print;next} f{exit}' "${ROOT}/Makefile"
+      # Makefile 的 recipe 里可能有 make 递归惯用法（今天第一行是 `@$(MAKE) -s disk-check`）。
+      # 那些行**不是 shell 命令**：`@` 是 make 的回显抑制符、`$(MAKE)` 是 make 变量。
+      # 逐行交给 `bash -c` 前必须展开，否则每个 worker 的收据都会假红在第 1 步
+      #（实测：bash 把 `$(MAKE)` 当命令替换，展开出 `@make -s disk-check` → `@make: command not found`）。
+      awk '/^gates:/{f=1;next}
+           f&&/^\t@\$\(MAKE\) /{sub(/^\t@\$\(MAKE\) /,"make ");print;next}
+           f&&/^\t/{sub(/^\t/,"");print;next}
+           f{exit}' "${ROOT}/Makefile"
     else
       printf '%s\n' 'cargo fmt --all --check' \
         'cargo clippy --workspace --all-targets -- -D warnings' \
