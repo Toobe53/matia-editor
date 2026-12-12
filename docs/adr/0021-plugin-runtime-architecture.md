@@ -206,7 +206,7 @@ harmony  = "reduced"       # 用 matia.compute 代替 numpy 的版本
 
 ---
 
-## 6. N1 实测后的修正（**本节推翻了我自己的 F3 推论**）
+## 7. N1 实测后的修正（**本节推翻了我自己在 §2.1 的 F3 推论**）
 
 > **诚实记录**：本 ADR 第 2.1 节把"性能押在批处理 ABI 上"的论证用的是 **F3（CPython 解析 301KB 要 1.92ms）**。
 > 但 **F3 只在桌面成立**——鸿蒙上没有 CPython，只有 RustPython-on-wasm。N1 实测：
@@ -221,7 +221,7 @@ harmony  = "reduced"       # 用 matia.compute 代替 numpy 的版本
 
 **所以 F3 的推论必须收窄**：批处理 ABI 解决的是"IPC 粒度"，它救不了"解释器本身慢 3600 倍"。
 
-### 6.1 由此产生的三条硬约束
+### 7.1 由此产生的三条硬约束
 
 1. **Tier B（鸿蒙）禁止做数据加工**：整篇文档的 JSON 序列化/反序列化不许进 Tier B
    （实测 2000 节点 2.6s → 23s）。插件的职责必须是"**给选择器和规则，让宿主干活**"，
@@ -230,7 +230,7 @@ harmony  = "reduced"       # 用 matia.compute 代替 numpy 的版本
    超预算即中止并提示"这个插件在移动端太慢，请用桌面版"。
 3. **数据密集的插件上 Tier C（声明式）或 Tier A（桌面）**，不要试图在鸿蒙上用 Python 硬扛。
 
-### 6.2 三个推翻条件的裁决（N1 实测）
+### 7.2 四个推翻条件的裁决（N1 实测）
 
 | 原推翻条件 | 裁决 | 依据 |
 |---|---|---|
@@ -242,7 +242,7 @@ harmony  = "reduced"       # 用 matia.compute 代替 numpy 的版本
 **新增候选**：`wasmer 6.1 + cranelift` 能交叉（36.25s），理论提速 5–10×，
 但 **JIT 需运行期 W^X，移动端通常禁用**——记为待真机验证（T-40）。
 
-### 6.3 一个意外的收获：wasmtime 的 fuel 机制
+### 7.3 一个意外的收获：wasmtime 的 fuel 机制
 
 N1 实测：`Store::set_fuel(5_000_000)` 能让 `while True: pass` 的插件直接
 `wasm trap: all fuel consumed` —— **指令级预算，不需要信号或杀进程**。

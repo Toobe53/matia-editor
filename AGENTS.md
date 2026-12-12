@@ -12,7 +12,7 @@ Matia：一个自研排版引擎的中文文档编辑器（Rust + egui + 鸿蒙�
 |---|---|---|---|
 | **图像引擎**：栅格化 / 排版几何（KP 断行、分页、禁则、网格、两端对齐） | **自研**（不变） | ADR-0001（核心主张未变） | 已有代码 |
 | **文字整形 shaping**（GSUB/GPOS/kerning/连字/附标/竖排变体/变体选择） | **HarfBuzz**（不再自研） | **ADR-0018** | **0 行，接入见 T-20…T-25** |
-| **插件引擎**（Python 先行，C# 第二阶段） | **新子系统，项目最核心的差异化能力** | **ADR-0019** + **ADR-0021 §6**（运行时按平台分档：桌面 CPython / 鸿蒙 pure-Python-on-wasm） | **0 行，见 T-30…T-34** |
+| **插件引擎**（Python 先行，C# 第二阶段） | **新子系统，项目最核心的差异化能力** | **ADR-0019** + **ADR-0021 §6**（运行时按平台分档：桌面 CPython / 鸿蒙 pure-Python-on-wasm） | **0 行，见 T-063…T-067** |
 | **功能层** | 只写在 presenter | ADR-0006 | 已有（546 行） |
 | **长度** | 一律定点整数 `Length(i32)`，1/1000pt | ADR-0002（不变） | 已有 |
 
@@ -21,7 +21,7 @@ Matia：一个自研排版引擎的中文文档编辑器（Rust + egui + 鸿蒙�
 > **口径纪律（最容易犯的错）**：**"已决定" ≠ "已支持"。**
 > 仓库里今天 `grep -rn 'harfbuzz\|harfrust\|rustybuzz' crates/ --include=*.rs` = **0 命中**，
 > `ls crates/matia-plugin` = **不存在**。所以文档、PR、口头汇报里**只许**写
-> "已决定采用 HarfBuzz，接入工作见 T-20…T-25" / "插件引擎已立项，见 T-30…T-34"，
+> "已决定采用 HarfBuzz，接入工作见 T-20…T-25" / "插件引擎已立项，见 T-063…T-067"，
 > **不许**写"我们已经支持 HarfBuzz""插件系统已可用"。
 >
 > **外加一条（ADR-0021 §6 的 N1 实测之后）**：**不许写"鸿蒙也支持 Python 库"**。
@@ -101,10 +101,10 @@ let adv = Length::from_milli((pos.x_advance as f32 / 64.0 * 1000.0).round() as i
 
 | 线 | 内容 | 谁负责 |
 |---|---|---|
-| **依赖方向** | `matia-plugin → {core, presenter}`；**`presenter` 不得依赖 `matia-plugin`**（否则 CLI/FFI 全部被迫背 Python 运行时） | T-30 |
-| **独立撤销栈** | 每个插件一个桶，撤销/重做不跨插件、不跨来源（`undo.rs::mergeable` 用 `discriminant` 比较 → 加 `Plugin(String)` 后**必须改成精确比较**，否则两个插件的改动会被误合并） | T-32 |
-| **命令命名空间** | 插件命令 ID 一律 `plugin.<plugin_id>.<name>`，**不进**内置 230 条 `COMMAND_COUNT` | T-31 |
-| **Tier B 禁止数据加工**（ADR-0021 §6.1 实测后新增，2026-12-12） | 鸿蒙（Tier B）插件**不许把整篇文档搬进 Python 加工**：单次钩子累计搬入节点数 ≤ `TIER_B_NODE_LIMIT`（**128**），超即 `MT-7034`；钩子预算桌面 **200 ms** / 鸿蒙 **2000 ms**，超即中止并提示。**插件给选择器和规则，让宿主干活**——`json.dumps(doc.walk())` 这类写法在 wasmi 上是桌面的 **3621 倍** | T-33（文档 API 的 Tier B 档次）+ T-068（`matia.compute`，鸿蒙没有 numpy 的替代物） |
+| **依赖方向** | `matia-plugin → {core, presenter}`；**`presenter` 不得依赖 `matia-plugin`**（否则 CLI/FFI 全部被迫背 Python 运行时） | T-063 |
+| **独立撤销栈** | 每个插件一个桶，撤销/重做不跨插件、不跨来源（`undo.rs::mergeable` 用 `discriminant` 比较 → 加 `Plugin(String)` 后**必须改成精确比较**，否则两个插件的改动会被误合并） | T-065 |
+| **命令命名空间** | 插件命令 ID 一律 `plugin.<plugin_id>.<name>`，**不进**内置 230 条 `COMMAND_COUNT` | T-064 |
+| **Tier B 禁止数据加工**（ADR-0021 §6.1 实测后新增，2026-12-12） | 鸿蒙（Tier B）插件**不许把整篇文档搬进 Python 加工**：单次钩子累计搬入节点数 ≤ `TIER_B_NODE_LIMIT`（**128**），超即 `MT-7034`；钩子预算桌面 **200 ms** / 鸿蒙 **2000 ms**，超即中止并提示。**插件给选择器和规则，让宿主干活**——`json.dumps(doc.walk())` 这类写法在 wasmi 上是桌面的 **3621 倍** | T-066（文档 API 的 Tier B 档次）+ T-068（`matia.compute`，鸿蒙没有 numpy 的替代物） |
 
 ## 改完必须跑（顺序固定）
 
