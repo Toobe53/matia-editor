@@ -15,6 +15,7 @@
 pub mod caret;
 pub mod doc_map;
 pub mod hit;
+pub mod preedit;
 pub mod selection;
 pub mod word;
 

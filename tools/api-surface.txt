@@ -49,6 +49,8 @@ matia-core/edit/mod.rs	from_raster	非契约
 matia-core/edit/mod.rs	layout_to_px	非契约
 matia-core/edit/mod.rs	px_to_layout	非契约
 matia-core/edit/mod.rs	zoom_permille	非契约
+matia-core/edit/preedit.rs	from_line_start	非契约
+matia-core/edit/preedit.rs	preedit_layout	非契约
 matia-core/edit/selection.rs	collapsed	非契约
 matia-core/edit/selection.rs	delete_selection	非契约
 matia-core/edit/selection.rs	is_collapsed	非契约
@@ -245,6 +247,17 @@ matia-desktop/edit_view.rs	draw_caret	非契约
 matia-desktop/edit_view.rs	next_blink_wait_ms	非契约
 matia-desktop/edit_view.rs	rect_px	非契约
 matia-desktop/edit_view.rs	screen_to_canvas	非契约
+matia-desktop/editor.rs	blink_elapsed_ms	非契约
+matia-desktop/editor.rs	blink_running	非契约
+matia-desktop/editor.rs	caret	非契约
+matia-desktop/editor.rs	caret_page	非契约
+matia-desktop/editor.rs	caret_rect	非契约
+matia-desktop/editor.rs	draw_edit_overlay	非契约
+matia-desktop/editor.rs	draw_preedit	非契约
+matia-desktop/editor.rs	handle_events	非契约
+matia-desktop/editor.rs	map	非契约
+matia-desktop/editor.rs	new	非契约
+matia-desktop/editor.rs	tree	非契约
 matia-desktop/engine.rs	doc	非契约
 matia-desktop/engine.rs	draft	非契约
 matia-desktop/engine.rs	draft_mut	非契约
@@ -262,6 +275,7 @@ matia-desktop/engine.rs	res	非契约
 matia-desktop/engine.rs	reset_draft	非契约
 matia-desktop/engine.rs	setup	非契约
 matia-desktop/engine.rs	status_text	非契约
+matia-desktop/engine.rs	set_tree	非契约
 matia-desktop/headless.rs	frames	非契约
 matia-desktop/headless.rs	new	非契约
 matia-desktop/headless.rs	paint	非契约
