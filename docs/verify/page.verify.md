@@ -29,3 +29,7 @@
 - [ ] **图与题注同页且相邻**：每个 `Figure` 在文档顺序里的下一个可排版兄弟必须是其 `FigureCaption`（中间夹任何块即失败）；两者在 `LayoutResult` 里页号相同——通用式 `page(首片段) == page(末片段)` 对 figure/caption 各自成立，且 `page(figure 末片段) == page(caption 首片段)`（跨页拆分时这一条最严）。子图（`FigureGroup` 的 a/b/c）同规则下移一级：每个子图的子题注与其子图同页且相邻，逐对判定（b1 有 28 个 `FigureSub`）。负控制：把题注节点换成普通 `Paragraph` 的文档，本断言必须红（test_figure_caption_same_page_and_adjacent）
 - [ ] **图与题注不得在页底分家**：对所有页断言 0 处「figure 末片段在 p 页、caption 首片段在 p+1 页」；构造用例 ① 图高 + 题注高 > 页底剩余高 → figure 与 caption 的首页都必须是下一页（整体下移）；② 剩余高够 → 两者仍同页。两向都断言，只测 ① 会漏"永不下移"的实现（test_figure_not_separated_at_page_bottom）
 - [ ] **图目录与正文题注同源**：`FigureList` 条目数 == `Figure` 节点数 == 正文 `FigureCaption` 节点数；第 i 条的题注文本 == 第 i 个 `FigureCaption` 的解析文本、页码 == 该 figure 所在页。负控制：删掉一个 `FigureCaption` 的文档，条目数必须跟着少 1（防"图目录自己数自己"）（test_figure_list_matches_figures_and_pages）
+- [ ] **孤寡行规则真参与分页决策**（几何反解 + 实测，非"恰好没触发"）：
+  - [ ] 寡行侧：断点在第 1 行后时整块下推，上一页留 0 行（test_orphan_rule_pushes_whole_paragraph）
+  - [ ] 对照组：断点在第 2 行后时正常切成 2+3（test_split_at_two_lines_is_allowed_control）
+  - [ ] 孤行侧：断点在第 4 行后时回移一行成 3+2（test_widow_rule_pulls_break_back）

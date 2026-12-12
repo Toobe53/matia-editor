@@ -76,6 +76,7 @@ test_line_width_tolerance	docs/verify/line.verify.md
 test_multicolumn_balance	docs/verify/page.verify.md
 test_numbering_is_contiguous_per_chapter	docs/verify/verify.verify.md
 test_orphan_levels	docs/verify/page.verify.md
+test_orphan_rule_pushes_whole_paragraph	docs/verify/page.verify.md
 test_outline_coordinates_are_fixed_point	docs/verify/render.verify.md
 test_outline_glyph_counter_not_filled	docs/verify/render.verify.md
 test_outline_pt_keeps_sign_below_one_pt	docs/verify/render.verify.md
@@ -118,6 +119,7 @@ test_run_split_mixed	docs/verify/font.verify.md
 test_shape_deterministic	docs/verify/font.verify.md
 test_slide_one_block_per_page	docs/verify/line.verify.md
 test_slide_preset_sizes	docs/verify/line.verify.md
+test_split_at_two_lines_is_allowed_control	docs/verify/page.verify.md
 test_table_span_min_rows	docs/verify/page.verify.md
 test_toc_entries_match_headings_in_order	docs/verify/page.verify.md
 test_toc_page_matches_heading_page	docs/verify/page.verify.md
@@ -132,6 +134,7 @@ test_verify_citation_ids_keep_first_occurrence_order	docs/verify/verify.verify.m
 test_verify_rule_heading_style	docs/verify/verify.verify.md
 test_verify_rule_ref_order	docs/verify/verify.verify.md
 test_widow_levels	docs/verify/page.verify.md
+test_widow_rule_pulls_break_back	docs/verify/page.verify.md
 test_zip_missing_entry_is_error	docs/verify/cli.verify.md
 test_zip_random_bytes_do_not_panic	docs/verify/cli.verify.md
 test_zip_reads_store_entry	docs/verify/cli.verify.md
