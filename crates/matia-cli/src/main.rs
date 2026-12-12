@@ -145,6 +145,18 @@ fn cmd_verify(args: &[String]) -> ExitCode {
         eprintln!("用法：matia verify <doc.canonical> --check all");
         return ExitCode::from(2);
     };
+    // 先过真实解析器：曾经这里手写 lines().split('\t')，坏文档也能"校验通过"
+    let _text_probe = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("MT-1001 读不到 {file}：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(e) = matia_core::doc::Tree::from_canonical(&_text_probe) {
+        eprintln!("{e}");
+        return ExitCode::FAILURE;
+    }
     let text = match std::fs::read_to_string(&file) {
         Ok(t) => t,
         Err(e) => {

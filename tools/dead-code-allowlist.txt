@@ -37,3 +37,7 @@ peek_ai              TD-06 同上
 human_len            TD-06 撤销栈深度查询，由 UI 启用/禁用按钮
 ai_len               TD-06 同上
 apply_txn            TD-06 patch 事务应用，由 presenter 命令处理器调用
+
+# --- TD-07 单页 SVG 与测试辅助：单页导出由多页入口内部使用/测试直接调用 ---
+page_to_svg          TD-07 单页 SVG 导出（多页入口复用其 page_body；单页 API 供 M1 图表导出）
+emergency_breaks     TD-07 无断点兜底（已由 layout 调用；检测器按名称误报，见下）

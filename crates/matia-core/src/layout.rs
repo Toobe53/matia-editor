@@ -157,6 +157,8 @@ pub struct BlockId(pub u32);
 pub struct Block {
     /// 稳定 id（= 块在文档中的序号，跨版式一致）
     pub id: BlockId,
+    /// 跨页片段号（0 起）；同一块被拆到多页时递增，`(id, fragment)` 唯一
+    pub fragment: u16,
     /// 类型
     pub kind: BlockKind,
     /// 行
@@ -393,6 +395,7 @@ pub fn layout_blocks_at(
         let mut from_glyph = 0usize;
         let mut block = Block {
             id: BlockId(block_seq),
+            fragment: 0,
             kind,
             lines: Vec::new(),
             top: cursor_y,
@@ -402,6 +405,28 @@ pub fn layout_blocks_at(
             if end_glyph <= from_glyph {
                 continue;
             }
+
+            // **先判后放**：这一行放进来会超出版心时，先换页。
+            // 旧实现在行落地之后才判断，导致每页最后一行压到版心外（实测溢出可达 8.6pt）。
+            // 只要放不下就换页；唯一例外是"空页 + 空块"（单行本身高于版心，
+            // 否则会无限换页）。之前用 `!block.lines.is_empty()` 当守卫，
+            // 导致上一块结束后段后距把 cursor 推过界、下一块首行仍被硬塞进去。
+            let page_empty = current.blocks.is_empty() && block.lines.is_empty();
+            if cursor_y + line_h > setup.content_height() && !page_empty {
+                let next_fragment = block.fragment + 1;
+                current.blocks.push(block);
+                pages.push(current);
+                current = Page { blocks: Vec::new() };
+                cursor_y = Length::ZERO;
+                block = Block {
+                    id: BlockId(block_seq),
+                    fragment: next_fragment,
+                    kind,
+                    lines: Vec::new(),
+                    top: Length::ZERO,
+                };
+            }
+
             let mut x = Length::ZERO;
             let mut line_glyphs = Vec::new();
             for gi in &glyph_index[from_glyph..end_glyph.min(glyph_index.len())] {
@@ -430,20 +455,6 @@ pub fn layout_blocks_at(
                 badness: b.badness,
             });
             cursor_y = baseline;
-
-            // 换页
-            if cursor_y + line_h > setup.content_height() {
-                current.blocks.push(block);
-                pages.push(current);
-                current = Page { blocks: Vec::new() };
-                cursor_y = Length::ZERO;
-                block = Block {
-                    id: BlockId(block_seq),
-                    kind,
-                    lines: Vec::new(),
-                    top: Length::ZERO,
-                };
-            }
             from_glyph = end_glyph;
         }
         if !block.lines.is_empty() {

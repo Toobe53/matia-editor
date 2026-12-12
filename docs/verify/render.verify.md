@@ -12,3 +12,13 @@
 - [ ] "回"字轮廓含内圈子路径（填充不糊）（test_outline_glyph_counter_not_filled）
 - [ ] 两版块 id 与字形序列完全一致（test_e2e_dual_layout_identical_glyph_sequence）
 - [ ] PDF 页数等于排版页数（test_e2e_pdf_page_count_matches_layout）
+- [ ] 负坐标 <1pt 时符号不丢（test_outline_pt_keeps_sign_below_one_pt）
+- [ ] 二次曲线转三次控制点正确（test_outline_quad_to_cubic_is_correct）
+- [ ] 无断点时段落不消失（test_emergency_breaks_never_empty）
+- [ ] 排版字形序列等于源文本（test_e2e_glyphs_match_source_text）
+- [ ] 基线步长等于行高（test_e2e_baselines_step_by_line_height）
+- [ ] 三形态坐标与 page_point 契约一致（test_e2e_three_outputs_same_glyph_coordinates）
+- [ ] 长文分页不丢块、页内不溢出（test_e2e_pagination_fills_and_splits_long_document）
+- [ ] 两版块 id 集合等于源块号（test_dual_layout_block_ids_are_unique_and_stable）
+- [ ] 两版内容哈希等于源文本（test_dual_layout_content_hash_equals_source）
+- [ ] 内容哈希非空（test_dual_layout_hash_is_not_vacuous）

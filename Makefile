@@ -19,6 +19,8 @@ gates:
 	bash tools/check-verify-list.sh
 	python3 tools/check-standards.py
 	python3 tools/check-dead-code.py
+	python3 tools/check-assert-strength.py
+	bash tools/check-verify-manifest.sh
 
 test:
 	cargo test --workspace
@@ -40,6 +42,8 @@ docs:
 std:
 	python3 tools/check-standards.py
 	python3 tools/check-dead-code.py
+	python3 tools/check-assert-strength.py
+	bash tools/check-verify-manifest.sh
 
 clean:
 	cargo clean

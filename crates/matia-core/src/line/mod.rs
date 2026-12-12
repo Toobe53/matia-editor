@@ -27,7 +27,14 @@ pub fn is_tail_forbidden(c: char) -> bool {
 
 /// 是否为汉字（CJK 统一表意文字基本区）。
 pub fn is_han(c: char) -> bool {
-    matches!(c as u32, 0x4E00..=0x9FFF)
+    matches!(c as u32,
+        0x3400..=0x4DBF   | // CJK 扩展 A
+        0x4E00..=0x9FFF   | // 基本区
+        0xF900..=0xFAFF   | // 兼容汉字
+        0x20000..=0x2FA1F | // 扩展 B–F（含 𠮷 等）
+        0x30000..=0x3134F | // 扩展 G
+        0x3040..=0x30FF   | // 平假名/片假名
+        0xAC00..=0xD7AF) // 谚文
 }
 
 /// 是否为拉丁字母或数字。

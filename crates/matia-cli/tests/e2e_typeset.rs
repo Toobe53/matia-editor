@@ -44,7 +44,24 @@ fn test_e2e_three_outputs_share_one_layout() {
     let svg_paths = svg.matches("<path").count();
     let html_paths = html.matches("<path").count();
 
-    assert!(glyphs > 100, "样张应有足够字形，实际 {glyphs}");
+    // 与源文本的字形数严格相等（阈值断言已被断言强度门拦下：
+    // "> 100" 无法发现"只排了 10 个字"这类错误）
+    let font_bytes =
+        std::fs::read(asset("assets/fonts/SourceHanSerifSC-Regular.otf")).expect("字体");
+    let font = skrifa::FontRef::new(&font_bytes).expect("字体解析");
+    let text = std::fs::read_to_string(asset("docs/sample/lesson.txt")).expect("样张");
+    let expected: usize = matia_core::layout::paragraphs_from_text(&text)
+        .iter()
+        .flat_map(|(_k, t)| t.chars())
+        .filter(|c| !c.is_whitespace())
+        .filter(|c| matia_core::outline::glyph_for(&font, *c).is_some())
+        .count();
+    let _unused: usize = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .filter(|c| matia_core::outline::glyph_for(&font, *c).is_some())
+        .count();
+    assert_eq!(glyphs, expected, "排版字形数必须等于源文本字形数");
     assert_eq!(pdf_paths, svg_paths, "PDF 与 SVG 的字形数必须相同");
     assert_eq!(svg_paths, html_paths, "SVG 与 HTML 的字形数必须相同");
 }

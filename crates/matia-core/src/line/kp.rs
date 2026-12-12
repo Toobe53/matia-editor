@@ -447,3 +447,64 @@ mod diag {
         assert!(br[0].item >= 73, "首行填充不足：item={}", br[0].item);
     }
 }
+
+/// 无可行断点时的兜底：按项硬切，保证**任何输入都产出至少一行**。
+///
+/// 背景：扩展区汉字若不在 `is_han` 表内，则没有字间胶 → KP 判 Overfull →
+/// `break_items` 返回空 → 段落被静默丢弃（内容丢失且无信号）。
+pub fn emergency_breaks(items: &[Item], width: Length) -> Vec<Break> {
+    let mut out = Vec::new();
+    let mut acc = Length::ZERO;
+    for (i, it) in items.iter().enumerate() {
+        if let Item::Penalty { cost, .. } = *it {
+            if cost <= -INF_PENALTY {
+                out.push(Break {
+                    item: i,
+                    ratio_permille: 0,
+                    badness: UNDERFULL_BADNESS,
+                });
+                return out;
+            }
+        }
+        let w = match *it {
+            Item::Box { width } | Item::Glue { width, .. } | Item::Penalty { width, .. } => width,
+        };
+        if i > 0 && acc + w > width {
+            out.push(Break {
+                item: i,
+                ratio_permille: -1000,
+                badness: UNDERFULL_BADNESS,
+            });
+            acc = Length::ZERO;
+        }
+        acc += w;
+    }
+    out
+}
+
+#[cfg(test)]
+mod emergency_tests {
+    use super::*;
+    #[test]
+    fn test_emergency_breaks_never_empty() {
+        // 无任何胶/断点的 60 个 Box：KP 返回空，兜底必须给出多行
+        let items: Vec<Item> = (0..60)
+            .map(|_| Item::Box {
+                width: Length::from_milli(10_500),
+            })
+            .chain(std::iter::once(Item::Penalty {
+                width: Length::ZERO,
+                cost: -INF_PENALTY,
+                flagged: false,
+            }))
+            .collect();
+        let br = emergency_breaks(&items, Length::from_milli(453_600));
+        assert!(!br.is_empty(), "兜底必须产出至少一行");
+        assert_eq!(
+            br.last().unwrap().item,
+            items.len() - 1,
+            "最后一行必须到文末"
+        );
+        assert!(br.len() >= 2, "60 个 10.5pt 字在 453.6pt 行宽下应多行");
+    }
+}

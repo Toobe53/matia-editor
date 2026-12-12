@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: LicenseRef-Proprietary
+//! 端到端**内容**测试：不数数量，比内容。
+//!
+//! 分工：`e2e_typeset.rs` 验「三种输出互相一致」（同源），本文件验「输出 = 输入」（正确）。
+//! 存在理由（可复现的反例）：把 `layout_blocks` 里的 `text` 截掉一半，
+//! `e2e_typeset.rs` 的断言全绿（三份输出数量仍然相等），本文件的断言必须红。
+//!
+//! 全部断言都是**等式 + 具体值**，没有 `> N` 这类阈值。
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use matia_core::geom::Length;
+use matia_core::layout::{layout_blocks, paragraphs_from_text, BlockKind, LayoutResult, PageSetup};
+use matia_core::render::{html, pdf, svg};
+use skrifa::{FontRef, MetadataProvider};
+
+const FONT_REL: &str = "assets/fonts/SourceHanSerifSC-Regular.otf";
+const SAMPLE_REL: &str = "docs/sample/lesson.txt";
+
+fn asset(rel: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(rel)
+}
+
+fn fixture() -> (Vec<u8>, String) {
+    (
+        std::fs::read(asset(FONT_REL)).expect("字体缺失：先跑 scripts/bootstrap.sh"),
+        std::fs::read_to_string(asset(SAMPLE_REL)).expect("样张缺失"),
+    )
+}
+
+/// 源文本 → 每块**期望**的字形序列。
+///
+/// `layout_blocks` 的约定：空白字符不入行（只推进 x），cmap 缺字直接跳过。
+fn expected_block_gids(
+    font: &FontRef<'_>,
+    blocks: &[(BlockKind, String)],
+) -> Vec<(u32, Vec<u32>)> {
+    let mut out = Vec::new();
+    for (i, (_kind, text)) in blocks.iter().enumerate() {
+        let mut gids = Vec::new();
+        for c in text.chars() {
+            if c.is_whitespace() {
+                continue;
+            }
+            if let Some(gid) = matia_core::outline::glyph_for(font, c) {
+                gids.push(gid.to_u32());
+            }
+        }
+        if !gids.is_empty() {
+            out.push((i as u32, gids));
+        }
+    }
+    out
+}
+
+/// 排版结果 → 每块**实际**的字形序列（按页/块出现顺序）。
+fn actual_block_gids(res: &LayoutResult) -> Vec<(u32, Vec<u32>)> {
+    let mut out = Vec::new();
+    for page in &res.pages {
+        for b in &page.blocks {
+            let gids: Vec<u32> = b
+                .lines
+                .iter()
+                .flat_map(|l| l.glyphs.iter().map(|g| g.gid.to_u32()))
+                .collect();
+            out.push((b.id.0, gids));
+        }
+    }
+    out
+}
+
+/// gi d → 字符（用于失败信息里把 gid 还原成人能读的字）。
+fn reverse_cmap(font: &FontRef<'_>) -> BTreeMap<u32, char> {
+    let mut m = BTreeMap::new();
+    for (cp, gid) in font.charmap().mappings() {
+        if let Some(c) = char::from_u32(cp) {
+            m.entry(gid.to_u32()).or_insert(c);
+        }
+    }
+    m
+}
+
+fn render_chars(rev: &BTreeMap<u32, char>, gids: &[u32]) -> String {
+    gids.iter()
+        .map(|g| rev.get(g).copied().unwrap_or('?'))
+        .collect()
+}
+
+/// 断言 1：排出来的字形序列 == 源文本的字形序列（逐块逐字）。
+///
+/// 抓：截断（只排前半）、换字（同数量不同字）、丢字、乱序、块被吞。
+#[test]
+fn test_e2e_glyphs_match_source_text() {
+    let (font_bytes, text) = fixture();
+    let font = FontRef::new(&font_bytes).expect("字体解析失败");
+    let blocks = paragraphs_from_text(&text);
+    let setup = PageSetup::a4_default();
+    let res = layout_blocks(&blocks, &font, &setup);
+
+    let want = expected_block_gids(&font, &blocks);
+    let got = actual_block_gids(&res);
+    let rev = reverse_cmap(&font);
+
+    assert_eq!(
+        got.len(),
+        want.len(),
+        "块数不符：期望 {} 块，实得 {} 块",
+        want.len(),
+        got.len()
+    );
+    for (w, g) in want.iter().zip(got.iter()) {
+        assert_eq!(g.0, w.0, "块 id 不符");
+        assert_eq!(
+            g.1.len(),
+            w.1.len(),
+            "块 {} 字形数不符：期望 {} 实得 {}\n期望文本: {}\n实得文本: {}",
+            w.0,
+            w.1.len(),
+            g.1.len(),
+            render_chars(&rev, &w.1),
+            render_chars(&rev, &g.1)
+        );
+        if g.1 != w.1 {
+            let at = w
+                .1
+                .iter()
+                .zip(g.1.iter())
+                .position(|(a, b)| a != b)
+                .unwrap_or(w.1.len().min(g.1.len()));
+            panic!(
+                "块 {} 第 {} 个字起内容不符：期望 {:?} 实得 {:?}",
+                w.0,
+                at,
+                render_chars(&rev, &w.1[at..(at + 8).min(w.1.len())]),
+                render_chars(&rev, &g.1[at..(at + 8).min(g.1.len())])
+            );
+        }
+    }
+    // 计数器必须与真实落盘字形数一致（不能用它当"冒烟"）
+    let drawn: usize = res
+        .pages
+        .iter()
+        .flat_map(|p| p.blocks.iter())
+        .flat_map(|b| b.lines.iter())
+        .map(|l| l.glyphs.len())
+        .sum();
+    assert_eq!(res.glyph_count, drawn, "glyph_count 与实际字形数不符");
+}
+
+/// 断言 2：同一块内基线严格递增，且步长 == `PageSetup::line_height(size)`。
+///
+/// 抓：行高计算错（少乘 1.5 行距）、基线不累加（所有行叠在同一 y）、行距忽大忽小。
+#[test]
+fn test_e2e_baselines_step_by_line_height() {
+    let (font_bytes, text) = fixture();
+    let font = FontRef::new(&font_bytes).expect("字体解析失败");
+    let blocks = paragraphs_from_text(&text);
+    let setup = PageSetup::a4_default();
+    let res = layout_blocks(&blocks, &font, &setup);
+
+    let mut checked = 0usize;
+    for page in &res.pages {
+        for b in &page.blocks {
+            let size = match b.kind {
+                BlockKind::Heading1 => setup.heading_size,
+                BlockKind::Paragraph => setup.body_size,
+            };
+            let line_h = setup.line_height(size);
+            // 具体值（不是把实现抄一遍）：正文 10.5pt×1.5=15.75pt；标题 18pt×1.5=27pt
+            let want_h = match b.kind {
+                BlockKind::Heading1 => Length::from_milli(27_000),
+                BlockKind::Paragraph => Length::from_milli(15_750),
+            };
+            assert_eq!(
+                line_h, want_h,
+                "块 {} 行高应 {} 毫点，实得 {}",
+                b.id.0,
+                want_h.milli(),
+                line_h.milli()
+            );
+            for (i, w) in b.lines.windows(2).enumerate() {
+                let d = w[1].baseline - w[0].baseline;
+                assert_eq!(
+                    d, line_h,
+                    "块 {} 第 {} 行基线步长 {}≠行高 {}（应 {}）",
+                    b.id.0,
+                    i,
+                    d.milli(),
+                    line_h.milli(),
+                    line_h.milli()
+                );
+                assert!(
+                    w[0].baseline < w[1].baseline,
+                    "块 {} 第 {} 行基线未递增（两行会叠在一起）",
+                    b.id.0,
+                    i
+                );
+            }
+            for l in &b.lines {
+                for w in l.glyphs.windows(2) {
+                    assert!(
+                        w[0].x < w[1].x,
+                        "块 {} 行内 x 非单调递增（{:?} → {:?}）",
+                        b.id.0,
+                        w[0].x.milli(),
+                        w[1].x.milli()
+                    );
+                }
+            }
+            checked += b.lines.len();
+        }
+    }
+    assert!(checked > 0, "样张一行都没排出来");
+}
+
+/// 断言 3：三种输出的字形**数量与坐标**完全一致，且等于排版结果。
+///
+/// 抓：导出丢字形、坐标系错（y 翻转/边距漏加）、SVG/HTML 用了另一套坐标。
+#[test]
+fn test_e2e_three_outputs_same_glyph_coordinates() {
+    let (font_bytes, text) = fixture();
+    let font = FontRef::new(&font_bytes).expect("字体解析失败");
+    let blocks = paragraphs_from_text(&text);
+    let setup = PageSetup::a4_default();
+    let res = layout_blocks(&blocks, &font, &setup);
+
+    let pdf = pdf::layout_to_pdf(&res, &font);
+    let pdf = String::from_utf8_lossy(&pdf).to_string();
+    let svg = svg::all_pages_to_svg(&res, &font);
+    let html = html::to_single_html("e2e", &res, &font, &html::Timeline::default());
+
+    // 期望：每个"有轮廓"的字形一个坐标（空轮廓不画，见 render/svg.rs）
+    let mut want: Vec<String> = Vec::new();
+    for page in &res.pages {
+        for b in &page.blocks {
+            for l in &b.lines {
+                for g in &l.glyphs {
+                    if matia_core::outline::glyph_path(&font, g.gid, g.size).is_empty() {
+                        continue;
+                    }
+                    let (x, y) = matia_core::layout::page_point(&res, g.x, l.baseline);
+                    want.push(format!("{x:.2} {y:.2}"));
+                }
+            }
+        }
+    }
+    assert!(!want.is_empty(), "样张没有画出任何字形");
+
+    let pdf_ops = pdf.matches(" f\n").count();
+    assert_eq!(pdf_ops, want.len(), "PDF 填充操作数 ≠ 版权心字形数");
+    assert_eq!(
+        svg.matches("<path").count(),
+        want.len(),
+        "SVG path 数 ≠ 版权心字形数"
+    );
+    assert_eq!(
+        html.matches("<path").count(),
+        want.len(),
+        "HTML path 数 ≠ 版权心字形数"
+    );
+
+    let coords = |s: &str| -> Vec<String> {
+        let mut v = Vec::new();
+        let mut rest = s;
+        // 只取 <path transform="translate( 的坐标；外层 <g transform="translate(0 y)"> 不算
+        while let Some(i) = rest.find("<path transform=\"translate(") {
+            let tail = &rest[i + "<path transform=\"translate(".len()..];
+            let Some(end) = tail.find(')') else { break };
+            v.push(tail[..end].to_string());
+            rest = &tail[end..];
+        }
+        v
+    };
+    let svg_coords = coords(&svg);
+    let html_coords = coords(&html);
+    assert_eq!(svg_coords, want, "SVG 坐标与 page_point 契约不符");
+    assert_eq!(html_coords, want, "HTML 坐标与 page_point 契约不符");
+}
+
+/// 断言 4：分页必须真的分页（合成 40 段长文），且每页内容不超过版心。
+///
+/// 抓：分页阈值写错/被关掉（全书挤在第 1 页）、页内溢出、页被吞出空页。
+#[test]
+fn test_e2e_pagination_fills_and_splits_long_document() {
+    let (font_bytes, _) = fixture();
+    let font = FontRef::new(&font_bytes).expect("字体解析失败");
+    let setup = PageSetup::a4_default();
+
+    let filler = "中文排版的分页必须真的换页，否则打印出来只有第一页。";
+    let mut blocks: Vec<(BlockKind, String)> = Vec::new();
+    for i in 0..40 {
+        blocks.push((BlockKind::Paragraph, format!("第{i}段：{filler}")));
+    }
+    let res = layout_blocks(&blocks, &font, &setup);
+
+    assert!(
+        res.pages.len() > 1,
+        "40 段长文必须分页，实得 {} 页（分页阈值失效）",
+        res.pages.len()
+    );
+    let mut total_lines = 0usize;
+    for (pi, page) in res.pages.iter().enumerate() {
+        assert!(!page.blocks.is_empty(), "第 {pi} 页是空页");
+        for b in &page.blocks {
+            for l in &b.lines {
+                assert!(
+                    l.baseline <= setup.content_height(),
+                    "第 {pi} 页有行基线 {} 超出可排高度 {}（内容溢出版心）",
+                    l.baseline.milli(),
+                    setup.content_height().milli()
+                );
+                total_lines += 1;
+            }
+        }
+    }
+    assert!(total_lines > 0, "长文一行都没排出来");
+    // 内容不能因为分页而丢失
+    let glyphs_in_pages: usize = res
+        .pages
+        .iter()
+        .flat_map(|p| p.blocks.iter())
+        .flat_map(|b| b.lines.iter())
+        .map(|l| l.glyphs.len())
+        .sum();
+    assert_eq!(res.glyph_count, glyphs_in_pages, "分页后字形数不符（丢字）");
+}

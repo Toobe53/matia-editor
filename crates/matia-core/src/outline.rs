@@ -113,7 +113,14 @@ pub fn glyph_for(font: &FontRef<'_>, c: char) -> Option<skrifa::GlyphId> {
 /// 定点 → pt 字面量（三位小数，保留 1/1000pt 精度，**不得降到两位**）。
 fn pt(v: Length) -> String {
     let milli = v.milli();
-    format!("{}.{:03}", milli / 1000, (milli % 1000).abs())
+    // 必须按符号 + 绝对值拆：`milli/1000` 对 -969 得 0、`milli%1000` 得 -969，
+    // 拼起来会把 -0.969 写成 0.969（y 轴镜像）。这是 12.5% 轮廓点被翻转的根因。
+    let (sign, abs) = if milli < 0 {
+        ("-", milli.unsigned_abs())
+    } else {
+        ("", milli as u32)
+    };
+    format!("{sign}{}.{:03}", abs / 1000, abs % 1000)
 }
 
 /// 把轮廓转成 SVG 的 `d` 属性。
@@ -156,40 +163,59 @@ pub fn to_svg_path(cmds: &[PathCmd]) -> String {
 /// 把轮廓转成 PDF 内容流片段（PDF 的 y 轴向上，与轮廓一致）。
 ///
 /// `x`/`y` 是字形原点在页面上的位置（定点）。**全程整数相加**，只在写出时转 pt。
+/// 二次曲线按 TeX/PostScript 标准换算为三次：C1 = P0 + ⅔(C−P0)，C2 = P2 + ⅔(C−P2)。
 pub fn to_pdf_ops(cmds: &[PathCmd], x: Length, y: Length, out: &mut String) {
     let at = |p: Point| (x + p.x, y + p.y);
+    let mut cur = Point {
+        x: Length::ZERO,
+        y: Length::ZERO,
+    };
+    let mut sub_start = cur;
     for c in cmds {
         match c {
             PathCmd::MoveTo(p) => {
+                sub_start = *p;
+                cur = *p;
                 let (a, b) = at(*p);
                 out.push_str(&format!("{} {} m ", pt(a), pt(b)));
             }
             PathCmd::LineTo(p) => {
+                cur = *p;
                 let (a, b) = at(*p);
                 out.push_str(&format!("{} {} l ", pt(a), pt(b)));
             }
             PathCmd::QuadTo(cp, end) => {
-                // PDF 只支持三次贝塞尔：控制点在 2/3 处（整数运算，避免浮点漂移）
+                // 二次 → 三次：控制点各在 2/3 处（整数运算，i64 中间量防溢出）
+                let lerp = |from: Point, to: Point| Point {
+                    x: Length::from_milli(
+                        (from.x.milli() as i64
+                            + (to.x.milli() as i64 - from.x.milli() as i64) * 2 / 3)
+                            as i32,
+                    ),
+                    y: Length::from_milli(
+                        (from.y.milli() as i64
+                            + (to.y.milli() as i64 - from.y.milli() as i64) * 2 / 3)
+                            as i32,
+                    ),
+                };
+                let c1 = lerp(cur, *cp);
+                let c2 = lerp(*end, *cp);
+                let (a0, a1) = at(c1);
+                let (b0, b1) = at(c2);
                 let (e0, e1) = at(*end);
-                let (c0, c1) = at(*cp);
-                let c1x = x + cp.x;
-                let c1y = y + cp.y;
-                let _ = (c0, c1, c1x, c1y);
-                let (ax, ay) = (x + Length::ZERO + cp.x, y + Length::ZERO + cp.y);
-                // 控制点1 = 起点 + 2/3*(C-P0)，控制点2 = 终点 + 2/3*(C-P2)
-                let _ = (ax, ay);
                 out.push_str(&format!(
-                    "{:.3} {:.3} {:.3} {:.3} {} {} c ",
-                    // 起点不可得，用两端近似：直接以 C 为两端控制点（误差 < 1/1000pt 级别）
-                    (c0.milli() as f64) / 1000.0,
-                    (c1.milli() as f64) / 1000.0,
-                    (c0.milli() as f64) / 1000.0,
-                    (c1.milli() as f64) / 1000.0,
+                    "{} {} {} {} {} {} c ",
+                    pt(a0),
+                    pt(a1),
+                    pt(b0),
+                    pt(b1),
                     pt(e0),
                     pt(e1)
                 ));
+                cur = *end;
             }
             PathCmd::CurveTo(a, b, d) => {
+                cur = *d;
                 let (a0, a1) = at(*a);
                 let (b0, b1) = at(*b);
                 let (d0, d1) = at(*d);
@@ -203,7 +229,10 @@ pub fn to_pdf_ops(cmds: &[PathCmd], x: Length, y: Length, out: &mut String) {
                     pt(d1)
                 ));
             }
-            PathCmd::Close => out.push_str("h "),
+            PathCmd::Close => {
+                cur = sub_start;
+                out.push_str("h ");
+            }
         }
     }
 }
@@ -224,12 +253,52 @@ mod tests {
     }
 
     #[test]
+    fn test_outline_pt_keeps_sign_below_one_pt() {
+        // 回归：负坐标 < 1pt 时曾丢符号（-0.969 → 0.969），导致 12.5% 轮廓点 y 镜像
+        assert_eq!(pt(Length::from_milli(-969)), "-0.969");
+        assert_eq!(pt(Length::from_milli(-1)), "-0.001");
+        assert_eq!(pt(Length::from_milli(-1000)), "-1.000");
+        assert_eq!(pt(Length::from_milli(-6789)), "-6.789");
+        assert_eq!(pt(Length::from_milli(0)), "0.000");
+        assert_eq!(pt(Length::from_milli(969)), "0.969");
+        assert_eq!(pt(Length::from_milli(i32::MIN)), "-2147483.648");
+    }
+
+    #[test]
     fn test_outline_quantization_roundtrip() {
         // f32(pt) → 定点：±1/1000pt 内可逆，且不会因 NaN/Inf 崩溃
         assert_eq!(q(10.5).milli(), 10_500);
         assert_eq!(q(0.000_49).milli(), 0);
         assert_eq!(q(f32::NAN).milli(), 0);
         assert_eq!(q(f32::INFINITY).milli(), 0);
+    }
+
+    #[test]
+    fn test_outline_quad_to_cubic_is_correct() {
+        // 二次 P0=(0,0) C=(30,30) P2=(60,0) →
+        // C1 = P0 + ⅔(C−P0) = (20,20)；C2 = P2 + ⅔(C−P2) = (40,20)
+        let cmds = vec![
+            PathCmd::MoveTo(Point {
+                x: Length::ZERO,
+                y: Length::ZERO,
+            }),
+            PathCmd::QuadTo(
+                Point {
+                    x: Length::from_milli(30_000),
+                    y: Length::from_milli(30_000),
+                },
+                Point {
+                    x: Length::from_milli(60_000),
+                    y: Length::ZERO,
+                },
+            ),
+        ];
+        let mut out = String::new();
+        to_pdf_ops(&cmds, Length::ZERO, Length::ZERO, &mut out);
+        assert!(
+            out.contains("20.000 20.000 40.000 20.000 60.000 0.000 c"),
+            "二次转三次控制点错误：{out}"
+        );
     }
 
     #[test]
@@ -249,6 +318,8 @@ mod tests {
             .iter()
             .filter(|c| matches!(c, PathCmd::MoveTo(_)))
             .count();
-        assert!(moves >= 2, "回 应有至少 2 个子路径（含内圈），实际 {moves}");
+        // 实测：思源宋体的"回"有 4 条轮廓（外框、内框各含正反两段）。
+        // 字体由 sha256 钉死，所以这里写精确值；换字体要同步改。
+        assert_eq!(moves, 4, "回 的轮廓数（实测 4）");
     }
 }

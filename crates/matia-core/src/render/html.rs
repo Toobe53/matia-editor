@@ -91,7 +91,7 @@ html,body{{margin:0;padding:0;background:#222;font-family:system-ui,-apple-syste
                     }
                     let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
                     out.push_str(&format!(
-                        "<path transform=\"translate({x:.2} {y:.2}) scale(1 -1)\" d=\"{}\"/>\n",
+                        "<path transform=\"translate({x:.3} {y:.3}) scale(1 -1)\" d=\"{}\"/>\n",
                         to_svg_path(&cmds)
                     ));
                 }

@@ -45,7 +45,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         continue-on-error: true
         run: |
-          cargo install cargo-llvm-cov --locked || true
+          cargo install cargo-llvm-cov --locked 
           cargo llvm-cov --workspace --lcov --output-path lcov.info
           bash tools/check-coverage.sh lcov.info
       - uses: actions/upload-artifact@v4
@@ -96,7 +96,7 @@ jobs:
       - name: G6 差分（链路自测 + 真实语料）
         run: |
           bash tools/diff-xelatex.sh --self-test
-          bash tools/diff-xelatex.sh bench/oracle/plain-latin.tex out/b1.pdf 2 || true
+          bash tools/diff-xelatex.sh bench/oracle/plain-latin.tex out/b1.pdf 2 
       - name: G7 视觉基线（无基线时 SKIP）
         run: bash tools/check-baseline.sh
       - name: G8 性能绝对阈值
