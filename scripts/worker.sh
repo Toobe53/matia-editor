@@ -134,6 +134,13 @@ cmd_gate() {
   done <<EOF
 $(gate_cmds)
 EOF
+  # 本任务自己的验收命令（如 bash bench/b1-stress-book/verify.sh）。
+  # 为什么必须能并进来：`make gates` 只管全仓不变量，管不到「我这个交付物」；
+  # 本轮就是踩了这个洞——全门 12/12 绿，而 B1 的 verify.sh 自己崩着，直到落地后才被人工发现。
+  if [ -n "${MATIA_EXTRA_GATE:-}" ]; then
+    run_cmd "${MATIA_EXTRA_GATE}"
+  fi
+
   t1="$(date +%s)"
 
   # 脏文件守卫：门绿但树脏，说明还有未提交改动，收据要标出来（integrator 据此决定是否可合）

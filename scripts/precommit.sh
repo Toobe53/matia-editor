@@ -116,6 +116,38 @@ EOF
     else
       bad "bash -n：$shbad 个脚本语法错误"; fail=1
     fi
+
+    # bash 3.2（macOS 自带）按**字节**解析变量名：`$VAR，` 会被当成名为
+    # `VAR\xef\xbc\x8c` 的变量，`set -u` 下直接崩。中文注释 + 全角标点的仓里这是高发坑，
+    # 而且只在**运行到那一行**时才崩——成功路径上写着它，平时看不出来。
+    # shellcheck disable=SC2086
+    if python3 - $sh_list <<'PYMB'
+import re, sys
+pat = re.compile(rb"\$([A-Za-z_][A-Za-z0-9_]*)([^\x00-\x7f])")
+bad = 0
+for f in sys.argv[1:]:
+    try:
+        b = open(f, "rb").read()
+    except OSError:
+        continue
+    for m in pat.finditer(b):
+        ls = b.rfind(b"\n", 0, m.start()) + 1
+        prefix = b[ls:m.start()].lstrip()
+        if prefix.startswith(b"#"):   # 注释行不参与运行，不会崩
+            continue
+        line = b[:m.start()].count(b"\n") + 1
+        nxt = m.group(2).decode("utf-8", "replace")
+        print("       %s:%d  $%s 紧跟 %r → 写成 ${%s}"
+              % (f, line, m.group(1).decode(), nxt, m.group(1).decode()))
+        bad += 1
+sys.exit(1 if bad else 0)
+PYMB
+    then
+      ok "变量插值：$n_sh 个脚本没有「\$VAR 紧跟全角字符」"
+    else
+      bad "变量名被全角字符吞掉（bash 3.2 按字节解析）"; fail=1
+      note "修法：花括号包住变量名再跟标点（这条只在运行到该行时崩）"
+    fi
   fi
 
   # 4 混装守卫（F3）：跨 owner 区提交会让 bisect 失焦

@@ -115,7 +115,7 @@ integrate_one() {
       ok "已落地 $MAIN → $(g rev-parse --short "$MAIN")"
     else
       bad "快进失败：main 在集成期间被改动，或工作树有冲突的未提交改动"
-      note "候选已通过全门，合并结果 sha=$merge_sha；清理干净后 git merge --ff-only $merge_sha 收口"
+      note "候选已通过全门，合并结果 sha=${merge_sha}；清理干净后 git merge --ff-only $merge_sha 收口"
       g worktree remove --force "$tmp/wt" >/dev/null 2>&1; rm -rf "$tmp"
       return 1
     fi
