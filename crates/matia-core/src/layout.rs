@@ -289,8 +289,34 @@ pub fn paragraphs_from_text(text: &str) -> Vec<(BlockKind, String)> {
     out
 }
 
-/// 从语义树里抽出"段落文本"序列。
-fn paragraphs(tree: &Tree) -> Vec<(BlockKind, String)> {
+/// 从语义树里抽出"段落文本"序列（[`paragraphs_indexed`] 的投影）。
+///
+/// 为什么保留这个形状：`layout::layout` 与既有调用方要的就是 `(BlockKind, String)`；
+/// 但**过滤规则只在 [`paragraphs_indexed`] 里写一次**，这里只做投影，不再复制任何判断。
+pub(crate) fn paragraphs(tree: &Tree) -> Vec<(BlockKind, String)> {
+    paragraphs_indexed(tree)
+        .into_iter()
+        .map(|(_, kind, text)| (kind, text))
+        .collect()
+}
+
+/// 语义树 → `(节点下标, 块类型, 文本)`：**排版侧过滤规则的全仓唯一实现**（引擎请求 R-02）。
+///
+/// 四条规则（`docs/dev/product-boundary.md` §2.4、PRD §7.1）：
+///
+/// 1. `Heading` → 标题块；`Paragraph` / `Exercise` / `Text` → 正文块；**其余节点丢弃**；
+/// 2. 节点自身 `text` 为空时，聚合**直接子节点**的非空 `text`（空格连接，按节点顺序）；
+/// 3. 聚合后仍为空 → **不入排版**（空章节不产生空行）；
+/// 4. 留下的节点按文档顺序编号，这个序号就是 `BlockId.0`（块下标）。
+///
+/// 返回的 `usize` 是**节点下标**（`tree.nodes` 的下标），调用方拿它把"第 k 个标题"
+/// 对回"第几个块" —— 桌面壳 R2 的「标题 → 页码」大纲就靠这条对应关系，
+/// 此前它在壳里照抄了这四条规则（`engine.rs::node_block_index`）。
+///
+/// 谁在消费：`layout::layout`（经 [`paragraphs`]）与门面
+/// [`crate::facade::LayoutEngine::paragraphs_indexed`]。**改这里就是改排版语义**，
+/// 两处会一起变 —— 这正是 R-02 想要的效果（壳不会再静默错位）。
+pub(crate) fn paragraphs_indexed(tree: &Tree) -> Vec<(usize, BlockKind, String)> {
     let mut out = Vec::new();
     for (i, n) in tree.nodes.iter().enumerate() {
         let kind = match n.kind.as_str() {
@@ -313,7 +339,7 @@ fn paragraphs(tree: &Tree) -> Vec<(BlockKind, String)> {
         if text.is_empty() {
             continue; // 空节点不入排版（PRD §7.1：空章节不产生空行）
         }
-        out.push((kind, text));
+        out.push((i, kind, text));
     }
     out
 }

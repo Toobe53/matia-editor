@@ -5,6 +5,26 @@
 ## [Unreleased]
 
 ### Added
+- **引擎请求 R-01：`.mta` 容器层公开成 `matia_core::container`**（消灭"同一格式两份解析器"）。
+  新增模块 `matia-core/container.rs`：`read_entry(&[u8], &str) -> Option<Vec<u8>>`、
+  `MtaArchive::{open, manifest, canonical, content_json, entries}`、条目名常量
+  `MANIFEST_ENTRY`/`CANONICAL_ENTRY`/`CONTENT_JSON_ENTRY`。**支持面从 STORE 扩到 STORE + DEFLATE**
+  （`docs/mta-spec.md` §1 "推荐 DEFLATE" vs CLI "只支持 STORE" 这条 TD 缺陷的正解）：
+  解压是手写 INFLATE（RFC 1951，`mod inflate`），**零新增依赖**（core 依赖表仍只有 skrifa/read-fonts）；
+  解压尺寸必须与中央目录声明逐字节相等，超 256 MiB 直接拒绝（zip bomb 防线）。
+  错误码分工：结构坏 = **MT-1001**，结构对但缺必需条目 = **MT-1004**（壳侧此前两者都报 MT-1001）。
+  证据：`crates/matia-core/tests/container_api.rs` 13 条 —— STORE/DEFLATE/混装、两种错误码精确断言、
+  **500 条随机字节序列**与**每一个截断前缀**不 panic、逐位比特翻转、仓库真样本
+  （a10：5 152 B / 19 节点；b1：301 153 B / 2 363 节点）；DEFLATE 夹具由 Python `zipfile` 压缩产生，
+  并与真实样本前 300 字符**逐字节比对**（我的 INFLATE 与 zlib 同行为的外部交叉验证）
+- **引擎请求 R-02：`LayoutEngine` 新增 `layout_tree` / `paragraphs` / `paragraphs_indexed`**
+  （消灭桌面壳"抄 4 条过滤规则"的技术债：规则一改，壳的大纲会静默跳错页且没有测试会红）。
+  过滤规则的全仓唯一实现下沉为 `layout::paragraphs_indexed`（`pub(crate)`），`layout::paragraphs`
+  改为它的投影 —— **排版语义一个字节未变**。三个门面方法都带默认实现（§32 R2：外部实现者零改动）。
+  证据：`crates/matia-core/tests/layout_tree_facade.rs` 4 条 ——
+  `layout_tree(tree)` == `layout_blocks(paragraphs(tree))`（`LayoutResult` 逐字段相等，A4 + 16:9 两种 setup）、
+  `layout_tree` == `layout::layout`、`paragraphs_indexed` 的位置 == 结果里 `BlockId.0` 的取值、
+  以及**负控制**（从块序列删掉一块 → 立刻不等，证明等式不恒真）+ 多页文档的"标题 → 页码"单调性
 - **T-003 / ADR-0017：PDF 走真正的字体——自研 CFF 子集 + Type0/Identity-H**。新增 `matia-core/render/cff.rs`
   （子集器：**冻结 CID、密排 GID、展开 local/global subr**；`read-fonts 0.47` 只在读的一侧，写的一侧自研 ~700 行）。
   3 页样张 **426,520 B → 163,576 B（142,173 → 54,525 B/页，目标 ≤60 KB）**；`pdffonts` `emb=yes sub=yes uni=yes`

@@ -12,6 +12,7 @@
 //! | 门面 | 收拢的自由函数 | 里程碑 |
 //! |---|---|---|
 //! | [`LayoutEngine`] | `layout::layout_blocks` / `layout_slides` / `page_point`、`PageSetup::validate` | M1 后半 |
+//! | [`LayoutEngine`] | `layout::paragraphs`（R-02：`paragraphs` / `paragraphs_indexed` / `layout_tree`） | R-02 |
 //! | [`DocumentCodec`] | `doc::Tree::{to,from}_canonical`、`doc::is_readable` | M1 后半 |
 //!
 //! # 三条硬规则（改动本文件前先读）
@@ -113,6 +114,79 @@ pub trait LayoutEngine: Send + Sync {
     /// 默认实现转 [`crate::layout::page_point`]。
     fn page_point(&self, res: &LayoutResult, x: Length, baseline: Length) -> (f64, f64) {
         crate::layout::page_point(res, x, baseline)
+    }
+
+    /// 语义树直接排版（引擎请求 **R-02**）。
+    ///
+    /// 等价于 `self.layout_flow(&self.paragraphs(tree), font, setup)`，且**与它逐字段相同**：
+    /// 两条路径都走 [`crate::layout::layout_blocks_at`]，过滤规则都来自同一个
+    /// `layout::paragraphs_indexed`。`crates/matia-core/tests/layout_tree_facade.rs`
+    /// 用机器断言钉住了这个等式（`layout_tree == layout_blocks(paragraphs)`）。
+    ///
+    /// 与 `layout_flow` 的区别只有输入形态：这里收**语义树**，省掉调用方自己抽段落
+    /// ——桌面壳今天调的是 `raster::Renderer::layout`（存在但没门面背书），
+    /// R-02 之后应当换成这个方法。
+    ///
+    /// 错误路径与 [`Self::layout_flow`] 一致：`PageSetup` 非法时先报 `MT-2002`/`MT-5001`，
+    /// 不会静默产出空白页。
+    fn layout_tree(
+        &self,
+        tree: &Tree,
+        font: &FontRef<'_>,
+        setup: &PageSetup,
+    ) -> Result<LayoutResult> {
+        self.validate_setup(setup)?;
+        crate::layout::layout_blocks_at(&self.paragraphs(tree), font, setup, 0)
+    }
+
+    /// 「哪些节点真的进了排版、各自是第几块」—— 排版侧过滤规则的**公开投影**（R-02）。
+    ///
+    /// 返回顺序 = 块下标顺序（`res.pages[].blocks[].id.0` 的 0,1,2…）。
+    /// 与 `layout_tree` / `layout_flow` 用的是**同一套过滤**：不复制规则，只复用
+    /// `layout::paragraphs`。
+    ///
+    /// ```
+    /// use matia_core::doc::{Node, Tree};
+    /// use matia_core::facade::LayoutEngine;
+    ///
+    /// struct Demo;
+    /// impl LayoutEngine for Demo {}
+    ///
+    /// let tree = Tree {
+    ///     nodes: vec![
+    ///         Node { id: "t-0001".into(), kind: "Table".into(), parent: None, unknown: false, text: "表格".into() },
+    ///         Node { id: "h-0002".into(), kind: "Heading".into(), parent: None, unknown: false, text: "第一章".into() },
+    ///     ],
+    ///     format_version: 3,
+    /// };
+    /// // `Table` 不在四类之内 → 不入排版；只剩标题一个块
+    /// assert_eq!(Demo.paragraphs(&tree).len(), 1);
+    /// ```
+    fn paragraphs(&self, tree: &Tree) -> Vec<(BlockKind, String)> {
+        crate::layout::paragraphs(tree)
+    }
+
+    /// 「节点下标 → (块类型, 文本)」：`paragraphs` 的**带节点下标**版本（R-02 的迁移入口）。
+    ///
+    /// 这是桌面壳 `engine.rs::node_block_index` 的替代品：壳需要的是
+    /// 「第 k 个节点 → 第几个块」，返回的 `Vec` 的**位置下标就是块下标**
+    /// （`BlockId.0`），元组第一项是 `tree.nodes` 的节点下标。
+    ///
+    /// ```text
+    /// // 壳侧大纲（标题 → 页码）：
+    /// for (block_idx, (node_idx, kind, _text)) in e.paragraphs_indexed(&tree).iter().enumerate() {
+    ///     if *kind != BlockKind::Heading1 { continue; }
+    ///     let node = &tree.nodes[*node_idx];
+    ///     let page = res.pages.iter().position(|p| p.blocks.iter().any(|b| b.id.0 == block_idx as u32));
+    ///     // node.text.trim() → page
+    /// }
+    /// ```
+    ///
+    /// 为什么不把节点下标塞进 `paragraphs` 的元组：`paragraphs` 的形状已经和
+    /// `layout_flow`/`layout_blocks_at` 的入参对齐（`[(BlockKind, String)]`），
+    /// 改动它会牵动排版侧签名；这里另给一个投影，规则仍然只有一份。
+    fn paragraphs_indexed(&self, tree: &Tree) -> Vec<(usize, BlockKind, String)> {
+        crate::layout::paragraphs_indexed(tree)
     }
 }
 
