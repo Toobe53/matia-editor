@@ -120,3 +120,4 @@ ls -la /tmp/perf/big.pdf
 - **后续 agent 开工前必读**，不要假设"这是个成熟编辑器"
 - 任务卡里提到的"编辑器"一律指"待建的 GUI"，不是已存在的代码
 - 任何"我们已经支持 X"的说法，先在 `docs/dev/engine-capability-spec.md` 的能力矩阵里找到对应行
+
