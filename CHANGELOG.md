@@ -5,6 +5,36 @@
 ## [Unreleased]
 
 ### Added
+- **T-E1：排版元数据透传（编辑层所有后续任务的前置，2026-12-13）**。
+  `GlyphBox` 新增 `cluster_start`/`cluster_end`（簇在**块文本**中的 UTF-8 字节区间，`u32`）——
+  此前它只活在 `line::Token` 里，`place_line` 落点即丢，编辑层的 `hit_test` 拿不到字节偏移；
+  `Block` 新增 `ascent`/`descent`/`pitch`（该块字号的 hhea 度量与行距）——`hit_test` 的
+  签名里没有字体，没有这三项就无法把"点击的 y"归到某一行。两项都只是把 pass 1 已算好的值
+  穿到 `LayoutResult`（渲染器不读）→ **产物字节不变、基线无需重 bless**。证据：
+  `crates/matia-core/tests/edit_metadata.rs` 2 条全称内容等式（逐字形：簇区间是合法 UTF-8
+  边界且非空、块文本在该区间的首字符逐字 == `GlyphBox.ch`、同行簇起点单调不减、块内
+  **每个非空白字节都被某个簇覆盖**；逐片段：`ascent`/`descent` 逐 milli 等于测试独立从
+  字体算出的值、`pitch == max(行距千分比×字号, ascent+descent)`、`top == 首行基线 − ascent`、
+  同页块带不重叠、相邻行基线差是页网格步长正整数倍）。**一处偏离规格判据已记账**：
+  A4 网格步长是行距的 gcd（实测 2250 毫点），标题相邻基线差 24750 不是 pitch 27000 的
+  整数倍 → 判更强的「基线贴网格 + 行带不重叠」契约，规格 §6.1 的该条措辞待改。
+- **T-E3：`DocMap`（块 ↔ 节点 ↔ 字节，编辑层的写回安全网，2026-12-13）**。
+  新增 `crates/matia-core/src/edit/`：`NodeId`/`Caret`/`CaretKey`（共享类型）+
+  `TextSpan`/`BlockEntry`/`DocMap`（`build`/`block`/`len`/`caret_at`/`block_byte`/`key`/
+  `node_ranges`）。`build` 调 `layout::paragraphs_indexed` 后按同一规则重建 spans 并
+  **逐字节自证**（不等即 MT-5001，绝不静默错位）；聚合块的 `' '` 分隔符不属于任何节点、
+  **不可落光标**（吸附到前一段末尾）。证据：`crates/matia-core/tests/doc_map.rs` 4 条
+  （b1 真语料 803 块逐字节相同、分隔符 30 字节的吸附内容等式、LayoutResult 的 BlockId
+  全覆盖、聚合块子节点写回不串父节点）。纯新增、无生产调用点 → 零行为变化。
+- **基建：两处"门禁自己失效"的修复（2026-12-13，`d25b7c4`）**。
+  ① `scripts/worker.sh` 的 gate 把 Makefile gates recipe 原样交给 `bash -c`，而首行是
+  make 递归惯用法 ``@$(MAKE) -s disk-check``（`$(MAKE)` 被 bash 当命令替换 → `@make` 不存在），
+  **每个 worker 的收据都假红在第 1 步**（实测 `gates=17/19`，真正要跑的 18 道全过）；
+  ② `scripts/gate-lock.sh` 用 trap 释放锁，而夹具 source 完它会再设自己的 `EXIT` trap
+  把释放覆盖 → 锁目录泄漏，后面每道夹具等满 60s 才"强行继续"，一份 `make gates` 从
+  ~60s 膨胀到 **572s**。修法：gate 里展开 make 递归行；锁目录写持有者 PID、等待者发现
+  持有者已死就清掉重抢。证据：修后 te1/te3 收据 `GREEN commit=… gates=19/19 141s clean`；
+  门禁锁 4 条负控制（正常加锁释放 / 陈旧锁 0s 抢到 / 活锁仍互斥 / 夹具覆盖 trap 后自救）全过。
 - **D-11：块级属性通道 + `.mta` v3 → v4（2026-12-13 裁决）**。
   `doc::Node` 新增 `props: NodeProps`（**定长 `Copy`，不是 `HashMap`**：序列化要逐字节稳定、
   排版要按值传递、`== default` 要能当"没设属性"的判据）。`NodeProps` 六个字段：

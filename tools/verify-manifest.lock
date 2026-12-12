@@ -1,3 +1,4 @@
+test_block_carries_vertical_metrics	docs/verify/typeset.verify.md
 test_break_to_line_identity_on_production_corpora	docs/verify/typeset.verify.md
 test_break_to_line_zero_height_break	docs/verify/typeset.verify.md
 test_budget_limits_match_prd	docs/verify/verify.verify.md
@@ -17,6 +18,10 @@ test_crossref_text_tracks_renumbering	docs/verify/verify.verify.md
 test_doc_features_empty_requirement_always_ok	docs/verify/doc.verify.md
 test_doc_features_unsupported_is_refused	docs/verify/doc.verify.md
 test_doc_key_order_stable	docs/verify/doc.verify.md
+test_doc_map_block_ids_cover_layout	docs/verify/typeset.verify.md
+test_doc_map_caret_never_lands_on_separator	docs/verify/typeset.verify.md
+test_doc_map_child_edit_lands_in_child	docs/verify/typeset.verify.md
+test_doc_map_rebuild_matches_paragraphs_indexed	docs/verify/typeset.verify.md
 test_doc_migration_supported_range	docs/verify/doc.verify.md
 test_doc_rejects_malformed_fields	docs/verify/doc.verify.md
 test_doc_roundtrip	docs/verify/doc.verify.md
@@ -56,6 +61,7 @@ test_fragments_have_no_widow_or_orphan	docs/verify/page.verify.md
 test_gate_g6_typeset_invariants	docs/verify/typeset.verify.md
 test_geom_em_per_mille	docs/verify/geom.verify.md
 test_geom_pt_mm_conversion	docs/verify/geom.verify.md
+test_glyphbox_carries_cluster_range	docs/verify/typeset.verify.md
 test_grid_snap_up_and_lines_for	docs/verify/page.verify.md
 test_header_odd_even_follows_section	docs/verify/page.verify.md
 test_i18n_covers_all_command_title_keys	docs/verify/verify.verify.md

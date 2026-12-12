@@ -13,3 +13,13 @@
 - [ ] **断点↔行号是显式映射**（不再依赖"行号==断点号"的隐式等号）：
   - [ ] 每个断点恰好产出一行，映射严格递增、首项 0、末项==行数（test_break_to_line_identity_on_production_corpora）
   - [ ] 零高度断点不推进行号（test_break_to_line_zero_height_break）
+
+## 编辑层前置元数据（T-E1 / D-07 方案 A 的 §2.1、§2.2 判据；2026-12-13 落地）
+- [ ] **`GlyphBox` 携带块文本的簇字节区间**：每个字形的 `[cluster_start, cluster_end)` 是块文本的合法 UTF-8 边界且非空；块文本在该区间的首字符逐字等于 `GlyphBox.ch`；同一行内簇起点单调不减；块内每个非空白字节都被某个簇覆盖（test_glyphbox_carries_cluster_range）
+- [ ] **`Block` 携带该块字号的纵向度量**：`ascent`/`descent` 逐 milli 等于测试独立从字体算出的 hhea 度量；`pitch == max(行距千分比 × 字号, ascent + descent)`；`top == 首行基线 − ascent`；同页块带不重叠；同片段相邻行基线差是页网格步长的正整数倍（test_block_carries_vertical_metrics）
+
+## 块 ↔ 节点 ↔ 字节映射（T-E3 / D-07 方案 A 的 §3.4 判据；2026-12-13 落地）
+- [ ] DocMap 重建的块文本与 `paragraphs_indexed` 第 3 项**逐字节**相同；不等即 MT-5001（test_doc_map_rebuild_matches_paragraphs_indexed）
+- [ ] 聚合块的分隔符字节不可落光标：`caret_at` 必须吸附到前一段末尾（test_doc_map_caret_never_lands_on_separator）
+- [ ] 排版结果里出现的每个 `BlockId` 都能被 DocMap 解析出归属节点与文本（test_doc_map_block_ids_cover_layout）
+- [ ] 聚合块中在子节点区间内取 caret → `node_ranges` 只给出该子节点的区间（写回不串节点）（test_doc_map_child_edit_lands_in_child）
