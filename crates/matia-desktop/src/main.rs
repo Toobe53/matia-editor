@@ -23,6 +23,7 @@
 
 mod app;
 mod edit_view;
+mod editor;
 mod engine;
 mod headless;
 mod mtafile;

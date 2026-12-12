@@ -26,7 +26,7 @@
 //! 但调用点是**真调用**——不是装饰。
 
 use matia_core::budget::{self, BudgetVerdict};
-use matia_core::doc::Node;
+use matia_core::doc::{Node, Tree};
 use matia_core::facade::{DocumentCodec, LayoutEngine};
 use matia_core::geom::Length;
 use matia_core::layout::{LayoutResult, PageSetup};
@@ -92,6 +92,18 @@ impl ShellEngine {
         };
         me.relayout()?;
         Ok(me)
+    }
+
+    /// 换文档树（**编辑闭环的唯一树替换入口**，T-E6）。
+    ///
+    /// 编辑器是 `Tree` 的真值；壳在 `EditorOutcome.relayout == true` 时把它的树搬进来，
+    /// 再调 [`ShellEngine::relayout`] 全量重排。为什么不暴露 `doc_mut()`：那会让壳能绕过
+    /// `relayout` 改树，排版结果与树静默不一致（`res()` 是只读承诺）。
+    ///
+    /// **T-E7 落地后**：这里换成 `LayoutCache` 的增量入口（`set_tree` + `relayout_dirty`），
+    /// 调用点仍是一行（规格 §6.1 T-E6 的"降级路径"）。
+    pub(crate) fn set_tree(&mut self, tree: Tree) {
+        self.doc.tree = tree;
     }
 
     /// 全量重排（`supports_incremental_relayout() == false`，改一个字也得全量）。

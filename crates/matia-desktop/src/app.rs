@@ -24,18 +24,27 @@
 //! # 光标（T-E5）
 //!
 //! 光标是**矢量叠层**（`crate::edit_view`），画在引擎纹理之上、纸张矩形之内，
-//! 不进纹理、不进 PDF（编辑层规格 §4.2）。本轮插入点是只读展示：打开文档时放在
-//! 第一个块的首字节；点击定位（`hit_test_doc`）与 IME/键盘移动在 T-E6 接。
+//! 不进纹理、不进 PDF（编辑层规格 §4.2）。T-E6 起插入点由编辑事件驱动（点击定位 /
+//! 键盘移动 / IME 提交），插入点的**真值**在 `crate::editor::Editor`（节点 id + 字节）。
+//!
+//! # 编辑闭环（T-E6）
+//!
+//! 画布把指针/键盘/IME 事件交给 [`crate::editor::Editor`]（可无头注入的事件入口，
+//! 规格 §4.4）；`EditorOutcome.relayout == true` 时把编辑器的 `Tree` 搬进引擎
+//! （`ShellEngine::set_tree`）并**全量重排**，然后重光栅化、换纹理。预编辑串与光标
+//! 都是矢量叠层（不重光栅化文字像素）。
+//!
+//! 降级路径（规格 §6.1 T-E6 要求写进代码）：当前是全量 `ShellEngine::relayout`，
+//! **T-E7 的 `LayoutCache` 落地后只换这一行**（`edit_frame` 里的注释标明切换点）。
 
 use eframe::egui;
 use matia_core::budget;
-use matia_core::edit::doc_map::DocMap;
-use matia_core::edit::{Caret, ViewMap};
-use matia_core::layout::BlockId;
+use matia_core::edit::ViewMap;
 use matia_i18n::{t, Lang};
 use matia_presenter::commands::{registry, GROUPS};
 
 use crate::edit_view::{next_blink_wait_ms, CanvasMap};
+use crate::editor::{draw_edit_overlay, Editor, InputInfo};
 use crate::engine::{length_from_pt, ShellEngine};
 
 /// 窗口标题（`product-boundary.md` §2.1 只要求一个 `Matia`）。
@@ -91,13 +100,11 @@ pub(crate) struct MatiaApp {
     shot: Option<ShotRequest>,
     /// 当帧画布映射的 L2→L3 参数（由当帧 `RasterImage` 构造；没有贴图时 `None`）
     view_map: Option<ViewMap>,
-    /// 文档 ↔ 块 ↔ 字节映射（`DocMap` 只依赖 `Tree`，打开/重建文档时刷新）
-    doc_map: Option<DocMap>,
-    /// 当前插入点（本轮只读展示：打开文档时置块 0 首字节；T-E6 接点击/IME）
-    caret: Option<Caret>,
-    /// 光标闪烁的相位起点：`None` = 用户还没交互过（光标常亮），
-    /// `Some(t)` = 从 `t` 起按 530 ms 周期闪（规格 §4.2 / §8）。
-    blink_started: Option<std::time::Instant>,
+    /// 编辑层状态（T-E6）：`Tree` 的真值 + `DocMap` + 选区 + 预编辑串 + 撤销栈。
+    ///
+    /// `None` = 文档没有任何可排块 / `DocMap` 建不起来（MT-5001）：编辑不可用，
+    /// 但排版结果照常显示（不 panic、不阻塞打开）。
+    editor: Option<Editor>,
 }
 
 /// 窗口截图请求：`Screenshot` 是**异步**的，命令发出去后要等下一帧的回执事件。
@@ -130,31 +137,21 @@ impl MatiaApp {
             font_path,
             shot: None,
             view_map: None,
-            doc_map: None,
-            caret: None,
-            blink_started: None,
+            editor: None,
         };
         app.reset_edit_state();
         app
     }
 
-    /// 重建编辑层状态：`DocMap` + 初始插入点（光标叠层的输入）。
+    /// 重建编辑层状态：`Editor`（`Tree` 的真值 + `DocMap` + 初始插入点）。
     ///
-    /// 本轮（T-E5）只做"插入点 → 矩形 → 矢量叠层"，插入点固定在第一个块的首字节；
-    /// 点击定位与键盘移动在 T-E6 接（spec §6.1）。
-    ///
-    /// `DocMap::build` 失败（MT-5001：内部规则漂移）时退化为"没有光标"：
+    /// `Editor::new` 在文档没有任何可排块 / `DocMap` 建不起来（MT-5001）时返回 `None`：
     /// 不 panic、不阻塞已打开的文档——排版本身已经成功，只是编辑层这一帧不画。
     fn reset_edit_state(&mut self) {
-        self.doc_map = DocMap::build(&self.engine.doc().tree).ok();
-        self.caret = self
-            .doc_map
-            .as_ref()
-            .and_then(|map| map.caret_at(BlockId(0), 0));
+        // 编辑器持有树的一份拷贝；此后 Tree 的真值在 `self.editor`，引擎只在重排前被喂。
+        self.editor = Editor::new(self.engine.doc().tree.clone());
         // 映射随当帧 RasterImage 重建；旧页的映射不能拿来画新页。
         self.view_map = None;
-        // 打开/重建文档后重新进入"常亮"相位（第一次交互后才开始闪）。
-        self.blink_started = None;
     }
 
     /// 每帧都要先装一次：字体（与正文同一个 .otf）+ 浅色主题。
@@ -593,41 +590,25 @@ impl MatiaApp {
             let tw = ((pw as f32 * display * ppp).round() as i64).clamp(16, 4096) as u32;
             let th = ((ph as f32 * display * ppp).round() as i64).clamp(16, 4096) as u32;
 
+            // 先分配画布区域：指针/键盘事件与焦点都是"画布这个控件"的（§4.4 第 1 步）。
+            let (rect, resp) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
+            let size = egui::vec2(pw as f32 * display, ph as f32 * display);
+            let page_rect = egui::Rect::from_center_size(rect.center() + self.pan, size);
+
             // 尺寸/页变了才重光栅化（窗口缩放、缩放滑杆、翻页都走这一条路径）
-            if self.tex.is_none() || self.tex_key != (self.page, tw, th) {
-                match self.engine.rasterize(self.page, tw, th) {
-                    Ok(img) => {
-                        self.last_ink = img.ink_pixels(16);
-                        // 光标叠层的 L2→L3 映射必须来自当帧 `RasterImage`
-                        // （规格 §1.2 的唯一构造入口；壳不许自己按 display 算一套）。
-                        self.view_map = Some(ViewMap::from_raster(&img));
-                        let rgba = img.to_rgba8();
-                        let color = egui::ColorImage::from_rgba_unmultiplied(
-                            [tw as usize, th as usize],
-                            &rgba,
-                        );
-                        self.tex = Some(ui.ctx().load_texture(
-                            format!("page-{}-{}x{}", self.page, tw, th),
-                            color,
-                            egui::TextureOptions::LINEAR,
-                        ));
-                        self.tex_key = (self.page, tw, th);
-                    }
-                    Err(e) => {
-                        self.last_ink = 0;
-                        self.view_map = None;
-                        self.note = Some(e);
-                    }
-                }
+            self.sync_texture(ui, tw, th);
+
+            // 编辑：焦点 → IME 锚点 → 事件 → （有改动）全量重排。必须在贴图/叠层之前跑：
+            // ① 候选窗锚点要用本帧光栅化出来的 `ViewMap`；② 打字后同一帧就能看到新文字。
+            if self.edit_frame(ui, &resp, page_rect, tw, th) {
+                // 文档变了：重排已在 `edit_frame` 内完成，贴图必须重做（文字像素变了）。
+                self.tex_key = (usize::MAX, 0, 0);
+                self.sync_texture(ui, tw, th);
             }
 
-            let (rect, resp) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 0.0, egui::Color32::from_gray(96));
             if let Some(tex) = self.tex.clone() {
-                let size = egui::vec2(pw as f32 * display, ph as f32 * display);
-                let center = rect.center() + self.pan;
-                let page_rect = egui::Rect::from_center_size(center, size);
                 painter.rect_filled(
                     page_rect.translate(egui::vec2(4.0, 4.0)),
                     0.0,
@@ -640,47 +621,33 @@ impl MatiaApp {
                     egui::Color32::WHITE,
                 );
 
-                // 光标叠层：矢量画在纹理之上、纸张矩形之内，不进纹理/不进 PDF（§4.2）。
-                // 本轮只画光标；选区高亮等 T-E4 的 `selection_rects` 下一波做。
-                if let (Some(vm), Some(map), Some(caret)) =
-                    (self.view_map, self.doc_map.as_ref(), self.caret.as_ref())
-                {
-                    let canvas = CanvasMap {
-                        page_rect,
-                        canvas: (tw, th),
-                    };
-                    // 闪烁相位：用户第一次交互前**常亮**（打开文档第一眼就看得到；也让
-                    // `--smoke-test` 的无头截图确定可见），首次交互后按 530 ms 周期闪。
-                    // 交互判据用 egui 的原始事件表（无头自检永远为空 → 常亮）。
-                    if self.blink_started.is_none() && ui.input(|i| !i.events.is_empty()) {
-                        self.blink_started = Some(std::time::Instant::now());
-                    }
-                    let elapsed_ms = match self.blink_started {
-                        Some(t0) => t0.elapsed().as_millis() as u64,
-                        None => 0,
-                    };
-                    let frame = crate::edit_view::CaretFrame {
+                // 编辑叠层（矢量画在纹理之上、纸张矩形之内，不进纹理/不进 PDF，§4.2）：
+                // 光标（T-E5 的 `draw_caret`）+ 预编辑串（T-E6 的 `draw_preedit`）。
+                // 选区高亮等 T-E4 的 `selection_rects` 下一波做（本轮选区状态完整、无高亮）。
+                if let (Some(vm), Some(editor)) = (self.view_map, self.editor.as_ref()) {
+                    let input = InputInfo {
                         res: self.engine.res(),
-                        map,
-                        caret,
                         page: self.page,
                         vm,
-                        canvas,
-                        elapsed_ms,
+                        canvas: CanvasMap {
+                            page_rect,
+                            canvas: (tw, th),
+                        },
+                        focused: resp.has_focus(),
                     };
-                    let _ = crate::edit_view::draw_caret(&painter, &frame);
+                    draw_edit_overlay(&painter, editor, &input);
                     // 闪烁：到下一个相位翻转点再重绘。egui 空闲时不出帧，不排这一下
                     // 光标会停在当前相位不动（只在进入闪烁后需要）。
-                    if self.blink_started.is_some() {
+                    if editor.blink_running() {
                         ui.ctx()
                             .request_repaint_after(std::time::Duration::from_millis(
-                                next_blink_wait_ms(elapsed_ms),
+                                next_blink_wait_ms(editor.blink_elapsed_ms()),
                             ));
                     }
                 }
             }
 
-            // 滚轮翻页（§2.2 R3 的要求）；拖拽平移
+            // 滚轮翻页（§2.2 R3 的要求）
             if resp.hovered() {
                 let wheel = ui.input(|i| i.smooth_scroll_delta.y);
                 if wheel < -1.0 {
@@ -689,20 +656,155 @@ impl MatiaApp {
                     self.prev_page();
                 }
             }
-            if resp.dragged() {
+            // 平移画布：左键拖拽从 T-E6 起是**选文本**（规格 §3.5），平移改用中键拖拽。
+            if resp.dragged_by(egui::PointerButton::Middle) {
                 self.pan += resp.drag_delta();
             }
-            // 键盘翻页
+            // 键盘翻页：画布有编辑焦点时 ←/→ 归编辑器（移动插入点），翻页只用 PageUp/PageDown。
+            let canvas_focused = resp.has_focus();
             if ui.input(|i| {
-                i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown)
+                i.key_pressed(egui::Key::PageDown)
+                    || (!canvas_focused && i.key_pressed(egui::Key::ArrowRight))
             }) {
                 self.next_page();
             }
-            if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp))
-            {
+            if ui.input(|i| {
+                i.key_pressed(egui::Key::PageUp)
+                    || (!canvas_focused && i.key_pressed(egui::Key::ArrowLeft))
+            }) {
                 self.prev_page();
             }
         });
+    }
+
+    /// 按 `(页, 宽, 高)` 同步贴图：没变就不重光栅化。
+    ///
+    /// 光栅化是整页 CPU 工作（`engine.rs::rasterize`），所以光标闪烁/选区拖拽**不**走
+    /// 这条路径（§4.2：叠层不重光栅化）；只有翻页、缩放、编辑后的重排才重做。
+    fn sync_texture(&mut self, ui: &egui::Ui, tw: u32, th: u32) {
+        if self.tex.is_some() && self.tex_key == (self.page, tw, th) {
+            return;
+        }
+        match self.engine.rasterize(self.page, tw, th) {
+            Ok(img) => {
+                self.last_ink = img.ink_pixels(16);
+                // 光标/预编辑叠层的 L2→L3 映射必须来自当帧 `RasterImage`
+                // （规格 §1.2 的唯一构造入口；壳不许自己按 display 算一套）。
+                self.view_map = Some(ViewMap::from_raster(&img));
+                let rgba = img.to_rgba8();
+                let color =
+                    egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &rgba);
+                self.tex = Some(ui.ctx().load_texture(
+                    format!("page-{}-{}x{}", self.page, tw, th),
+                    color,
+                    egui::TextureOptions::LINEAR,
+                ));
+                self.tex_key = (self.page, tw, th);
+            }
+            Err(e) => {
+                self.last_ink = 0;
+                self.view_map = None;
+                self.note = Some(e);
+            }
+        }
+    }
+
+    /// 一帧编辑：焦点 → IME 锚点（**早于事件消费**，§4.4 细节 3）→ 事件 → 文档改动时重排。
+    ///
+    /// 返回 `true` = 文档被改动（调用方必须重光栅化）。
+    fn edit_frame(
+        &mut self,
+        ui: &egui::Ui,
+        resp: &egui::Response,
+        page_rect: egui::Rect,
+        tw: u32,
+        th: u32,
+    ) -> bool {
+        let Some(vm) = self.view_map else {
+            return false; // 没有贴图 = 这一帧没有坐标映射，不消费事件（避免错页命中）
+        };
+        // 1. 焦点：点画布 → 请求键盘焦点。焦点是 IME 的隐式开关（§4.3）。
+        if resp.clicked() {
+            resp.request_focus();
+        }
+        let focused = resp.has_focus();
+        let events: Vec<egui::Event> = ui.input(|i| i.events.clone());
+        let input = InputInfo {
+            res: self.engine.res(),
+            page: self.page,
+            vm,
+            canvas: CanvasMap {
+                page_rect,
+                canvas: (tw, th),
+            },
+            focused,
+        };
+        // 2. IME 锚点：**每帧都要写，且早于事件消费**（§4.4 细节 3）。
+        //    写 `output.ime` 本身就是开 IME（`egui-winit/src/lib.rs:1105`：`allow_ime =
+        //    ime.is_some()`）；失去焦点时本帧不写 → winit 自动关。
+        if focused {
+            if let Some(caret_px) = self
+                .editor
+                .as_ref()
+                .and_then(|editor| editor.caret_rect(&input))
+            {
+                let caret_egui = input.canvas.rect_px(caret_px);
+                ui.ctx().output_mut(|output| {
+                    output.ime = Some(egui::output::IMEOutput {
+                        rect: caret_egui,
+                        cursor_rect: caret_egui,
+                    });
+                });
+            }
+        }
+        // 3. 事件消费（必须遍历 `input.events`，不能只看 `key_pressed`：IME 是事件不是按键）。
+        let Some(editor) = self.editor.as_mut() else {
+            return false;
+        };
+        let outcome = editor.handle_events(&events, &input);
+        if !outcome.relayout {
+            return false;
+        }
+        // 4. 文档改动 → 把编辑器的 `Tree`（真值）搬进引擎并重排。
+        //    **T-E7 落地后换 LayoutCache，一行切换**：
+        //      self.engine.relayout()            ← 现在（全量，正确性优先）
+        //      self.engine.relayout_dirty(&dirty) ← T-E7（只重排脏块）
+        let tree = editor.tree().clone();
+        self.engine.set_tree(tree);
+        match self.engine.relayout() {
+            Ok(()) => {
+                // 编辑可能让页数变少（删字）：把当前页夹回合法范围。
+                let pages = self.engine.res().pages.len();
+                if pages == 0 {
+                    self.page = 0;
+                } else if self.page >= pages {
+                    self.page = pages - 1;
+                }
+                // 打字可能把插入点挤到下一页（页号是派生量，规格 §3.3）：当前页跟过去。
+                // 否则下一帧 `caret_rect` 在当前页返回 `None` → IME 锚点不写 → 输入法被关。
+                let follow = InputInfo {
+                    res: self.engine.res(),
+                    page: self.page,
+                    vm,
+                    canvas: CanvasMap {
+                        page_rect,
+                        canvas: (tw, th),
+                    },
+                    focused,
+                };
+                if let Some(editor) = self.editor.as_ref() {
+                    if let Some(page) = editor.caret_page(&follow) {
+                        self.page = page;
+                    }
+                }
+                true
+            }
+            Err(e) => {
+                // 重排失败（MT-2002/3001）：旧版面还在，报错但不 panic。
+                self.note = Some(e);
+                false
+            }
+        }
     }
 
     // ---------------------------------------------------------------- 打开对话框
@@ -825,5 +927,169 @@ mod tests {
                 .count();
             assert_eq!(listed, expected, "{group} 组实际命令数必须等于 {expected}");
         }
+    }
+
+    /// 端到端（无头 UI）：注入 IME `Preedit` → `Commit`，走 `MatiaApp::draw` 的真实路径，
+    /// 断言 ① 编辑器文档树变化；② 引擎的树被替换（重排吃的是编辑后的树）；③ 画布重光栅化。
+    ///
+    /// 与 `editor.rs` 的单元测试分工：那边测"事件 → Tree/Patch"的纯逻辑，这里测 **app.rs
+    /// 接线**（edit_frame 的 relayout → set_tree → sync_texture 链路）。
+    fn repo_path(rel: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(rel)
+    }
+
+    /// 跑一帧无头 UI（与 `headless.rs` 的冒烟路径同构：同一份 `draw` + CPU 光栅化）。
+    fn run_frame(
+        ctx: &egui::Context,
+        app: &mut MatiaApp,
+        painter: &mut crate::headless::FramePainter,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            max_texture_side: Some(8192),
+            ..Default::default()
+        };
+        input.events = events;
+        let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+        painter.paint(ctx, &mut out, 1280, 800);
+        out
+    }
+
+    #[test]
+    fn test_app_ime_commit_roundtrip_headless() {
+        let doc = repo_path("bench/a10-minimal/book.mta");
+        let font = repo_path("assets/fonts/SourceHanSerifSC-Regular.otf");
+        if !doc.exists() || !font.exists() {
+            eprintln!("跳过：样张/字体缺失（scripts/bootstrap.sh 未拉）");
+            return;
+        }
+        let engine = crate::open_document(&doc.to_string_lossy(), Some(&font.to_string_lossy()))
+            .expect("A-10 样张必须能打开");
+        let mut app = MatiaApp::new(engine, font.to_string_lossy().to_string());
+        let ctx = egui::Context::default();
+        MatiaApp::install_context(&ctx, app.engine().font_bytes());
+        let mut painter = crate::headless::FramePainter::new();
+
+        // 第一帧：建画布纹理（无事件）。
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        assert!(app.last_ink() > 0, "首帧画布必须落墨");
+
+        // 第二、三帧：点一下画布拿键盘焦点（焦点 = IME 的隐式开关，§4.3）。
+        let pos = egui::pos2(500.0, 400.0);
+        run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let focused_frame = run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        // 画布拿到焦点后必须写 `output.ime`——**写它就是开 IME**（`egui-winit` 的
+        // `allow_ime = ime.is_some()`，规格 §4.3），同时也把候选窗锚到插入点。
+        assert!(
+            focused_frame.platform_output.ime.is_some(),
+            "画布获得焦点后必须写 PlatformOutput.ime（否则 IME 永远不会被打开）"
+        );
+
+        // 点击定位后：目标节点 = 当前插入点所在节点（点击会改插入点，这是 T-E2/T-E6 的行为）。
+        let node_id = app
+            .editor
+            .as_ref()
+            .expect("A-10 样张必须有编辑层")
+            .caret()
+            .node_id
+            .0
+            .clone();
+        let node_text = |app: &MatiaApp| -> String {
+            app.editor
+                .as_ref()
+                .expect("editor")
+                .tree()
+                .nodes
+                .iter()
+                .find(|node| node.id == node_id)
+                .map(|node| node.text.clone())
+                .expect("节点必须在树里")
+        };
+        let before = node_text(&app);
+        let caret_after_click = app.editor.as_ref().expect("editor").caret().clone();
+        // 点击必须真的改了插入点（否则命中链路断了，下面的"插在插入点"断言会退化成插在块首）。
+        assert!(
+            caret_after_click.byte_offset > 0,
+            "点画布中部后插入点必须在文本中间（hit_test → DocMap 链路），实得 {}",
+            caret_after_click.byte_offset
+        );
+        let expected = format!(
+            "{}{}{}",
+            before
+                .get(..caret_after_click.byte_offset)
+                .expect("字符边界"),
+            "你",
+            before
+                .get(caret_after_click.byte_offset..)
+                .expect("字符边界")
+        );
+
+        // 第四帧：注入 IME Preedit → Commit（同一帧），必须走 app 的编辑 → 重排 → 重光栅化。
+        let committed_frame = run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Preedit("ni".into())),
+                egui::Event::Ime(egui::ImeEvent::Commit("你".into())),
+            ],
+        );
+        let after = node_text(&app);
+        assert_eq!(after.len(), before.len() + 3, "上屏必须让节点变长 3 字节");
+        assert_eq!(
+            after, expected,
+            "上屏文本必须插在点击得到的插入点（不是块首）"
+        );
+
+        // 引擎侧：排版用的树已经是编辑后的树（app 接线无误才会成立）。
+        let engine_node = app
+            .engine()
+            .doc()
+            .tree
+            .nodes
+            .iter()
+            .find(|node| node.id == node_id)
+            .map(|node| node.text.clone())
+            .expect("引擎树里必须有同一节点");
+        assert_eq!(
+            engine_node, after,
+            "ShellEngine::set_tree 必须拿到编辑后的树"
+        );
+        // 重光栅化：画布仍有墨（文字像素来自编辑后的树）。
+        assert!(app.last_ink() > 0, "编辑后画布必须重新落墨");
+        // 候选窗锚点仍然每帧都写（打字时候选窗跟手，§4.4 细节 3）。
+        assert!(
+            committed_frame.platform_output.ime.is_some(),
+            "编辑帧也必须写 PlatformOutput.ime（候选窗锚点每帧刷新）"
+        );
     }
 }
