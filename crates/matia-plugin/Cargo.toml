@@ -1,0 +1,10 @@
+[package]
+name = "matia-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Matia 插件引擎（T-063 骨架：manifest/权限/生命周期/运行时端口）—— 商业闭源"
+
+[dependencies]
+# 零外部依赖是刻意设计：本轮骨架只用 std，不碰 pyo3/wasmi/serde/网络。
+# 真实 Tier A（pyo3）与 Tier B（wasmi）后端是后续任务，不在 T-063。
