@@ -249,3 +249,32 @@ pub unsafe extern "C" fn matia_layout(h: *mut MatiaHandle) -> Status {
 `build_blocks` + `stack_blocks` 并把页面光栅化成 `FrameView` 的像素缓冲；
 新增 FFI 测试：打开 A-10 最小 `.mta` → `matia_layout` → `acquire_frame` → 断言
 `width/height` 匹配、且缓冲区**不是全零**（至少 N 个非零字节）。
+
+## TD-23（P0 崩溃，2026-12-12 lead 亲自复现）
+
+**字号大到一行放不下时，排版进入死循环，进程挂死（必须 kill -9）。**
+
+```bash
+# 复现（release 构建，10 秒不返回）
+./target/release/matia-cli typeset /tmp/s1.txt --size 200 \
+  --font assets/fonts/SourceHanSerifSC-Regular.otf --outdir /tmp/lp
+# 实测：size=200 挂死；size=100 / size=50 正常
+```
+
+**这是"任何输入都不该挂死"级别的 bug**：用户把字号调大到一个字放不进版心，
+编辑器就永久卡住。属于必须修的崩溃，不是性能问题。
+
+**根因方向**（待验证）：分页循环在"一行都放不下"时既不推进也不退出——
+`stack.rs` 的 `page_empty` 判据假设"新页总能放下至少一行"，
+当行高 > 版心高时这个假设破产，循环永远换页。
+
+**修法（约 20 行）**：pass 2 的换页分支加"行高 > 版心高"的显式检查 →
+返回 `MT-2002（版心高度不足：放不下一行）`，而不是继续循环。
+
+**验收**：
+```bash
+# 必须快速失败并给出错误码，而不是挂死
+./target/release/matia-cli typeset /tmp/s1.txt --size 200 --font ... --outdir /tmp/x
+# 期望：MT-2002，exit 1，< 1 秒返回
+```
+加一条回归测试：`size` 取 `content_height / 1.5` 以上、以下各一档，断言前者报 MT-2002、后者正常。
