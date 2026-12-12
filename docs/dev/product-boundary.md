@@ -232,7 +232,7 @@ B-18 的验收只写"能开窗、打开 `.mta`、调 `matia_open/layout`、显�
   2. 需要**字形缓存**：键 `(gid, size)` → 图集位置；CJK 常用 3000 字 × 2 档字号 ≈ 可控（PRD §23.1 给的字形图集预算 32MB）。
   3. 需要**命中测试**（0 行，S0-22）：新写 `hit_test(&LayoutResult,(x,y)) -> Option<(BlockId,usize,usize)>`，口径见 S-02。
   4. 每帧只画可见页：滚动时不重排，只重画（与 PRD §23.1 翻页 ≤16ms 一致）。
-- 代价的另一面：像素一致性判据要自己建装置（`pdftoppm -gray` + `tools/pixel-diff.py`），阈值 0.1%（dev doc §18.4 第三层）。
+- 代价的另一面：像素一致性判据要自己建装置（`pdftoppm -gray` + `tools/pixel-diff.py`），判据两条（几何 ≤1px + 视觉 ≤0.05%，ADR-0020；dev doc §18.4 第三层）。
 - **推荐 B**：它是 ADR-0003 的原意；A 需要先写一个我们本来不需要的光栅化器。
 
 | 对比项 | A 像素缓冲 | B 字形 mesh |
@@ -240,7 +240,7 @@ B-18 的验收只写"能开窗、打开 `.mta`、调 `matia_open/layout`、显�
 | 今天有多少代码 | 0（缓冲分配是空壳） | `outline::glyph_path` 已存在，缺三角化 |
 | 新增模块 | 光栅化器（新 crate，8–12 人周） | 三角化 + 图集 + hit_test（~3 人周） |
 | 缩放/滚动 | 整帧重传（8.7 MB/帧 @150dpi） | 重画 mesh，不动布局 |
-| 三端像素一致 | 自动（同一光栅化器） | 需建装置（pdftoppm + pixel-diff，阈值 0.1%） |
+| 三端像素一致 | 自动（同一光栅化器） | 需建装置（pdftoppm + pixel-diff，两条判据：几何 ≤1px / 视觉 ≤0.05%） |
 | 与 ADR-0003 的关系 | 偏离（等于另建渲染栈） | 一致 |
 | 移动端可用性 | 好（壳最薄） | 需 eframe-ohos 跑通（§3） |
 
@@ -345,7 +345,7 @@ matia-core + matia-presenter（与桌面**同一份代码**）
 | 交叉编译 | `cargo build -p matia-ffi --target aarch64-unknown-linux-ohos` exit 0 | 未跑（Rust Tier 3） |
 | 第一帧 | XComponent 出第一帧 ≤ M3 第 3 个月 | 0 行（R03） |
 | IME | 连续输入 100 汉字无丢键；候选窗偏移 ≤20 vp；组合态移动光标不崩（PRD F.4） | 未测（spike 排在 M1 末 2 周） |
-| 一致性 | 与桌面比三层：布局逐字节 / PDF 坐标 ≤0.01pt / 像素差 ≤0.1%（PRD §27.2 B 表） | 无装置 |
+| 一致性 | 与桌面比三层：布局逐字节 / PDF 坐标 ≤0.01pt / 像素两条判据（几何 ≤1px + 视觉 ≤0.05%，ADR-0020） | 无装置 |
 
 **降级线（老板决策 D-06）**：M3 第 3 个月无第一帧 → 鸿蒙降为"只读 + 导出"。
 **§3.2 的复用边界不变**：降级只砍编辑交互，不砍 core/presenter 复用。
@@ -627,7 +627,7 @@ work-split B-08 估 25 人日。两者口径不同（是否含验收/回归/基�
 |---|---|---|---|
 | **S-01** | 命令表 230 条**真实 id 与标题** | PRD §12.3 只有分组与条数 + 例子（`exercise.insert`/`table.insertRow`），**没有逐条清单**；`Command` 也只有 `id`+`title_key`，没有 PRD §12.2 的 `params`/`undo_group`/`can_execute` | T-06、R1 工具栏 |
 | **S-02** | `hit_test` 契约 | 缺：坐标口径（页面坐标 vs 排版坐标）、命中优先级（字形/行/块）、块内偏移定义、点击空白区的返回值 | T-05、R3 光标 |
-| **S-03** | 编辑区像素一致的**装置** | 阈值有（0.1%，dev doc §18.4 第三层），装置没有：哪台机器、什么 DPI、`pdftoppm -gray` 参数、截图如何裁到版心、`tools/pixel-diff.py` 输入格式（PGM）谁产出 | T-04 验收、C-12 一致性 |
+| **S-03** | 编辑区像素一致的**装置** | 判据有（几何 ≤1px + 视觉 ≤0.05%，ADR-0020；dev doc §18.4 第三层），装置没有：哪台机器、什么 DPI、`pdftoppm -gray` 参数、截图如何裁到版心、`tools/pixel-diff.py` 输入格式（PGM）谁产出 | T-04 验收、C-12 一致性 |
 | **S-04** | 增量重排的 **dirty 契约** | 缺：哪些编辑标脏哪些块；跨块影响（目录页码、交叉引用、浮动体）如何传播；脏集合的上下界 | T-09 |
 | **S-05** | 「翻页延迟 <50 ms」 | 运行时未定（浏览器？egui？），无测量装置（work-split U-02 原文） | S3/.mdeck 验收 |
 | **S-06** | 「PDF 与 `.xlsx` 逐格比对 0 差异」 | PDF 无 tagged structure，`pdftotext -layout` 不是表格提取；"逐格"的坐标/边界口径未定义（work-split U-03 原文） | S4 验收、T-03 之后的表格 |
