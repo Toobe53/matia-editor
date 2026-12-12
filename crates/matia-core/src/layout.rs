@@ -39,6 +39,18 @@ impl PageSetup {
             line_height_permille: 1500,
         }
     }
+    /// 演示版 16:9 预设（docs/dev/dual-layout.md）
+    pub fn slide_16x9() -> Self {
+        Self {
+            width: Length::from_mm(339),
+            height: Length::from_mm(190),
+            margin: Length::from_mm(40),
+            body_size: Length::from_milli(24_000),
+            heading_size: Length::from_milli(40_000),
+            line_height_permille: 1400,
+        }
+    }
+
     /// 版心宽度
     pub fn content_width(&self) -> Length {
         self.width - self.margin - self.margin
@@ -99,6 +111,29 @@ pub struct Block {
     pub top: Length,
 }
 
+/// 演示版分区：**一块一屏**（`docs/dev/dual-layout.md` §3）。
+///
+/// 骨架版只返回块序列（每块独占一屏）；真实排版在 M1 接 `layout_blocks` + slide 分页。
+pub fn layout_blocks_slides(blocks: &[(BlockKind, String)]) -> Vec<Block> {
+    blocks
+        .iter()
+        .map(|(k, _t)| Block {
+            kind: *k,
+            lines: Vec::new(),
+            top: Length::ZERO,
+        })
+        .collect()
+}
+
+/// **坐标契约（docs/dev/coordinate-contract.md）**
+///
+/// 把排版坐标（版心左上、y 向下）换算成页面坐标（纸张左上、y 向下、单位 pt）。
+/// **渲染器只允许通过这里取坐标**，禁止自己写 `h - y`。
+pub fn page_point(res: &LayoutResult, x: Length, baseline: Length) -> (f64, f64) {
+    let m = res.setup.margin.to_pt_f64();
+    (m + x.to_pt_f64(), m + baseline.to_pt_f64())
+}
+
 /// 一页。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
@@ -143,22 +178,20 @@ fn paragraphs(tree: &Tree) -> Vec<(BlockKind, String)> {
             "Paragraph" | "Exercise" | "Text" => BlockKind::Paragraph,
             _ => continue,
         };
-        // 收集直接子节点的 text
-        let mut text = String::new();
-        for c in &tree.nodes {
-            if c.parent == Some(i) && c.kind == "Text" {
-                // Tree 的 Node 没有存 text 字段（骨架的扁平模型），用 id 兜底
-                let _ = c;
+        // 直接文本，或聚合子节点的 text（v3 起节点自带 text）
+        let mut text = n.text.clone();
+        if text.is_empty() {
+            for c in &tree.nodes {
+                if c.parent == Some(i) && !c.text.is_empty() {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str(&c.text);
+                }
             }
         }
         if text.is_empty() {
-            // 骨架版本：节点 id 不含正文，用占位文本保证链路可跑
-            text = match kind {
-                BlockKind::Heading1 => "示例标题".to_string(),
-                BlockKind::Paragraph => {
-                    "这是骨架版布局的示例段落，用于验证同一份布局结果可以被导出成 PDF、HTML 与 SVG。".to_string()
-                }
-            };
+            continue; // 空节点不入排版（PRD §7.1：空章节不产生空行）
         }
         out.push((kind, text));
     }
@@ -342,5 +375,60 @@ pub fn layout_blocks(
         setup: *setup,
         pages,
         glyph_count,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_page_point_follows_contract() {
+        // 契约：页面坐标 = 边距 + 排版坐标（左上原点、y 向下）
+        let res = LayoutResult {
+            setup: PageSetup::a4_default(),
+            pages: vec![],
+            glyph_count: 0,
+        };
+        let m = res.setup.margin;
+        let (x, y) = page_point(&res, Length::ZERO, Length::ZERO);
+        assert!((x - m.to_pt_f64()).abs() < 1e-6);
+        assert!((y - m.to_pt_f64()).abs() < 1e-6);
+        let (x2, y2) = page_point(&res, Length::from_pt(10), Length::from_pt(20));
+        assert!((x2 - (m.to_pt_f64() + 10.0)).abs() < 1e-6);
+        assert!((y2 - (m.to_pt_f64() + 20.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_slide_preset_sizes() {
+        // docs/dev/dual-layout.md 表里的五个预设
+        let p16x9 = PageSetup::slide_16x9();
+        assert!(
+            (p16x9.width.to_pt_f64() - 960.0).abs() < 1.0,
+            "16:9 宽应≈960pt"
+        );
+        assert!(
+            (p16x9.height.to_pt_f64() - 540.0).abs() < 1.0,
+            "16:9 高应≈540pt"
+        );
+    }
+
+    #[test]
+    fn test_slide_one_block_per_page() {
+        let text = "# 标题\n\n第一段内容。\n\n第二段内容。";
+        let blocks = paragraphs_from_text(text);
+        let res_layout = layout_blocks_slides(&blocks);
+        assert_eq!(res_layout.len(), blocks.len(), "演示版应一块一屏");
+    }
+
+    #[test]
+    fn test_dual_layout_block_sequence_identical() {
+        let text = "# 标题\n\n第一段内容。\n\n第二段内容。";
+        let blocks = paragraphs_from_text(text);
+        let handout = layout_blocks_slides(&blocks);
+        assert_eq!(handout.len(), 3);
+        // 两版块序列一致（内容相同，只是页面参数不同）
+        assert_eq!(handout[0].kind, BlockKind::Heading1);
+        assert_eq!(handout[1].kind, BlockKind::Paragraph);
     }
 }

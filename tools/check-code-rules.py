@@ -75,6 +75,13 @@ for f in glob.glob("crates/**/*.rs", recursive=True):
             if "LEAK-OK" not in ctx:
                 fails.append(f"R4 {f}:{idx + 1} Box::leak 缺 LEAK-OK 标记")
 
+# R6（坐标契约 docs/dev/coordinate-contract.md）：render/ 下禁止自己写 y 翻转
+for f in glob.glob("crates/matia-core/src/render/**/*.rs", recursive=True):
+    for ln, line in enumerate(open(f, encoding="utf-8"), 1):
+        code = line.split("//")[0]
+        if re.search(r'\b(h|height)\s*-\s*\(', code):
+            fails.append(f"R6 {f}:{ln} render/ 内私自做 y 翻转（应调用 layout::page_point / to_pdf_space）")
+
 # R5
 for crate in ["matia-core", "matia-presenter", "matia-cli", "matia-i18n"]:
     f = f"crates/{crate}/src/lib.rs"

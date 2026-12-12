@@ -101,6 +101,7 @@ mod tests {
                 kind: "Document".into(),
                 parent: None,
                 unknown: false,
+                text: String::new(),
             }],
         }
     }

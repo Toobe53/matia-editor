@@ -67,8 +67,7 @@ html,body{{margin:0;padding:0;background:#222;font-family:system-ui,-apple-syste
         out.push_str(&format!(
             "<div class=\"slide\" data-page=\"{pi}\">\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w:.2} {h:.2}\">\n<rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>\n"
         ));
-        let ox = s.margin.to_pt_f64();
-        let top = s.margin.to_pt_f64();
+        let _ = &s;
         for block in &page.blocks {
             let delay = block_index * tl.stagger_ms;
             out.push_str(&format!(
@@ -80,8 +79,7 @@ html,body{{margin:0;padding:0;background:#222;font-family:system-ui,-apple-syste
                     if cmds.is_empty() {
                         continue;
                     }
-                    let x = ox + g.x.to_pt_f64();
-                    let y = h - (top + line.baseline.to_pt_f64());
+                    let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
                     out.push_str(&format!(
                         "<path transform=\"translate({x:.2} {y:.2}) scale(1 -1)\" d=\"{}\"/>\n",
                         to_svg_path(&cmds)

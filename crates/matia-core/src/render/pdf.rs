@@ -2,6 +2,11 @@ use crate::layout::LayoutResult;
 use crate::outline::to_pdf_ops;
 use skrifa::FontRef;
 
+/// **唯一允许做 y 翻转的地方**（PDF 原点在左下，见 docs/dev/coordinate-contract.md）。
+fn to_pdf_space(x: f64, y_down: f64, page_height: f64) -> (f32, f32) {
+    (x as f32, (page_height - y_down) as f32)
+}
+
 /// 把布局结果写成多页 PDF（字形为矢量轮廓，**不嵌入字体**）。
 ///
 /// 说明：这是 spike 版本——好处是自包含、任何阅读器都能开、且与 SVG/HTML 用同一份轮廓；
@@ -10,8 +15,7 @@ pub fn layout_to_pdf(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
     let s = &res.setup;
     let w = s.width.to_pt_f64();
     let h = s.height.to_pt_f64();
-    let ox = s.margin.to_pt_f64();
-    let top = s.margin.to_pt_f64();
+    let _ = &s;
 
     // 每页一段内容流
     let mut streams: Vec<String> = Vec::new();
@@ -25,9 +29,9 @@ pub fn layout_to_pdf(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
                     if cmds.is_empty() {
                         continue;
                     }
-                    let x = ox + g.x.to_pt_f64();
-                    let y = h - (top + line.baseline.to_pt_f64());
-                    to_pdf_ops(&cmds, x as f32, y as f32, &mut c);
+                    let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
+                    let (px, py) = to_pdf_space(x, y, h);
+                    to_pdf_ops(&cmds, px, py, &mut c);
                     c.push_str("f\n");
                 }
             }

@@ -8,3 +8,5 @@
 - [ ] 超长字段不得崩溃（test_robust_canonical_length_bounds）
 - [ ] 版本门边界正确（test_robust_version_gate）
 - [ ] 字段非法时必须报错而非静默丢数据（test_doc_rejects_malformed_fields）
+- [ ] v2 四列文档必须可读且 text 迁移为空串（test_doc_v2_four_columns_migrates_with_empty_text）
+- [ ] text 含制表符/换行/反斜杠时往返一致（test_doc_v3_text_roundtrip_with_special_chars）

@@ -21,8 +21,7 @@ pub fn page_to_svg(res: &LayoutResult, page_idx: usize, font: &FontRef<'_>) -> S
         out.push_str("</svg>\n");
         return out;
     };
-    let ox = s.margin.to_pt_f64();
-    let top = s.margin.to_pt_f64();
+    let _ = &s;
 
     for (bi, block) in page.blocks.iter().enumerate() {
         out.push_str(&format!("<g class=\"block\" data-block=\"{bi}\">\n"));
@@ -32,9 +31,7 @@ pub fn page_to_svg(res: &LayoutResult, page_idx: usize, font: &FontRef<'_>) -> S
                 if cmds.is_empty() {
                     continue;
                 }
-                let x = ox + g.x.to_pt_f64();
-                // 屏幕坐标：y 向下，所以 page_height - (top + baseline)
-                let y = h - (top + line.baseline.to_pt_f64());
+                let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
                 out.push_str(&format!(
                     "<path transform=\"translate({x:.2} {y:.2}) scale(1 -1)\" d=\"{}\"/>\n",
                     to_svg_path(&cmds)

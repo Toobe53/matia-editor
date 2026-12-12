@@ -41,10 +41,12 @@
 
 节点必须有唯一 `id`（`前缀-4位序号`），顺序即文档顺序，空子节点写 `[]` 不得省略。
 
+**v3 起**：每个节点必须有 `text`（叶子节点为内容，容器为空串）与可选 `props`。
+
 ```json
 {
   "root": {
-    "id": "doc-0001", "type": "Document",
+    "id": "doc-0001", "type": "Document", "text": "",
     "children": [
       { "id": "sec-0002", "type": "Section",
         "props": { "page_size": "16K", "columns": 2, "margins": [25,25,25,25] },
@@ -68,6 +70,7 @@
 | 从 | 到 | 动作 |
 |---|---|---|
 | v1 | v2 | 自动升级（补 `columns: 1` 等默认值），升级前写 `.mta.bak` |
+| v2 | v3 | 自动升级：每个节点补 `text: ""`（v2 无此字段） |
 | v2 | v1 | 拒绝，提示"文档由更新版本创建" |
 
 历史样本见 `bench/corpus/formats/v<N>/`（每个版本 3 个样本，永久保留）。
