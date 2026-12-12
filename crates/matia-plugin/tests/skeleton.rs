@@ -222,6 +222,36 @@ fn test_plugin_manifest_rejects_unknown_permission() {
 }
 
 #[test]
+fn test_plugin_manifest_commands_become_presenter_descriptors() {
+    // R-09：描述符类型住在 presenter，清单解析把它连同 plugin_id 一起填好；
+    // T-064：完整命令 ID 由 presenter 的同一套规则拼出（不在这里重复实现）。
+    let manifest = parse_ok(PYTHON_MANIFEST);
+    let command = &manifest.commands[0];
+    assert_eq!(command.plugin_id, "com.example.jiaofu");
+    assert_eq!(
+        command.command_id(),
+        Ok("plugin.com.example.jiaofu.renumber".to_string())
+    );
+}
+
+#[test]
+fn test_plugin_manifest_rejects_non_declarative_when() {
+    // §9.2 校验规则：`when` 表达式解析失败 → MT-7001（安装前拒绝，不留到运行期）。
+    let text = PYTHON_MANIFEST.replace(
+        "when = \"doc.has_kind(\\\"Exercise\\\")\"",
+        "when = \"selection.kind ==\"",
+    );
+    let error = expect_manifest_error(&text);
+    assert_eq!(error.code, PluginErrorCode::ManifestInvalid);
+    assert_eq!(error.code.number(), 7001);
+    assert!(
+        error.detail.contains("when"),
+        "detail 必须点明非法 when：{}",
+        error.detail
+    );
+}
+
+#[test]
 fn test_plugin_wasm_manifest_requires_artifact_and_hash() {
     let manifest = parse_ok(WASM_MANIFEST);
     assert_eq!(manifest.runtime.tier(), RuntimeTier::TierB);
@@ -379,6 +409,13 @@ fn test_plugin_skeleton_boots_under_both_backends() {
     assert_eq!(
         worker_a.instance().hooks,
         vec![HookName::OnLoad, HookName::BeforeExport]
+    );
+    // T-064：启动时清单里的 [[commands]] 已注册进 presenter 的动态命令表；
+    // 它和内置 230 条 registry() 是两张表（N2 的断言在 presenter 侧）。
+    assert_eq!(worker_a.commands().len(), 1);
+    assert_eq!(
+        worker_a.commands().commands()[0].id,
+        "plugin.com.example.jiaofu.renumber"
     );
     let outcome_a = match call_plugin_hook(
         &mut worker_a,

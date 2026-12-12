@@ -1349,6 +1349,9 @@ dependencies = [
 [[package]]
 name = "matia-plugin"
 version = "0.1.0"
+dependencies = [
+ "matia-presenter",
+]
 
 [[package]]
 name = "matia-presenter"

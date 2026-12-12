@@ -15,8 +15,8 @@
 # 注意：从本表消失（降级 pub(crate)/删除）不算红，只打提示——因为 §32 R1 的收窄
 #       工作（docs/dev/api-narrowing-plan.md S2–S8）正在把 pub fn 一批批降级。
 #
-# 条目数：300（其中契约 49，非契约 251）
-# 按 crate：matia-cli 3 / matia-core 185 / matia-desktop 39 / matia-ffi 14 / matia-i18n 2 / matia-plugin 41 / matia-presenter 16
+# 条目数：335（其中契约 49，非契约 286）
+# 按 crate：matia-cli 3 / matia-core 202 / matia-desktop 44 / matia-ffi 14 / matia-i18n 2 / matia-plugin 42 / matia-presenter 28
 matia-cli/pdfwrite.rs	one_page_pdf	非契约
 matia-cli/pdfwrite.rs	sanitize_ascii	非契约
 matia-cli/zipread.rs	read_entry	非契约
@@ -339,6 +339,7 @@ matia-plugin/permission.rs	new	非契约
 matia-plugin/permission.rs	plugin_id	非契约
 matia-plugin/runtime.rs	boot_plugin	非契约
 matia-plugin/runtime.rs	call_plugin_hook	非契约
+matia-plugin/runtime.rs	commands	非契约
 matia-plugin/runtime.rs	instance	非契约
 matia-plugin/runtime.rs	module	非契约
 matia-plugin/runtime.rs	new	非契约
@@ -347,6 +348,18 @@ matia-plugin/runtime.rs	plugin_id	非契约
 matia-plugin/runtime.rs	shutdown_worker	非契约
 matia-plugin/runtime.rs	state	非契约
 matia-presenter/commands.rs	registry	非契约
+matia-presenter/plugin_cmds.rs	commands	非契约
+matia-presenter/plugin_cmds.rs	get	非契约
+matia-presenter/plugin_cmds.rs	is_empty	非契约
+matia-presenter/plugin_cmds.rs	len	非契约
+matia-presenter/plugin_cmds.rs	new	非契约
+matia-presenter/plugin_cmds.rs	parse_when	非契约
+matia-presenter/plugin_cmds.rs	register	非契约
+matia-presenter/plugin_cmds.rs	register_all	非契约
+matia-presenter/plugin_cmds.rs	remove_plugin	非契约
+matia-presenter/plugin_cmds.rs	title_for	非契约
+matia-presenter/plugin_cmds.rs	titles	非契约
+matia-presenter/plugin_desc.rs	command_id	非契约
 matia-presenter/undo.rs	ai_bytes	非契约
 matia-presenter/undo.rs	ai_len	非契约
 matia-presenter/undo.rs	apply_patch	非契约

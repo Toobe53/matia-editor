@@ -9,6 +9,8 @@
 //!   **fuel 指令预算 + wall-clock deadline 双闸**（ADR-0021 §6.1-2/§6.3）；
 //! - 本文件的 [`TierBWasmMock`] 只**模拟**双闸的形状（超预算返回 `MT-7004`），
 //!   不是真实隔离——真实后端缺位是 T-063 报告的"未解决风险"。
+use matia_presenter::plugin_cmds::PluginCommandTable;
+
 use crate::error::{PluginError, PluginErrorCode};
 use crate::lifecycle::WorkerState;
 use crate::manifest::{HookName, PluginId, PluginManifest, RuntimeTier, HOST_API_VERSION};
@@ -235,13 +237,16 @@ fn mock_fuel_cost(hook: HookName) -> u64 {
     hook.as_str().len() as u64 * MOCK_FUEL_PER_HOOK_CHAR
 }
 
-/// 已启动的 worker：生命周期状态 + 模块/实例句柄。
+/// 已启动的 worker：生命周期状态 + 模块/实例句柄 + 已注册的插件命令表。
 #[derive(Debug)]
 pub struct BootedWorker<M, I> {
     plugin_id: PluginId,
     state: WorkerState,
     module: M,
     instance: I,
+    /// 启动时从清单**注册**进 presenter 动态命令表的命令（T-064）。
+    /// 与内置 230 条 `registry()` 分属两张表，互不相干。
+    commands: PluginCommandTable,
 }
 
 impl<M, I> BootedWorker<M, I> {
@@ -263,6 +268,11 @@ impl<M, I> BootedWorker<M, I> {
     /// 运行中的实例句柄
     pub fn instance(&self) -> &I {
         &self.instance
+    }
+
+    /// 本插件注册的插件命令表（与内置 `commands::registry()` 并列，不混）。
+    pub fn commands(&self) -> &PluginCommandTable {
+        &self.commands
     }
 }
 
@@ -306,6 +316,16 @@ pub fn boot_plugin<P: RuntimePort>(
         ));
     }
 
+    // T-064：命令在**启动时**注册进 presenter 的动态命令表（与内置 230 条并列）。
+    // 清单 `validate()` 已用同一张表校验过一遍；这里是运行期的真实注册点。
+    let mut commands = PluginCommandTable::new();
+    commands.register_all(&manifest.commands).map_err(|error| {
+        PluginError::new(
+            PluginErrorCode::ManifestInvalid,
+            format!("[[commands]]: {error}"),
+        )
+    })?;
+
     let state = WorkerState::Discovered
         .transition(WorkerState::Validated)?
         .transition(WorkerState::Granted)?
@@ -317,6 +337,7 @@ pub fn boot_plugin<P: RuntimePort>(
         state,
         module,
         instance,
+        commands,
     })
 }
 

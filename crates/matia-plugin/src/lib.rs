@@ -14,8 +14,10 @@
 //! 不许据此说"插件系统已可用"。
 //!
 //! 依赖方向（ADR-0006 / ADR-0019）：`matia-plugin → {core, presenter}`；
-//! `presenter` **不得**依赖本 crate。本轮**零外部依赖**，只吃 std
-//! （不碰 pyo3/wasmi/serde/网络）。
+//! `presenter` **不得**依赖本 crate。本 crate 自身**零第三方依赖**（不碰
+//! pyo3/wasmi/serde/网络）；R-09 起命令/UI **描述符形状**住在
+//! [`matia_presenter::plugin_desc`]（§8.3「一份描述符，两个渲染器」），
+//! 本 crate 只做清单解析、权限与生命周期。
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 
