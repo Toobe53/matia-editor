@@ -23,10 +23,11 @@
 //! - `glyph_count` 是"投放 − 撤回"记账的净值，等于最终落在页上的字形总数。
 #![deny(missing_docs)]
 
+use crate::error::{Code, MatiaError, Result};
 use crate::geom::Length;
 use crate::page::{self, Grid};
 
-use super::build::BuiltBlock;
+use super::build::{BuiltBlock, KindMetrics};
 use super::{first_baseline, Block, BlockId, BlockKind, Line, Page, PageSetup};
 
 // TD-01a：孤寡行阈值。模板规格未定，先写死 2/2——**不改 `PageSetup`**
@@ -38,19 +39,23 @@ const WIDOW_LINES: usize = 2;
 const ORPHAN_LINES: usize = 2;
 
 /// 盒子 → 页。返回 `(页, 字形总数)`。
+///
+/// 版心高度放不下一行时返回 [`Code::LayoutPageTooShort`]（MT-2002，TD-23）：
+/// 这是**快速失败**，不是排版结果——继续走分页循环只会永远换页（见
+/// [`plan_placements`] 的两道闸）。
 pub(crate) fn stack_blocks(
     blocks: Vec<BuiltBlock>,
     setup: &PageSetup,
     grid: Grid,
-) -> (Vec<Page>, usize) {
-    let plan = plan_placements(&blocks, setup, grid);
+) -> Result<(Vec<Page>, usize)> {
+    let plan = plan_placements(&blocks, setup, grid)?;
     // 不变量的闸门：计划里的行数必须等于 pass 1 产出的行数（一行不丢、一行不多）。
     debug_assert_eq!(
         plan.len(),
         blocks.iter().map(|b| b.lines.len()).sum::<usize>(),
         "pass 2 必须为每一行恰好安排一个位置"
     );
-    materialize(blocks, plan, grid)
+    Ok(materialize(blocks, plan, grid))
 }
 
 /// 一行在页上的位置计划（阶段 A 产物）。
@@ -74,7 +79,25 @@ struct Placement {
 }
 
 /// 阶段 A：算出每一行的落点。**不动任何字形数据**。
-fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Vec<Placement> {
+///
+/// # 为什么这个循环需要两道熔断（TD-23，2026-12-12 P0 死循环）
+///
+/// 换页分支里的"孤寡行回退"允许把 `bi` 一路退到片段起点，于是存在这样的状态：
+/// 回退之后 `bi`/`frag_lines`/`cursor_y`/`page_has_block` 与上一轮**逐位相同**，
+/// 只有 `fragment` 变了。下一轮必然把同样的行再放一遍、再撞同样的溢出、再退到同样的位置
+/// ——**零进展的无限换页**。release 下 `fragment`（u16）静默回绕 → 进程挂死；
+/// debug 下先 `attempt to add with overflow` panic（`fragment += 1`）。
+///
+/// 两道闸分别挡住两种"零进展"来源：
+/// 1. **容量为 0**（[`lines_per_page`]）：版心高度连一行的行底都装不下。循环里
+///    `page_empty` 的豁免会把这唯一一行硬放上去（那是为了不出空页），第二行必然溢出，
+///    而回退只能退到 0 → 死循环。这里在**进循环前**就拒绝，一次都不进。
+/// 2. **换页次数上限**：容量 ≥ 1 但仍退不到可接受断点时（典型：3 行段落、
+///    版心只放得下 2 行、`para_split_allowed(3, at, 2, 2)` 对任意 `at` 都false），
+///    同样零进展。合法的换页一定让 `bi` 前进（或紧接着放下一行），所以一个
+///    `total` 行的块换页不会超过 `total + 1` 次；给到 `2·total + 2` 仍超限即证明卡死。
+fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Result<Vec<Placement>> {
+    let content_height = setup.content_height();
     let mut plan: Vec<Placement> = Vec::new();
     let mut cursor_y = Length::ZERO; // 距版心顶部
     let mut page_has_block = false; // 对应旧实现的 `current.blocks.is_empty()`
@@ -86,6 +109,20 @@ fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Vec<
         // 映射的末项就是行数，由构造保证（`BreakToLine::note_line` / `note_empty`），
         // 孤寡行判据的 `total` 因此不可能落到断点空间里。
         let total = b.break_to_line.total_lines();
+        // ---- 闸 1：容量为 0 → MT-2002（一次循环都不进）----
+        let capacity = lines_per_page(m, grid, content_height);
+        if total > 0 && capacity == 0 {
+            return Err(MatiaError::new(
+                Code::LayoutPageTooShort,
+                format!(
+                    "版心高 {} 毫点 < 单行行底 {} 毫点（容量 0 行）",
+                    content_height.milli(),
+                    line_bottom(Length::ZERO, m, grid).milli()
+                ),
+            ));
+        }
+        let max_breaks = total.saturating_mul(2).saturating_add(2);
+        let mut breaks = 0usize;
         let mut fragment = 0u16;
         let mut frag_start = 0usize;
         let mut frag_lines = 0usize;
@@ -95,7 +132,19 @@ fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Vec<
             // 判据用 T2 的"行底"（基线 + descent），不用行框顶 + 名义行高。
             let baseline = grid.snap_up(first_baseline(cursor_y, m.pitch, m.ascent, m.descent));
             let page_empty = !page_has_block && frag_lines == 0;
-            if baseline + m.descent > setup.content_height() && !page_empty {
+            if baseline + m.descent > content_height && !page_empty {
+                // ---- 闸 2：换页必须推进，否则证明零进展 → MT-2002 ----
+                breaks += 1;
+                if breaks > max_breaks {
+                    return Err(MatiaError::new(
+                        Code::LayoutPageTooShort,
+                        format!(
+                            "分页零进展：{total} 行，版心高 {} 毫点只能放 {capacity} 行，\
+                             孤寡行阈值 {ORPHAN_LINES}/{WIDOW_LINES} 找不到可用断点",
+                            content_height.milli()
+                        ),
+                    ));
+                }
                 // ---- TD-01a 孤寡行：断点两侧都不许少于阈值 ----
                 // `bi` = 本块已排进页面的**行数**（跨页累计），`total` = 本块总**行数**。
                 // 判据吃的是行，不是断点号：`split_point` 把行号经 pass 1 的映射换算一次
@@ -157,7 +206,35 @@ fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Vec<
             cursor_y += setup.line_height(m.size); // 段后距
         }
     }
-    plan
+    Ok(plan)
+}
+
+/// 一行在给定游标下的**行底**（基线 + descent）：分页判据与容量计算唯一口径。
+fn line_bottom(cursor_y: Length, m: KindMetrics, grid: Grid) -> Length {
+    grid.snap_up(first_baseline(cursor_y, m.pitch, m.ascent, m.descent)) + m.descent
+}
+
+/// 空页（游标在版心顶）能容纳几行；`0` = 连一行都放不下（TD-23 闸 1）。
+///
+/// 与分页循环里**同一条判据**（[`line_bottom`]）同源，但**不带** `page_empty` 豁免：
+/// 那个豁免只是为了让文档不出现空页，它把"版心装不下任何一行"这个事实盖住了。
+///
+/// 相邻两行的行底差是**常数**：基线永远落在网格上，而下一条基线 =
+/// `snap_up(本行行底 + ascent + 半个 lead)`，其中偏移量与基线的网格对齐无关，
+/// 于是差值恒为 `⌈(ascent + 半个 lead + descent) / 网格步长⌉ × 网格步长`。
+/// 实测 A4 + 200pt：网格步长 3pt，但**每行实际吃掉 294pt**——按网格步长除会
+/// 算出 136 行（真值 2 行），闸 1 就永远不触发。所以这里用一次差分求步长，
+/// 不自己重复推导公式。
+fn lines_per_page(m: KindMetrics, grid: Grid, content_height: Length) -> usize {
+    let first_bottom = line_bottom(Length::ZERO, m, grid);
+    if first_bottom > content_height {
+        return 0;
+    }
+    let step = line_bottom(first_bottom, m, grid) - first_bottom;
+    if step.milli() <= 0 {
+        return 1; // 防御：退化字体度量（ascent/descent 同为 0 且行距不前进）
+    }
+    1 + ((content_height - first_bottom).milli() / step.milli()) as usize
 }
 
 /// 阶段 B：按计划把行搬进 `Page`，每行只搬一次（不 clone）。

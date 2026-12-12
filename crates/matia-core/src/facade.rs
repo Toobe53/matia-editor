@@ -91,7 +91,7 @@ pub trait LayoutEngine: Send + Sync {
         setup: &PageSetup,
     ) -> Result<LayoutResult> {
         self.validate_setup(setup)?;
-        Ok(crate::layout::layout_blocks(blocks, font, setup))
+        crate::layout::layout_blocks_at(blocks, font, setup, 0)
     }
 
     /// 演示版式（16:9 等）：**一块一屏**；块高于版心时按行拆到连续多屏。

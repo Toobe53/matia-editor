@@ -223,7 +223,10 @@ pub fn layout_slides(
     for b in blocks {
         // 逐块单独排版：一个块 = 一个 Page（超高块会自然分成多页）
         // id_offset 保证跨版式同一块同 id（动效按 id 寻址）
-        let one = layout_blocks_at(std::slice::from_ref(b), font, setup, offset);
+        let one = match layout_blocks_at(std::slice::from_ref(b), font, setup, offset) {
+            Ok(one) => one,
+            Err(_) => return empty_result(setup),
+        };
         glyph_count += one.glyph_count;
         offset += one
             .pages
@@ -321,12 +324,27 @@ pub fn layout(tree: &Tree, font: &FontRef<'_>, setup: &PageSetup) -> LayoutResul
 }
 
 /// 直接对"段落序列"布局（typeset 命令走这条）。
+///
+/// 保持 infallible 签名：失败时退回**空结果**（与 [`PageSetup::validate`] 失败路径同一处置）。
+/// 需要拿到错误码的调用方走门面 [`crate::facade::LayoutEngine::layout_flow`]（TD-23）。
 pub fn layout_blocks(
     blocks: &[(BlockKind, String)],
     font: &FontRef<'_>,
     setup: &PageSetup,
 ) -> LayoutResult {
-    layout_blocks_at(blocks, font, setup, 0)
+    match layout_blocks_at(blocks, font, setup, 0) {
+        Ok(res) => res,
+        Err(_) => empty_result(setup),
+    }
+}
+
+/// 布局失败时的空结果（不产页面、不产字形；**不**伪造内容）。
+fn empty_result(setup: &PageSetup) -> LayoutResult {
+    LayoutResult {
+        setup: *setup,
+        pages: Vec::new(),
+        glyph_count: 0,
+    }
 }
 
 /// 行距（pitch）：`max(line_height_permille × size, ascent + descent)`（STD-T16）。
@@ -362,25 +380,21 @@ pub(crate) fn layout_blocks_at(
     font: &FontRef<'_>,
     setup: &PageSetup,
     id_offset: u32,
-) -> LayoutResult {
+) -> crate::error::Result<LayoutResult> {
     if let Err(e) = setup.validate() {
         // 参数非法：返回空结果（调用方应先用 validate() 拦截）
         debug_assert!(false, "PageSetup 非法：{e}");
-        return LayoutResult {
-            setup: *setup,
-            pages: Vec::new(),
-            glyph_count: 0,
-        };
+        return Ok(empty_result(setup));
     }
 
     let built = build::build_blocks(blocks, font, setup, id_offset);
-    let (pages, glyph_count) = stack::stack_blocks(built.blocks, setup, built.grid);
+    let (pages, glyph_count) = stack::stack_blocks(built.blocks, setup, built.grid)?;
 
-    LayoutResult {
+    Ok(LayoutResult {
         setup: *setup,
         pages,
         glyph_count,
-    }
+    })
 }
 #[cfg(test)]
 mod tests {

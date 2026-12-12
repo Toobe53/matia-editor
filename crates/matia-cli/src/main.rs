@@ -7,6 +7,7 @@
 #![deny(unsafe_code)] // 开发规范 §8：默认禁止 unsafe（FFI 层除外）
 mod zipread;
 
+use matia_core::facade::LayoutEngine as _;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -588,6 +589,11 @@ fn cmd_lines(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// 排版门面的最小实现（§32 R2：默认实现即真实语义，这里只需一个零字段载体）。
+struct FlowEngine;
+
+impl matia_core::facade::LayoutEngine for FlowEngine {}
+
 /// 一次排版，三种输出（验证"一份文件多形态"的核心命令）。
 fn cmd_typeset(args: &[String]) -> ExitCode {
     let mut input = None;
@@ -664,7 +670,16 @@ fn cmd_typeset(args: &[String]) -> ExitCode {
     let res = if deck {
         matia_core::layout::layout_slides(&blocks, &font, &setup)
     } else {
-        matia_core::layout::layout_blocks(&blocks, &font, &setup)
+        // TD-23：版心高度放不下一行时核心返回 MT-2002；这里必须把它打出来并 exit 1，
+        // 否则 `layout_blocks` 会退回空结果，CLI 静默产出空文档、退出码仍是 0。
+        // 走门面 `LayoutEngine::layout_flow`（公开面已有，返回 Result）。
+        match FlowEngine.layout_flow(&blocks, &font, &setup) {
+            Ok(res) => res,
+            Err(e) => {
+                eprintln!("排版失败：{e}");
+                return ExitCode::FAILURE;
+            }
+        }
     };
 
     std::fs::create_dir_all(&outdir).ok();
