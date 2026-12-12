@@ -48,13 +48,13 @@
 
 | # | 决策点 | 结论 | 关键依据 | 落地 |
 |---|---|---|---|---|
-| D1 | 运行时 | **CPython 先行，C# 第二阶段，同一 ABI** | ADR-0019（生态） | T-30 |
+| D1 | 运行时 | **CPython 先行，C# 第二阶段，同一 ABI**（**已收窄，见 ADR-0021 §6**：C# 只承诺**桌面**；鸿蒙走 D8 的 Tier B/C，不是 C#） | ADR-0019（生态）+ ADR-0021 §6 | T-30 → `work-split.md` 的 T-063 |
 | D2 | 隔离 | **每插件一个常驻 worker 进程（方案 C）；进程内模式只作开发用** | §5.2（崩溃必然性 + 无法杀线程） | T-30/T-33 |
 | D3 | 文档访问 | **插件永不持有 `Tree`；快照 + 命令式写接口；事务由宿主算 diff** | H4、STD-A17、§9.3 坑 3 | T-33 |
 | D4 | 事务粒度 | **一次钩子调用 = 一个事务 = 一个 `Patch`，`PatchSource::Plugin(id)`** | §9.3 | T-32 |
 | D5 | 撤销 | **按插件分桶 + 全局 `seq` 排序的跨桶撤销**（见 §5.9 的选项与代价） | §2.3 三个坑 | T-32 |
 | D6 | ABI 版本 | **`MAJOR.MINOR`：MAJOR 破兼容，MINOR 只增；插件声明"最低 minor + 同 major"** | §6 | T-30 |
-| D7 | 库 | **宿主自带 CPython + 每插件独立 venv（`--require-hashes --only-binary`）** | §7 | T-30 |
+| D7 | 库 | **宿主自带 CPython + 每插件独立 venv（`--require-hashes --only-binary`）**（**已收窄，见 ADR-0021 §6**：这是 **Tier A 的做法**；Tier B 无 pip、无 venv，只有冻进 `rustpython.wasm` 的 stdlib + `.whl` 里的**纯 Python 包**） | §7 + ADR-0021 §6 | T-30 → `work-split.md` 的 T-063 |
 | D8 | 鸿蒙 | **三层制（ADR-0021 已实测）：A 桌面 CPython / B WASM 里的 Python（纯 Python 包，wasmi 在 ohos 实测通过）/ C 声明式规则。C 扩展（numpy 等）鸿蒙不可用，安装前拒绝** | §7.5 + [`plugin-harmony-plan.md`](plugin-harmony-plan.md) | T-35…T-39 |
 | D9 | 命令/UI | **命令进独立 `plugin_cmds` 表（不进 230）；UI 用声明式 JSON 描述符，egui 与 ArkTS 各写一个渲染器** | §8、PS-E4/PS-E10 | T-31 |
 
@@ -184,6 +184,9 @@ ArkTS 壳与桌面壳都从这层取数据（`crates/matia-ffi/src/lib.rs`）。
 
 ### 3.1 只读查询 —— `doc.read` 权限，**12 个**
 
+> **Tier B（鸿蒙）**：这 12 个里 `select` 的全量形态**不可用**（改用宿主侧选择器），`children`/`siblings`
+> 只能在 `TIER_B_NODE_LIMIT` 内用，其余 9 个可用。**逐条见 §3.12 的 Tier B 表**。
+
 ```python
 doc.root() -> NodeView
 doc.get(node_id: str) -> NodeView | None
@@ -222,6 +225,9 @@ doc.info() -> DocInfo
 
 ### 3.2 遍历 —— `doc.read` 权限，**3 个**
 
+> **Tier B（鸿蒙）**：`walk` 的**全树**形态不可用（2363 次跨界，wasmi 上数十秒）——改用宿主侧选择器或规则；
+> `path`/`index_path` 可用（返回树深量级的列表）。**逐条见 §3.12 的 Tier B 表**。
+
 ```python
 doc.walk(start=None, kind=None, order="pre") -> Iterator[NodeView]
 doc.path(node_id: str) -> list[str]                          # 根→父（不含自身）
@@ -235,6 +241,9 @@ doc.index_path(node_id: str) -> list[int]                    # 兄弟序号路�
 | `index_path` | 用于稳定比较两处位置的先后（`<` 元组比较），不依赖 id 字典序 |
 
 ### 3.3 写入 —— `doc.write` 权限，**9 个**
+
+> **Tier B（鸿蒙）**：9 个都可用；只有 `insert_many` 受 `TIER_B_NODE_LIMIT` 限制（>128 请拆事务或改 Tier A/C）。
+> 子树删除/深拷贝/环检测都在宿主侧做，插件只给 id。**逐条见 §3.12 的 Tier B 表**。
 
 ```python
 doc.insert(parent_id: str, index: int, node: NodeSpec) -> str
@@ -305,6 +314,10 @@ class Selection:
 | 只读钩子里 | 任何 `Selection` 写方法 → `MT-7017 readonly_hook`（§4.1 的 S1/S3 状态） |
 
 ### 3.5 事务与撤销边界 —— `doc.write` 权限，**5 个**
+
+> **Tier B（鸿蒙）**：`doc.*` 里的 3 个（`transaction`/`undo_label`/`history_depth`）都可用——
+> 事务边界与 diff 本来就在宿主侧算（§3.5 R1/R2），Tier B 只是把命令送进来。
+> 另 2 个（`ctx.commit`/`ctx.rollback`）是 `Context` 上的，同理可用。**逐条见 §3.12 的 Tier B 表**。
 
 ```python
 doc.transaction(label=None) -> Context      # 上下文管理器：with doc.transaction("重编号") as tx: ...
@@ -455,6 +468,49 @@ matia.settings.get(key, default=None) / .set(key, value)   # 落 PLUGIN_DATA_DIR
 > 如果只数 `doc.*` 命名空间下的方法，是 **27 个**（12 读 + 3 遍历 + 9 写 + `transaction` + `undo_label` + `history_depth`）。
 > 两个数字都给，因为"文档 API 有几个方法"这句问法本身有歧义；**报数时必须带口径**。
 
+**Tier B（鸿蒙）逐条可用性 —— 27 个 `doc.*` 一个不漏（规则正文见 §3.15）**
+
+> 依据 [ADR-0021](../adr/0021-plugin-runtime-architecture.md) §6.1 的三条硬约束。
+> 三档的含义：
+> **可用** = 单次调用的搬运量与文档规模无关，2000 ms 预算吃得下；
+> **有条件** = 只在规模上限内可用，超限即 `MT-7034 tier_b_bulk`（`TIER_B_NODE_LIMIT = 128`，推导见 §3.15）；
+> **不可用** = 机制性（§6.1-1 禁止数据加工）→ **必须改用宿主侧选择器，或把该插件降级到 Tier C / 只在桌面跑**。
+
+| # | 方法 | Tier B | 为什么 / Tier B 里该怎么写 |
+|---|---|---|---|
+| 1 | `root` | **可用** | 1 个 `NodeView`，与文档规模无关 |
+| 2 | `get` | **可用** | 1 个 `NodeView`；`exists` 走宿主索引时是 O(1) |
+| 3 | `exists` | **可用** | 只回 `bool`，数据不离开宿主 |
+| 4 | `select` | **不可用（全量形态）**<br>有条件（`limit ≤ 128`） | **b1 实测 2363 节点**：全量 `select` 就是"整篇文档搬进 Python"，正是 §6.1-1 禁止的那件事。**Tier B 里应改用宿主侧选择器**（`matia.compute.select(...)`，谓词留在 Rust 侧，只回命中的 id 列表） |
+| 5 | `children` | **有条件**（≤128） | 直接子节点列表；宽父节点（一章 300 段）会超限 → 改用宿主侧选择器 |
+| 6 | `parent` | **可用** | 1 个 `NodeView` |
+| 7 | `ancestors` | **可用** | 规模 = 树深（b1 个位数量级），天然在预算内 |
+| 8 | `siblings` | **有条件**（≤128） | 兄弟数与文档规模相关，宽父节点同 `children` |
+| 9 | `text` | **可用**（`deep=False`）<br>**不可用**（`deep=True`） | `deep=True` 会把**整棵子树**文本拼成一个 str 搬过来（b1 全文 301 KB）——这是数据加工。要全文统计，用宿主侧 `matia.compute` |
+| 10 | `count` | **可用** | 只回 `int`；计数在宿主侧算（这正是 §6.1-1 说的"让宿主干活"） |
+| 11 | `nearest` | **可用** | 1 个 `NodeView`，向上找在宿主侧 |
+| 12 | `info` | **可用** | 5 个小字段的 `DocInfo` |
+| 13 | `walk` | **不可用（全树）**<br>有条件（`start`+`kind`+`limit ≤ 128`） | 全树前序 = 2363 次跨界，wasmi 上实测单价 11.6 ms/节点 → 数十秒。**Tier B 里应改用宿主侧选择器/规则**，别在 Python 里 for 循环遍历文档 |
+| 14 | `path` | **可用** | 返回 id 列表（树深量级） |
+| 15 | `index_path` | **可用** | 返回整数列表（树深量级） |
+| 16 | `insert` | **可用** | 单节点写入；重活在宿主的工作树上做 |
+| 17 | `insert_many` | **有条件**（≤128） | 批量构造新节点 = 数据加工入口；>128 请拆成多次事务或改 Tier A/C |
+| 18 | `update` | **可用** | 单节点文本/属性 |
+| 19 | `set_props` | **可用** | 单节点单键（另有 §3.13 的能力探测） |
+| 20 | `remove_props` | **可用** | 同上 |
+| 21 | `delete` | **可用** | `cascade` 的子树删除在宿主侧做，插件只给 id |
+| 22 | `move` | **可用** | 环检测在宿主侧做 |
+| 23 | `duplicate` | **可用** | 深拷贝在宿主侧做，插件只拿新 id |
+| 24 | `replace_text` | **可用** | 单节点内替换 |
+| 25 | `transaction` | **可用** | 事务边界本来就在宿主（§3.5 R1/R2） |
+| 26 | `undo_label` | **可用** | 只回标签字符串 |
+| 27 | `history_depth` | **可用** | 只回整数 |
+
+**计数（报数时带这一行）**：**27 个里 Tier B 机制性不可用的有 4 个形态 / 3 个方法**
+——`doc.select`（全量）、`doc.walk`（全树）、`doc.text(deep=True)`；
+**另有 3 个方法只能受限使用**（`children` / `siblings` / `insert_many`，必须 ≤ `TIER_B_NODE_LIMIT`）；
+其余 21 个可用。**这三个"不可用"全都在说同一件事：不要让 Python 侧拿到整篇文档。**
+
 **权限矩阵（`doc.read` 是最低门槛；每个方法标注额外权限）**：
 
 | 分类 | 所需权限 |
@@ -505,6 +561,119 @@ matia.settings.get(key, default=None) / .set(key, value)   # 落 PLUGIN_DATA_DIR
 **决定**：**Z 是目标态，v1 用 Y 过渡**。理由：Z 改的是 `presenter/undo.rs`（T-32 的同一块租约），
 不能与插件引擎并行开工；而 Y 的代价只落在插件作者身上（`insert` 只追加），不会在用户面前暴露正确性问题。
 解禁条件写死：**`test_undo_structural_insert_is_o1` 绿 + `undo.rs` 的 4 条既有测试仍绿**，两者缺一不许放开。
+
+### 3.15 Tier B（鸿蒙）限制 —— N1 实测后的三条硬约束（**规格要求，尚未实现**）
+
+> **本节依据**：[ADR-0021](../adr/0021-plugin-runtime-architecture.md) **§6.1**（三条硬约束）、**§6.2**（四个推翻条件的裁决）、
+> **§6.3**（fuel 预算）。全部数字来自 **N1 实测**，复跑方法在
+> [`plugin-harmony-plan.md`](plugin-harmony-plan.md) §12/§14（HP-E16/E22）。
+>
+> **本节不描述"已实现"**：`crates/matia-plugin` 不存在，下面每一条都是**规格要求**。
+
+#### 3.15.1 硬约束 1：Tier B **禁止做数据加工**（ADR-0021 §6.1-1）
+
+**测出来的事实**（同一份脚本，2000 节点 json 往返）：
+
+| 运行时 | json 2000 节点往返 | 单价 | 相对桌面 |
+|---|---|---|---|
+| 桌面 CPython 3.14 | 6.4 ms | 0.0032 ms/节点 | 1× |
+| RustPython + wasmtime | 2618–3477 ms | **1.31 ms/节点** | 410–544× |
+| RustPython + wasmi（鸿蒙） | **23 139 ms** | **11.57 ms/节点** | **3621×** |
+
+**所以禁掉的是"整篇文档进出 Python"这一类写法**，不是"Python 不能用"：
+
+```python
+# ❌ Tier B 禁止（ADR-0021 §6.1-1）：整篇文档搬进 Python 自己加工
+data = [{"id": n.id, "text": n.text} for n in doc.walk()]   # 2363 次跨界
+s = json.dumps(data)                                        # 纯 Python json → 秒级
+totals = {}
+for row in json.loads(s): ...                               # wasmi 上 23 s 起
+
+# ✅ Tier B 的写法：**给选择器和规则，让宿主干活**
+totals = matia.compute.sum_by(kind="Exercise", key="points", value="score")
+```
+
+**三条口径**（一条都不许省）：
+
+1. **整篇文档的 JSON 序列化/反序列化进 Tier B 是禁止的**（不是"不推荐"）。见过的形态包括：
+   `json.dumps(doc.walk())`、把 `NodeView` 列表 pickle 进文件再读回、把文档塞进 `sqlite3` 再查。
+2. **判断标准是"搬运量"，不是"函数名"**：单次钩子内搬进 Python 的节点数 > `TIER_B_NODE_LIMIT` → 拒绝
+   （`MT-7034 tier_b_bulk`，文案："这个插件在移动端不支持这种用法，请用桌面版或声明式规则"）。
+3. **数据加工的替代物是宿主侧的 `matia.compute`**（ADR-0021 §2.3：数组运算、分组统计、排序、去重、矩阵基本运算，
+   宿主 Rust 实现，四端一致）——**它今天也不存在**，落地任务是 `work-split.md` 的 T-068（8 人日）。
+
+#### 3.15.2 `TIER_B_NODE_LIMIT` 的推导（这个数字怎么来的，别背，能复算）
+
+```
+实测单价（§3.15.1 表）：
+  桌面 wasmtime  2618 ms ÷ 2000 节点 = 1.31  ms/节点
+  鸿蒙 wasmi    23139 ms ÷ 2000 节点 = 11.57 ms/节点
+预算（ADR-0021 §6.1-2）：
+  桌面 200 ms  ÷ 1.31  = 152 节点
+  鸿蒙 2000 ms ÷ 11.57 = 172 节点
+取两者较小值 152，再留 ~15% 余量 → TIER_B_NODE_LIMIT = 128
+验算：128 × 1.31 = 168 ms  ≤ 200 ms ✔（wasmtime）
+      128 × 11.57 = 1.48 s ≤ 2.0 s ✔（wasmi）
+```
+
+> **`128` 是"单次调用/单次钩子内累计"的上限**，不是"整篇文档可以有 128 个节点"。
+> 一个钩子里调 10 次 `select(limit=128)`，累计 1280 个节点照样超预算——预算按**钩子**记，不按调用记。
+>
+> **旧推导已作废**：[`plugin-harmony-plan.md`](plugin-harmony-plan.md) §7 曾用"桌面 200 ms ÷ 再除 15×"
+> 推出"鸿蒙 ≈ 10 节点"，那一步把**桌面预算**用在了鸿蒙上，与 ADR-0021 §6.1-2 的 2000 ms 冲突。
+> **以 ADR-0021 §6.1-2 为准**，改由上式推导（约 172 节点，取 128 留余量）。
+
+#### 3.15.3 硬约束 2：钩子预算显式化（ADR-0021 §6.1-2）
+
+| 平台 | Tier B 运行时 | 钩子预算（**上限**） | 来源 |
+|---|---|---|---|
+| 桌面 | RustPython + **wasmtime** | **200 ms** | ADR-0021 §6.1-2 |
+| 鸿蒙 | RustPython + **wasmi** | **2000 ms** | 同上（wasmi 比 wasmtime 慢 ~15×，实测 `loop` 1027/67） |
+
+**Tier B 的预算与 §4.3 的关系（这条最容易读错，写死）**：
+
+- §4.3 的表是**按钩子**给的，Tier B 与它**取更严的那个**——ADR-0021 §6.1-2 给的是**上限**，不是豁免。
+- 直接后果：**打字路径上的钩子（`before_layout` 50 ms / `after_layout` 20 ms / `on_document_change` 10 ms /
+  `on_selection_change` 10 ms）在 Tier B 上实际上挂不住**——wasmi 慢 15–180×，10–50 ms 内只能处理几十个节点。
+  所以 **Tier B 的推荐钩子是用户主动触发的那些**（`on_command` / `before_export` / `on_save`），
+  挂打字路径钩子的插件必须在 `plugin.toml` 里被判为"鸿蒙 unsupported"（§6.3 的安装器判定顺序）。
+- 超预算的行为沿用 §4.3/§4.4 的阶梯：**中止本次钩子 → 跳过并计数 → 连续 5 次摘钩 → 提示用户**。
+  Tier B 的文案固定为"这个插件在移动端太慢，请用桌面版"（ADR-0021 §6.1-2 原文）。
+
+#### 3.15.4 硬约束 2 的加强项：fuel 指令级预算（ADR-0021 §6.3）
+
+Tier B 的第一道闸不是秒表，是 **wasm 的 fuel**：
+
+| 项 | 规格 |
+|---|---|
+| 机制 | `wasmtime::Store::set_fuel(n)`（N1 实测：`while True: pass` 的插件直接得到 `wasm trap: all fuel consumed by WebAssembly`） |
+| 换算 | 每个钩子按其 200 ms / 2000 ms 预算折算 fuel 配额；配额用完即 trap，**不需要信号、不需要杀进程** |
+| 与秒表的关系 | fuel 是**第一道**（确定性、可复现），wall-clock deadline 是**第二道**（兜住宿主侧 I/O 等待）；两道都要有 |
+| 鸿蒙侧 | `wasmi` 的 fuel/资源限制等价物在 T-35 落地时钉死（`[待实现]`）；拿不到等价物的兜底是"每次钩子新起 Store" |
+| 判据 | 新 `test_tier_b_infinite_loop_is_trapped_by_fuel`（`[待实现]`，work-split T-070） |
+
+#### 3.15.5 硬约束 3：数据密集的插件走 Tier C 或 Tier A（ADR-0021 §6.1-3）
+
+| 插件要干的事 | Tier A（桌面 CPython） | Tier B（鸿蒙 wasm） | Tier C（声明式） |
+|---|---|---|---|
+| 按规则改文本/编号 | ✅ | ✅ | ✅ |
+| 读纯 Python 包（`openpyxl` 纯 py 部分、`six`、`dateutil`） | ✅ | ✅ | ❌（无解释器） |
+| 整表统计、分组汇总、排序去重 | ✅ | ❌ → 用 `matia.compute` | ⚠️ 若规则引擎支持聚合算子 |
+| 整篇文档进出（导出前全量规范化） | ✅ | ❌ **禁止** | ❌ |
+| `numpy`/`pandas`/`lxml` | ✅ | ❌ **机制性**（wasip1 无 `dlopen`） | ❌ |
+
+**安装器的判定顺序**（ADR-0021 §3，逐条可机检）：① 平台支持吗 → 否则拒绝；② 宿主能力（`matia.compute` 等）这一端有吗 →
+否则拒绝；③ `python_packages` 能装吗 → 鸿蒙不能 → **若作者提供了 `harmony = "reduced"` 变体就自动选它并告知差异**；
+④ 全过才装。**不许"装完再崩"**（§7.5 末段同一条）。
+
+#### 3.15.6 与本文其它小节的索引（改一处必须看另一处）
+
+| 如果你在改 | 必须同时看 | 为什么 |
+|---|---|---|
+| §3.1/§3.2/§3.3/§3.5 的签名 | §3.12 的 Tier B 表 | 新方法必须给 Tier B 档次，否则 27 个的口径失效 |
+| §4.3 的钩子预算 | §3.15.3 | 两者**取更严**，不是各说各的 |
+| §7.5 的鸿蒙能力矩阵 | §3.15.1、§3.15.5 | "纯 Python 包 ✅"不等于"能拿它做数据加工" |
+| `plugin.toml` 的 `runtime`/`platforms`（§9.2） | §3.15.5 的判定顺序 | 平台矩阵由静态 import 扫描生成，不由作者手填 |
 
 ---
 
@@ -780,8 +949,12 @@ TMPDIR=<PLUGIN_DATA_DIR/<id>/tmp>  # 临时目录进沙箱
 **结论：RPC 帧格式就是 ABI，C# 只是另一个客户端实现。** 具体：
 
 1. `matia-plugin-host` 的 worker 进程变成**可插拔**：`--runtime python` / `--runtime dotnet`（后者用 `nethost` + `hostfxr` 内嵌 .NET，ADR-0019 原案）。
-2. 两种 worker **吃同一份 RPC 协议**（§5.3），因此 `plugin.toml` 只多一个字段 `runtime = "python" | "dotnet"`，
+2. 两种 worker **吃同一份 RPC 协议**（§5.3），因此 `plugin.toml` 只多一个字段 `runtime = "python" | "wasm" | "dotnet" | "declarative"`，
    文档 API 的**签名与语义一字不改**（这就是 ADR-0019 "同一套插件 ABI，文档 API 只写一遍"的落地形态）。
+   > **C# 的收窄（依据 ADR-0021 §6 / §4「不做」）**：`runtime = "dotnet"` **只承诺桌面**。
+   > 鸿蒙上没有 .NET 运行时；N1 另测：`dotnet workload` 需要管理员权限，装不上时 `dotnet publish`
+   > 只产 IL、**产不出 `.wasm`**——所以"WASM 路线下 C# 与 Python 等价"这句话**只在桌面成立**。
+   > 鸿蒙上 C# 插件的正确处理是**安装前拒绝**（`MT-7002`），不是"试试看"。
 3. UI 描述符（§8）是 JSON，两种 runtime 输出格式相同。
 4. **不做的**：不试图让 C# 与 Python 共享内存对象模型（那是 ADR-0019 明确否掉的"两套运行时互相调"）。
 
@@ -879,8 +1052,8 @@ H3 作为企业内网可选项（默认关闭）。**
 
 | 插件能力 | macOS / Windows / Linux | 鸿蒙 |
 |---|---|---|
-| `doc.*` 读写、事务、撤销 | ✅ | ✅（同一个 `matia-plugin` 的文档 API 端口，规则解释器也走它） |
-| **纯 Python 包（`runtime = "wasm"`）** | ✅（Tier B，wasmtime） | ✅（Tier B，wasmi；实测 `six`/`dateutil` 从 `.whl` 直接 import 成功） |
+| `doc.*` 读写、事务、撤销 | ✅（27 个全可用） | ⚠️ **已收窄，见 ADR-0021 §6**：**21 个可用**；`select` 全量、`walk` 全树、`text(deep=True)` 不可用（改用宿主侧选择器），`children`/`siblings`/`insert_many` 限 `TIER_B_NODE_LIMIT`。逐条见 **§3.12 的 Tier B 表**与 §3.15 |
+| **纯 Python 包（`runtime = "wasm"`）** | ✅（Tier B，wasmtime） | ✅（Tier B，wasmi；实测 `six`/`dateutil` 从 `.whl` 直接 import 成功）**但不许拿它做数据加工**（§3.15.1） |
 | 任意 PyPI 库 | ✅ | ❌（鸿蒙侧没有原生 CPython：H1 无 Python、H2 只纯 Python、**H4 无 C-ABI**） |
 | 全功能 Python 插件（含 numpy/pandas/openpyxl） | ✅ | ❌ → 安装时**直接显示"此插件不支持鸿蒙"**，不允许"装了再崩" |
 | UI 扩展（菜单/面板/工具栏） | ✅ | ✅（声明式描述符，ArkTS 渲染器） |
@@ -904,6 +1077,9 @@ H3 作为企业内网可选项（默认关闭）。**
 | CPython 标准库 `.py` 载荷 | **10.1 MiB / 581 文件** | PS-E12（本机 3.14.2） |
 | `lib-dynload`（`.so`） | 8.2 MiB | PS-E12 |
 | 单平台 runtime 打包（压缩后，量级） | **15–25 MB**（T-30 用真实产物钉死，不在文档写死） | PS-E12 推算 |
+| **Tier B 的解释器：`rustpython.wasm`** | **35.5 MiB**（37,242,029 B，tag `2025-11-10-main-55`，`wasm32-wasip1`） | N1 实测，`plugin-harmony-plan.md` HP-E6 |
+| **Tier B 的宿主侧运行时：`wasmi`** | **3.58 MB**（交叉到 `aarch64-unknown-linux-ohos` 6.94 s 通过；纯 Rust，零 C 依赖） | N1 实测，ADR-0021 §6.2 |
+| **Tier B 的模块加载** | **62 ms**（wasmi 编译 35.5 MiB；不 JIT）+ instantiate 4 ms + `_start` 25 ms | N1 实测，ADR-0021 §6.2 推翻条件 2 的裁决 |
 | `openpyxl` | 2.7 MB | PS-E12 |
 | worker 冷启动 | ~80–200 ms（T-30 实测后回填） | `[待实现]` |
 | 单次 RPC | ~0.2–1 ms（b1 全量解析上界 1.92 ms，单方法远小于此） | PS-E8 |
@@ -1099,6 +1275,32 @@ scope = "global"                   # "global" | "isolated"（§5.9）
 `permissions` 里有未知权限名（**未知权限必须拒绝加载，不许忽略**——忽略等于给了免费的未知能力）；
 `when` 表达式解析失败；`platforms` 与当前平台不匹配（`MT-7002` 的另一分支，文案不同）。
 
+**`runtime` 的合法值（单一真源就是这一行，别处只许引用）**：
+
+| 合法值 | 档位 | 什么意思 | 依据 |
+|---|---|---|---|
+| `"python"` | **Tier A** | 桌面：宿主自带 CPython + 每插件 venv，全 PyPI | ADR-0019 / ADR-0021 §2 |
+| `"wasm"` | **Tier B** | RustPython-on-wasm（桌面 wasmtime / 鸿蒙 wasmi），**只有纯 Python 包**，**禁止数据加工** | ADR-0021 §6.1 |
+| `"dotnet"` | Tier A 的第二个客户端 | **只承诺桌面**；鸿蒙上安装前拒绝 | ADR-0021 §4「不做」+ §6.5 |
+| `"declarative"` | **Tier C** | TOML 规则 + 宿主 Rust 解释器，四端一致 | ADR-0021 §2 |
+
+> **枚举之外的取值一律拒绝加载**（不许当"未知值"放过）：Tier B 的预算与 §3.15 的限制全靠这个字段判定，
+> 放过一个拼错的 `runtime`，等于让插件绕过 2000 ms 预算与数据加工禁令。
+>
+> **不引入同义词**：[`plugin-harmony-plan.md`](plugin-harmony-plan.md) §6.1 曾用 `"native"`/`"builtin"` 描述档位，
+> 它们分别是 `"python"`/`"declarative"` 的同义说法。**同义词不许进 manifest**（STD-D01：一处定义），
+> 档位由 `runtime` 推导即可。
+
+**`runtime = "wasm"` 时的追加校验**（依据 ADR-0021 §6，缺一条即拒绝）：
+
+| 项 | 规格 | 为什么 |
+|---|---|---|
+| `[wasm] artifact` + `[wasm] sha256` | 必填；`sha256` 与加载产物逐一比对 | 内容寻址；防"版本号对了、跑的是别的模块"（同 `abi_schema_hash` 的理由） |
+| `requirements` / `requirements_lock` | **禁止非空**——Tier B 不装包（无 pip、无 venv） | 冻进 `rustpython.wasm` 的只有 stdlib；纯 Python 包随插件包分发，由 `imports_scan` 列明 |
+| `platforms` 里的 `ohos` | 由静态 import 扫描生成；出现任何 C 扩展 import → 该平台判 unsupported | §7.5 末段 + `plugin-harmony-plan.md` §6.2 |
+| `limits.timeout_ms` | 不得超过 2000（鸿蒙 wasmi 预算），超了按 2000 截断并警告 | ADR-0021 §6.1-2 |
+| 钩子组合 | 声明了打字路径钩子（`before_layout`/`after_layout`/`on_document_change`/`on_selection_change`）→ `ohos` 判 unsupported | §3.15.3（wasmi 在 10–50 ms 内只能处理几十个节点） |
+
 ### 9.3 生命周期状态机
 
 ```
@@ -1145,6 +1347,15 @@ TOFU、撤销列表）。本文只规定插件包格式侧的三条：签名覆�
 | **新增 C** | **鸿蒙声明式插件解释器（H1）** | §7.5 | T-33 |
 | **新增 D** | **P1 属性通道（format v4）** | §3.13 | 独立 ADR（格式变更） |
 | **新增 E** | **鸿蒙 CPython spike（H2，带 kill 条件）** | §7.5 | OHOS SDK（`tools/fetch-ohos-sdk.sh`） |
+| **新增 F** | **`matia.compute` 能力下沉**（数组运算 / 分组统计 / 排序 / 去重 / 矩阵基本运算，宿主 Rust 实现）——**Tier B 禁止数据加工后的替代物** | §3.15.1 §3.15.5 | ADR-0021 §2.3；`work-split.md` 的 **T-068**（8 人日） |
+| **新增 G** | **两套运行时对拍测试矩阵**（同一插件在 Tier A 与 Tier B 上行为一致：同一输入 → 同一 `Patch`/同一输出字节） | §3.15 §7.4 | ADR-0021 §4「代价」；`work-split.md` 的 **T-069**（5 人日） |
+| **新增 H** | **Tier B 性能预算测试**（200 ms / 2000 ms 两个预算 + fuel trap + `TIER_B_NODE_LIMIT` 边界） | §3.15.2–3.15.4 | `work-split.md` 的 **T-070**（3 人日） |
+
+> **任务编号的对照（别把两套编号混了）**：本表沿用的是 **ADR-0019 的两位数 T-30…T-34**；
+> `docs/dev/work-split.md` 用的是 **三位数 T-0NN**，其中 **`T-030`…`T-034` 已被"三端壳/测量口径/视觉基线/`.mdeck`"占用**
+> （编号只增不删、不复用）。所以插件任务在 `work-split.md` 里落成 **T-063…T-067**（依次对应 T-30…T-34），
+> 新增的 F/G/H 落成 **T-068/T-069/T-070**。**鸿蒙侧运行时任务（T-35…T-40）不在这张表里**，
+> 在 [`plugin-harmony-plan.md`](plugin-harmony-plan.md) §10。
 
 ### 10.2 机检判据表（**每条测试名都是 `[待实现]`，今天不存在**）
 
@@ -1177,7 +1388,7 @@ TOFU、撤销列表）。本文只规定插件包格式侧的三条：签名覆�
 |---|---|---|
 | `docs/dev/standards/03-platform.md` STD-P05/P06 | "除 `matia-ffi` 外" → "除 `matia-ffi` 与 `matia-plugin` 外" | pyo3/进程控制需要 FFI 边界（§2.6） |
 | `tools/check-code-rules.py` | R3/R5 的 crate 列表加 `matia-plugin`（并给它同 `matia-ffi` 的待遇） | 让例外界限可机检，而不是靠评审记忆 |
-| `docs/dev/engine-capability-spec.md` §9.5 | 错误段追加 `MT-7007..7025`（本文用到的编号） | 单一事实源在 §9.5，本文只引用（STD-D01） |
+| `docs/dev/engine-capability-spec.md` §9.5 | 错误段追加 `MT-7007..7034`（本文用到的编号；**7034 = `tier_b_bulk`，本次 Tier B 收窄新增**） | 单一事实源在 §9.5，本文只引用（STD-D01） |
 | `docs/dev/engine-capability-spec.md` §9.7 | 修正"P1 是 3 个示例中 2 个的前置"这一结论 | 见 §11.1（示例改为 text 落编号，不依赖 props） |
 | `docs/dev/product-boundary.md` N-14 / §2.5 | 把"插件/脚本/扩展点 = M6+ / 不做"改为指向 ADR-0019（已立项，T-30…T-34） | 同一事实两处矛盾（STD-D01）；现在 §2.5 写着"不做"，ADR-0019 写着"最核心" |
 | `tools/api-surface.txt` | T-33 落地时 `--gen-api-surface` 重生成 | R8 |

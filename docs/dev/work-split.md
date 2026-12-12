@@ -57,6 +57,7 @@
 | B-10..B-17（`.mdeck` / 表格数据 / 五预设） | **T-034..T-040**（可砍，见 §5.2） |
 | B-18 / B-19 / B-20（三端壳） | **T-024 / T-029 / T-030**（+ `T-025/T-027/T-028/T-031` 为规格阻塞项） |
 | U-01..U-05（不可分派） | 并入 **T-050..T-062**（§2.8，规格未定） |
+| **ADR-0019 的 T-30…T-34**（插件引擎，**两位数**编号） | → **T-063…T-067**（§2.9）。**不复用 `T-030`…`T-034`**：那 5 个号已被"鸿蒙 IME / 跨端比对 / 测量口径 / 视觉基线 / `.mdeck` 打包器"占用；ADR-0021 §6 新增的 `matia.compute`、对拍矩阵、Tier B 预算测试 → **T-068/T-069/T-070** |
 
 ### 0.3 写本文件时工作树里的**在途租约**（不许抢）
 
@@ -77,16 +78,16 @@
 
 | 类别 | 数量 | 编号 |
 |---|---|---|
-| **总行数** | **62** | T-001..T-049（49）+ T-050..T-062（13，规格未定） |
-| **可派** | **38** | 批 1：T-001 · T-003 · T-007 · T-008 · T-024 · T-026；批 2：T-002 · T-004 · T-006 · T-009 · T-010 · T-011 · T-012 · T-032 · T-033 · T-042 · T-044 · T-045 · T-046 · T-047 · T-048；批 3：T-005 · T-013 · T-014 · T-019 · T-029 · T-034 · T-035 · T-036；批 4：T-015 · T-017 · T-018 · T-021 · T-037 · T-038 · T-039 · T-040 |
-| 其中：条件可派 | 1 | T-043（等 integrator 裁定 S-10） |
+| **总行数** | **70** | T-001..T-049（49）+ T-050..T-062（13，规格未定）+ **T-063..T-070（8，插件引擎，§2.9）** |
+| **可派** | **46** | 批 1：T-001 · T-003 · T-007 · T-008 · T-024 · T-026；批 2：T-002 · T-004 · T-006 · T-009 · T-010 · T-011 · T-012 · T-032 · T-033 · T-042 · T-044 · T-045 · T-046 · T-047 · T-048；批 3：T-005 · T-013 · T-014 · T-019 · T-029 · T-034 · T-035 · T-036；批 4：T-015 · T-017 · T-018 · T-021 · T-037 · T-038 · T-039 · T-040；**批 6：T-063 · T-064 · T-065 · T-066 · T-067 · T-068 · T-069 · T-070** |
+| 其中：条件可派 | **2** | T-043（等 integrator 裁定 S-10）；**T-070**（wasmi 侧的真机 tick 等 `plugin-harmony-plan.md` 的 T-35/T-40，桌面 wasmtime 侧今天可写） |
 | 其中：外部阻塞 | 1 | T-029（等 `SDK_URL` + 设备） |
 | **阻塞（规格未定）** | **9** | T-016 · T-020 · T-023 · T-025 · T-027 · T-028 · T-030 · T-031 · T-041 |
 | **不做** | **1** | T-022（TrackedChange，PRD §5.2 排 M5） |
 | **规格未定（不可派）** | **13** | T-050..T-059（product-boundary §6.4 的 S-01..S-10）+ T-060..T-062（本文件新发现：注区参数 / 字体资产 / IME 装置） |
 | **批 5 协调** | **1** | T-049（阻塞项重评估 + 状态回写） |
 
-> 数一遍：38 + 9 + 1 + 13 + 1 = 62 ✔
+> 数一遍：46 + 9 + 1 + 13 + 1 = 70 ✔（旧表 62 + 插件 8）
 
 ---
 
@@ -266,6 +267,34 @@ grep -rn 'test_contract_block_height_and_page_fields' crates/        # → 0 命
 | **T-061** | （新）多字面的**字体资产策略** | `assets/fonts/` 只有 Regular（LFS 52 MB）；新增 Bold/Italic/等宽 = 换字体 = 6 条度量断言失效 + `SHA256SUMS` 更新协议未定（`module-ownership.md` §3.8） | T-023 | 不可派，需先补规格：缺字体资产清单与指纹协议 |
 | **T-062** | （新）鸿蒙 IME 与一致性的**验收装置** | PRD 附录 F.4 给了四条判据（100 汉字无丢键 / 候选窗偏移 ≤20 vp），但没有采集脚本、设备基线与判定阈值 | T-030、T-031 | 不可派，需先补规格：缺装置（采集 + 判定） |
 
+### 2.9 G-I 插件引擎（ADR-0019 的 T-30…T-34 按 ADR-0021 §6 重估）
+
+> **为什么编号不是 T-30…T-34**：`ADR-0019`/`plugin-spec.md` 用的是**两位数** T-30…T-34，而本表是**三位数** T-0NN，
+> 其中 **`T-030`（鸿蒙 IME）…`T-034`（`.mdeck` 打包器）已被占用**。按 §0.2 的"编号只增不删、不复用"，
+> 插件任务落成本表的 **T-063…T-067**（依次对应 T-30…T-34），新增能力落成 **T-068…T-070**。
+>
+> **重估的依据**：ADR-0021 **§6**（N1 实测回填）。三件事变了：① 运行时从"一个 CPython"变成
+> **Tier A/B/C 三档**（多一套 wasm 后端）；② Tier B **禁止数据加工**，`numpy` 的替代物 `matia.compute`
+> 成了必须先做的东西；③ 两套运行时必须有**对拍**与**预算**测试。原 46 人日（`engine-capability-spec.md` §9.7）
+> **不是变多了而是漏了**：它按"只有 CPython"估的。
+>
+> **人日对账（一行可核）**：原 46 = 8+12+10+4+9+3（§9.7 六行）→ 新 **69** = 46 + 23，
+> 新增 23 = 4（双后端 runtime 端口）+ 3（文档 API 的 Tier B 受限变体）+ 8（`matia.compute`）+ 5（对拍矩阵）+ 3（预算测试）。
+
+| 编号 | 任务 | 交付物（可运行命令 + 可断言结果） | 独占文件 | 依赖 | 估时 | 验收命令 | 批次 | 状态 |
+|---|---|---|---|---|---|---|---|---|
+| **T-063**<br>← ADR-0019 **T-30** | `matia-plugin` 骨架：manifest 解析 + 权限模型 + 进程隔离骨架 + **双后端运行时端口** | 新 crate；`PluginManifest` 全字段（`plugin-spec.md` §9.2，`runtime` 只认 `python/wasm/dotnet/declarative`）；权限枚举 7 个 + 未授权必拒；worker 生命周期 `DISCOVERED→…→QUARANTINED`；**运行时端口 trait**：Tier A = pyo3 CPython，Tier B = wasmi（**`fuel` 指令预算 + wall-clock deadline 双闸**，ADR-0021 §6.1-2/§6.3）。<br>人日拆分：**8**（骨架/manifest/权限，§9.7 第 1 行）+ **12**（pyo3 嵌入，§9.7 第 2 行）+ **4**（Tier B 端口与双闸，本次新增） | `crates/matia-plugin/**`（新）· `Cargo.toml`（+1 行 workspace 成员） | 无 | **24** | 新 `test_plugin_manifest_rejects_unknown_runtime`（`runtime = "native"` 必须拒——同义词不许进 manifest）；新 `test_plugin_permission_denied_without_grant`；新 `test_plugin_skeleton_boots_under_both_backends`；`grep -c 'ExporterId' crates/matia-plugin/` → **0**；`cargo test -p matia-plugin` 全绿 | 6 | 可派 |
+| **T-064**<br>← **T-31** | `presenter/plugin_cmds.rs` 动态命令表 | 插件命令独立表（不进 `registry()`）；id 形状 `^plugin\.[a-z][a-z0-9_]{1,31}\.[a-z][a-z0-9_.-]{0,47}$`；标题按 locale 回落；`when` 只允许声明式谓词 | `crates/matia-presenter/src/plugin_cmds.rs`（新）· `presenter/src/lib.rs`（+1 行 `pub mod`） | T-063 | **3** | 新 `test_plugin_command_id_prefixed`；新 `test_plugin_commands_never_enter_builtin_registry`；既有 `test_command_registry_is_platform_independent` 仍绿（230 条不变） | 6 | 可派 |
+| **T-065**<br>← **T-32** | `undo.rs` 加 `PatchSource::Plugin` + 分桶 + **精确来源比较** | 加变体后 `mergeable` 改精确比较（现在用 `discriminant`，两个插件会被误合并）；每插件一桶；全局 `seq` 排序的跨桶撤销（`plugin-spec.md` §5.9 的 O2） | `crates/matia-presenter/src/undo.rs`（`D-P` 单写者） | T-063 | **3** | 新 `test_undo_does_not_merge_across_plugins`；新 `test_undo_global_order_across_sources`；既有 4 条 undo 测试仍绿 | 6 | 可派 |
+| **T-066**<br>← **T-33** | `presenter/plugin_api.rs`：`DocumentApi` 端口 + **27 个 `doc.*`** + `LayoutHooks` 注解层 | §3 的 27 个方法按 §3.12 的 **Tier B 三档**落地（`select`/`walk`/`text(deep=True)` 的 Tier B 变体直接拒绝并发 `MT-7034`；`children`/`siblings`/`insert_many` 卡 `TIER_B_NODE_LIMIT`）；`NodeView` 只读拷贝；`after_layout` 只回注解不改几何。<br>人日拆分：**4**（§9.7 第 3 行里 `plugin_api` 的部分）+ **4**（`LayoutHooks`+注解层，§9.7 第 4 行）+ **3**（Tier B 受限变体与宿主侧选择器转发，本次新增） | `crates/matia-presenter/src/plugin_api.rs`（新）· `presenter/src/lib.rs` | T-063、T-065 | **11** | 新 `test_plugin_api_tier_b_bulk_is_denied`（Tier B 下 `walk()` 全树 → `MT-7034`）；新 `test_plugin_api_never_exposes_tree`；新 `test_layout_hook_cannot_change_geometry`；`grep -nE '&(mut )?Tree\|&(mut )?Node\|\*mut' crates/matia-presenter/src/plugin_api.rs` 只允许出现在 `impl` 内部 | 6 | 可派 |
+| **T-067**<br>← **T-34** | 3 个示例插件 + 错误码 + 五语言文案 + 文档 | 题目编号 / 参考文献 GB/T 7714 / Excel 导入；**其中一个必须出 Tier B 版**（只给规则、数据留宿主），用来证明 §3.15 的口径不是纸面规定。<br>人日拆分：**9**（§9.7 第 5 行）+ **3**（错误码+5 语言+文档，§9.7 第 6 行） | `plugins/`（新，3 个目录）· `crates/matia-i18n/i18n/*.toml`（5 份，加 `error.cat.plugin`） | T-064、T-066 | **12** | 3 个插件各自的 `tests/`；新 `test_plugin_example_numbering_is_deterministic`；Tier B 版示例在 wasm 上跑同一输入 → 与 Tier A 输出**逐字节相同**（对拍装置见 T-069）；`python3 tools/check-standards.py` 绿 | 6 | 可派 |
+| **T-068**<br>（新增，ADR-0021 §2.3/§6.1-1） | **`matia.compute` 能力下沉**——鸿蒙没有 numpy 的**唯一**替代物 | 宿主侧 Rust 实现：`sum_by` / `group_by` / `sort` / `dedup` / `array_ops` / `matrix_basic`；四端一致；插件侧只拿结果不拿数据。**这是 `product-boundary.md` N-19 的正面对价** | `crates/matia-core/src/compute/**`（新）· `crates/matia-plugin/**`（RPC 注册） | T-063（RPC 面） | **8** | 新 `test_compute_sum_by_matches_reference`；新 `test_compute_never_copies_document_into_plugin`（宿主计数器断言"跨进 Python 的节点数 = 0"）；`cargo test -p matia-core compute::` | 6 | 可派 |
+| **T-069**<br>（新增，ADR-0021 §4「代价」） | **两套运行时对拍测试矩阵**（Tier A vs Tier B 行为一致） | 同一插件、同一输入 → 同一 `Patch`/同一导出字节。矩阵：`{编号, 参考文献, Excel 映射, 边界：空文档 / 单节点 / 128 节点 / 129 节点}` × `{Tier A, wasmtime, wasmi}`。**129 节点那格必须报 `MT-7034`，这是负控制** | `crates/matia-plugin/tests/xruntime/**`（新）· `plugins/`（只读） | T-063、T-066（Tier B 侧的宿主端口在 `plugin-harmony-plan.md` 的 T-35） | **5** | 新 `test_xruntime_same_patch_across_tiers`；新 `test_xruntime_limit_boundary_is_128`（128 过、129 拒）；`cargo test -p matia-plugin --test xruntime` | 6 | 可派（Tier A 侧今天可写；双侧等 T-35） |
+| **T-070**<br>（新增，**Tier B 性能预算测试**） | Tier B 的时间/规模预算门 | ① 桌面 wasmtime **200 ms** / 鸿蒙 wasmi **2000 ms** 两档预算断言；② `fuel` 预算让死循环插件 **trap**（不是杀进程）；③ `TIER_B_NODE_LIMIT = 128` 的边界（128 过 / 129 拒）。<br>人日：复用 T-069 的装置，只需加预算断言（本次新增，估） | `crates/matia-plugin/tests/budget.rs`（新） | T-069 | **3** | 新 `test_tier_b_hook_budget_is_2000ms_on_wasmi`；新 `test_tier_b_infinite_loop_is_trapped_by_fuel`（`while True: pass` → `wasm trap: all fuel consumed`）；新 `test_tier_b_node_limit_is_128` | 6 | **条件可派**：桌面 wasmtime 侧今天可写；wasmi 侧的真机 tick 要等 `plugin-harmony-plan.md` 的 T-35/T-40 |
+
+> **本节的验收边界（别读成"插件已经能用了"）**：以上 8 行**全部是待做**，`ls crates/matia-plugin` 今天仍然不存在
+> （`product-boundary.md` S0-29）。T-063…T-070 落地前，任何"插件系统已可用"的说法都违规（`AGENTS.md` 口径纪律）。
+
 ---
 
 ## 3. 批次表、集成检查点、可分工判据
@@ -284,6 +313,7 @@ grep -rn 'test_contract_block_height_and_page_fields' crates/        # → 0 命
 | **3** | **5** | T-045→T-005（build.rs 缺字 → pdf 书签）· T-013→T-014→T-019（props 消费 → 定高盒 → 目录）· T-029（鸿蒙 v0，等 T-026 + SDK）· T-034→T-035→T-036（`.mdeck` 链）· T-043（坐标一致，若 S-10 裁定） | T-005 依赖 T-013（`level` 来自 props）；T-029 是纯新目录，可与任何人并行 |
 | **4** | **4** | ★T-015→T-021（表格 → 分栏，同一 `stack.rs` 租约）· T-017→T-018（图 → 公式，同一 `pdf.rs`）· T-037→T-038→T-039（表格数据链）· T-040（五预设） | 批 4 的 `stack.rs` 只给一个人：表格 27 人日 + 分栏 20 人日，整批都在他身上 |
 | **5** | **2** | **T-049** 阻塞项重评估 + 收口：清单 `--bless` + 基线复核 + 全仓 `make gates` + 台账回写 | 由 integrator 做；`T-016/T-020/T-023/T-025/T-027/T-028/T-030/T-031/T-041` 在规格落地后按 §3.3 重新入队 |
+| **6** | **3** | ★T-063（`crates/matia-plugin`，全库唯一的新 crate）· ★T-066（`presenter/plugin_api.rs`）· 其余 T-064 · T-065 · T-067 · T-068 · T-069 · T-070 | **插件链（§2.9）**：T-063 是所有人的前置。`plugin_cmds.rs`/`plugin_api.rs` 全是**新建文件**，不抢批 1/2 的 `presenter` 租约；**唯一的共享文件是 `undo.rs`（T-065）**——它是 `D-P` 单写者，**谁在改 `undo.rs` 就先让路**。`.mdeck` 链（T-034..T-036）在批 3 已占 `render/`，与此不重叠 |
 
 ### 3.2 每批的集成检查点（命令可整段粘贴）
 
@@ -372,7 +402,7 @@ bash scripts/integrate.sh land                  # 候选分支在临时树里全
 
 ## 4. 覆盖矩阵（证明没有漏项）
 
-### 4.1 产品边界 12 项「承诺能做到」
+### 4.1 产品边界 12 项「承诺能做到」+ 转向解锁的 C-13…C-16（本表补 C-16）
 
 | # | 承诺 | 现状 | 任务 |
 |---|---|---|---|
@@ -388,6 +418,11 @@ bash scripts/integrate.sh land                  # 候选分支在临时树里全
 | C-10 | 撤销/重做；只撤销 AI 的改动 | ⚠️ 引擎侧通，壳侧 0 行、ABI 无 `undo/redo` | **T-026**（ABI）+ **T-025**（壳编辑闭环） |
 | C-11 | 界面五语言（含阿语 RTL） | ✅ 已通（256 键 ×5） | RTL 接线 → **T-024**（`is_rtl`） |
 | C-12 | 三窗口同时编辑互不干扰 | ⚠️ 引擎侧通（`test_ffi_handles_are_isolated`），壳侧 0 行 | **T-028** |
+| **C-16** | 插件让软件变成"你行业的专用工具"（原 N-14）——**已按平台分档**：桌面全量 / 鸿蒙规则级（`product-boundary.md` §1.1 的分档段 + ADR-0021 §6.1） | ❌ 0 行：`crates/matia-plugin` 不存在（S0-29） | **T-063…T-067**（ADR-0019 的 T-30…T-34）+ **T-068**（`matia.compute`，鸿蒙没有 numpy 的替代物）+ **T-069**（对拍矩阵）+ **T-070**（Tier B 预算测试） |
+
+> **C-13/C-14/C-15（HarfBuzz 三项）不在本表**：它们的前置链在 §4.2 的 P1/P4/P7 与 `engine-capability-spec.md` §3.3，
+> 由 T-20…T-25 承接（本表是"任务视图"，HarfBuzz 的任务号沿用 ADR-0018 的两位数，与插件同一条纪律：
+> **不复用三位数编号**）。
 
 ### 4.2 引擎规格 39 项「需前置」→ 10 个聚合任务（不是 39 条碎任务）
 
@@ -494,7 +529,8 @@ bash scripts/integrate.sh land                  # 候选分支在临时树里全
 | T-037..T-039（表格数据 + 三重一致） | 18 | 教研员"打开 xlsx 改一格"的验收动作没了 |
 | T-016/T-017/T-018（注区/图/公式） | 90 | M1 的"插图/公式/脚注"三项内容能力全丢 |
 | T-020/T-023（内容模型裁决/多字面） | 40 | 交叉引用、页眉页脚、加粗斜体全无 |
-| 全表合计 | **可派 38 项 ≈396 人日**（乐观）／**≈645 人日**（T-003 取 111、T-015 取 190 的规划口径）；**含阻塞/规格项 62 项 ≈510 / ≈759 人日** | 与 `product-boundary.md` §5 的"缺 13.4 个月"同源 |
+| **T-063..T-070（插件引擎，§2.9）** | **69** | ADR-0019 的 C-16 整条落空——"插件是项目最核心的差异化能力"这句话只剩 PPT。**但这 69 人日里 8 人日是 `matia.compute`（T-068）**：砍掉它等于承认"鸿蒙上没有任何数据处理能力"（`product-boundary.md` N-19） |
+| 全表合计 | **可派 46 项 ≈465 人日**（乐观）／**≈714 人日**（T-003 取 111、T-015 取 190 的规划口径）；**含阻塞/规格项 70 项 ≈579 / ≈828 人日** | 与 `product-boundary.md` §5 的"缺 13.4 个月"同源。**旧口径各有 +69**（ADR-0021 §6 之后的插件重估：396→465 / 645→714 / 510→579 / 759→828） |
 
 ### 5.3 五条不能再踩的坑
 

@@ -86,12 +86,23 @@
 | **C-13** | 阿拉伯文/印度文/泰文**正文**能正确连写（原 N-01） | HarfBuzz 整形：`hb_buffer_set_script/direction` + `init/medi/fina/isol` + `rlig`；结果喂 `line::tokenize_items_shaped` | `matia typeset bench/ar.txt` → 字形数 **<** 码位数（连写生效）；`hb-shape` 同参数输出与本引擎 gid 序列**逐字形相同**（ADR-0018 验收第 1 条）；`pdftotext` 取回文本与源文本逐字符相同 | **待做 T-21…T-23**（真源 0 行，S0-28） |
 | **C-14** | 西文 kerning + 连字（`fi`/`fl`/`ffi`），旧风格数字 | HarfBuzz `kern`/`liga`/`onum` 特性；`Token.adv` 改用 `x_advance` | ① `hb-shape` 对拍 `A`+`V` 的 `x_advance` 与我们的 `Token.adv` 相同；② 含 `fi` 的段 PDF 字形数 = 字符数 − 连字数；③ **回归门**：无 kern 影响的中文语料，改前/改后 PDF 内容流 `sha256` **相同** | **待做 T-22** |
 | **C-15** | 竖排（縦組み）：括号转向、句读位置、标点旋转（原 N-03） | HarfBuzz `vert`/`vrt2` + `vmtx`；**我们**要另做竖排坐标轴模型（`page_point`/`Grid`/`Baseline` 各一套） | 竖排段落里字形 x 固定、y 递增；`（` 转向为 `︵`；行高按 `vmtx`；**前置**：`Section.props.writing_mode` 需要 props 通道（§6.4 S-08） | **待做 T-40**（卡 P1） |
-| **C-16** | 装插件让软件变成"你行业的专用工具"：题目编号、参考文献格式、Excel 导入（原 N-14） | `matia-plugin`：CPython 嵌入 + `plugin.toml` 权限清单 + 文档 API + 排版钩子 + 导出钩子 + UI 扩展点 | ADR-0019 的 5 条验收：① Python 插件能读写节点/注册菜单/导出前改内容 ② 插件崩溃或超时不影响宿主 ③ 未授权 `net` 的插件调 `requests` 必须报错 ④ 插件改动可撤销 ⑤ 示例插件 ≥3 个各有测试 | **待做 T-30…T-34**（crate 不存在，S0-29） |
+| **C-16** | 装插件让软件变成"你行业的专用工具"：题目编号、参考文献格式、Excel 导入（原 N-14）**——承诺已按平台分档，见下方"分档"段与 ADR-0021 §6** | `matia-plugin`：~~CPython 嵌入~~（**已收窄，见 ADR-0021 §6**：桌面是 CPython 嵌入，鸿蒙是 RustPython-on-wasm）+ `plugin.toml` 权限清单 + 文档 API + 排版钩子 + 导出钩子 + UI 扩展点；**运行时按平台分档**：桌面 = CPython（全量 PyPI）；鸿蒙 = RustPython-on-wasm（**只有纯 Python 包，且禁止数据加工**）+ 声明式规则 | ADR-0019 的 5 条验收：① Python 插件能读写节点/注册菜单/导出前改内容 ② 插件崩溃或超时不影响宿主 ③ 未授权 `net` 的插件调 `requests` 必须报错 ④ 插件改动可撤销 ⑤ 示例插件 ≥3 个各有测试。**这 5 条只在桌面（Tier A）上可验收**；Tier B 的判据见 ADR-0021 §6 与 `docs/dev/plugin-spec.md` §3.15 | **待做 T-30…T-34**（= `docs/dev/work-split.md` 的 T-063…T-067；`crates/matia-plugin` 不存在，S0-29） |
+
+> **C-16 的分档（ADR-0021 §6 实测后收窄，2026-12-12）**——一条承诺，两种成色，**不许再笼统说"插件支持 Python"**：
+>
+> | 档 | 在哪 | 能做到 | 明确做不到 |
+> |---|---|---|---|
+> | **桌面全量** | macOS / Windows / Linux（Tier A） | 任意 PyPI 库（含 `numpy`/`pandas`/`lxml`）、整篇文档进出、批量数据加工、任何钩子 | — |
+> | **鸿蒙规则级** | 鸿蒙（Tier B + Tier C） | 纯 Python 包；**给选择器和规则、让宿主干活**（编号、格式检查、字段改名）；声明式规则全覆盖 | **数据加工**（整篇文档 json 往返：2000 节点 wasmi 上 23 139 ms / 桌面 6.4 ms，**3621 倍**）；C 扩展库（wasip1 无 `dlopen`）；打字路径钩子（10–50 ms 预算内 wasmi 只够几十个节点） |
+>
+> 依据：ADR-0021 **§6.1**（三条硬约束）、**§6.2**（四个推翻条件裁决）、**§6.3**（fuel 指令级预算）。
+> 规则正文在 `docs/dev/plugin-spec.md` §3.15；27 个 `doc.*` 的逐条档次在同一文件 §3.12。
+> **"鸿蒙也支持 Python 库"是违规表述**（只支持纯 Python 包，且不许做数据加工）——见 `AGENTS.md` 口径纪律。
 
 **这张表的用法**：任何"我们已经支持 X"的说法，必须能指到表中一行并跑出判据。
 指不到的，就不是承诺，是愿望。
 
-### 1.2 明确不做的（18 项编号保留；其中 4 项已移出本表）
+### 1.2 明确不做的（19 项编号保留；其中 4 项已移出本表）
 
 > **2026-12-12 更新**：**N-01 / N-02 / N-03 / N-14 已由 ADR-0018 / ADR-0019 移出本表**，能力承诺移到 §1.1 的 C-13–C-16。
 > **编号不删、不重排、不复用**（与 STD-D10 的"编号只增不删"同一条纪律）：旧文档/旧 PR 里指向 N-01 的链接仍然有效，
@@ -117,6 +128,7 @@
 | **N-16** | 用覆盖率当门禁 | ADR-0013：AI 全写模式下覆盖率会被假测试刷绿；改用"必须验证清单 + 断言强度门" | 已有 G4b/G5/G5b 三道替代门 |
 | **N-17** | Word/PPT 与 PDF **像素级**一致 | PRD §16.2：docx 只承诺"尽量像"+差异报告；OOXML 无等价概念（固定行距/跨页表） | 承诺像素一致=承诺不可能，口碑反噬（R10） |
 | **N-18** | 鸿蒙分布式 / 服务卡片 / 跨设备流转 | PRD §22.3：M7 可选；当前连第一帧都没有（R03） | 先有第一帧，再谈流转 |
+| **N-19** | **鸿蒙上用 `numpy`/`pandas` 等 C 扩展库**（ADR-0021 §6 实测后新增） | **机制性不可用，不是工程量问题**：① 鸿蒙上没有原生 CPython（`plugin-spec.md` §7.5）；② Tier B 的 Python 跑在 `wasm32-wasip1` 里，而 **wasip1 没有 `dlopen`**，C 扩展无法在运行期加载；③ PyPI 上 numpy 的 **66 个 wheel 里一个 wasm 标签都没有**（`pip download --platform wasm32-wasip1 numpy` → `from versions: none`）；④ Pyodide 的 numpy 是 **emscripten ABI**（要 JS glue），`wasmi`/`wasmtime` 都加载不了。ADR-0021 §6.2 对推翻条件 3 的裁决：**库承诺保持"纯 Python"，不升级** | 不必再提"等生态成熟 / 自己编一个 wasm 版"：要 numpy 的插件**只在桌面跑**；鸿蒙侧的替代物是宿主侧 Rust 实现的 `matia.compute`（ADR-0021 §2.3，落地见 `docs/dev/work-split.md` 的 T-068），插件调它而**不是** `import numpy`。能翻案的唯一证据是"N1 验出有可用的 numpy wasm 构建"（ADR-0021 §5 推翻条件 3）——**今天没有** |
 
 ### 1.3 待定的（7 项编号保留：**D-05 已由 ADR-0018 关闭**，其余 6 项仍待拍板）
 

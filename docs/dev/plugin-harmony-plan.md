@@ -262,7 +262,7 @@ CPython/RustPython 的编译发生在**构建机**上（`wasm32-wasip1` 目标�
 | 无 C 扩展 | import 扫描发现 C 扩展 → 平台矩阵里勾掉 ohos | HP-E15 |
 | 无网络（默认） | WASI p1 的 `sock_*` 默认不授予；要网络只能在 Tier A | 运行时能力，非实测 |
 | 算力预算可硬停 | `Store::set_fuel(n)`：`while True: pass` 的插件在指令预算耗尽时**被 trap 掉**（`wasm trap: all fuel consumed by WebAssembly`），不需要信号/杀进程 | **HP-E22** |
-| 单钩子算力预算 | 见 §7 的换算表：ohos(wasmi) 上的 json 只有 ~10 节点/200 ms | HP-E16 |
+| 单钩子算力预算 | 桌面 wasmtime **200 ms** / 鸿蒙 wasmi **2000 ms**；单钩子累计搬入节点数 ≤ **128**（`TIER_B_NODE_LIMIT`，`plugin-spec.md` §3.15.2）。<br>~~旧写法："ohos(wasmi) 上的 json 只有 ~10 节点/200 ms"~~ → **已修正，见 §7 的"修正说明"**（用错了预算档，低估约 17 倍） | ADR-0021 §6.1-2 + HP-E16 |
 
 **Tier B 的确定性**（对齐 `plugin-spec.md` §5.7）：WASM 侧同样要固定
 `PYTHONHASHSEED=0`、`TZ=UTC`、`PYTHONUTF8=1`，且**禁用 `time.time()` 直读**（RustPython 支持 `time`，
@@ -305,10 +305,13 @@ CPython/RustPython 的编译发生在**构建机**上（`wasm32-wasip1` 目标�
 [plugin]
 id = "edu.numbering"
 version = "1.2.0"
-# 新增：运行时的"档位"，与 runtime 正交
-#   "native"  = Tier A（宿主 CPython）
-#   "wasm"    = Tier B（RustPython on wasmi/wasmtime）
-#   "builtin" = Tier C（声明式，解释器在宿主里）
+# runtime 的合法值由 `plugin-spec.md` §9.2 定义（**单一真源，就 4 个**）：
+#   "python"       = Tier A（宿主 CPython + 每插件 venv，全 PyPI）
+#   "wasm"         = Tier B（RustPython on wasmi/wasmtime，**只有纯 Python 包**）
+#   "dotnet"       = Tier A 的第二个客户端（**只承诺桌面**，ADR-0021 §6 / §4「不做」）
+#   "declarative"  = Tier C（声明式规则，解释器在宿主里）
+# 注：本文早期草稿写的 "native"/"builtin" 是 python/declarative 的同义说法，
+#     **不许进 manifest**（ADR-0021 §6 同步时裁决；理由见 `plugin-spec.md` §9.2 的"不引入同义词"）
 runtime = "wasm"
 runtime_min = "wasm-py3.13"        # 语义化：<解释器>-py<major>.<minor>
 
@@ -407,13 +410,31 @@ json 2000 节点往返（序列化 + 反序列化）。同一份脚本，四个�
 |---|---|---|
 | Tier B 单钩子预算（桌面 wasmtime） | 200 ms | 与 Tier A 的 `on_save` 预算同量级（`plugin-spec.md` §4.3） |
 | Tier B 单钩子预算（鸿蒙 wasmi） | 2000 ms | wasmi 约为 wasmtime 的 1/15（`loop` 1027/67 = 15.2×，`re.sub` 74/13.7 = 5.4×，取保守 15×） |
-| Tier B 单次能处理的 json 规模 | 桌面 ≈ **150 节点**；鸿蒙 ≈ **10 节点** | 200 ms ÷ (2617 ms/2000 节点)，再除 15 |
+| Tier B 单次能处理的 json 规模<br>~~旧推导（**已作废**）~~ | ~~桌面 ≈ **150 节点**；鸿蒙 ≈ **10 节点**~~ | ~~200 ms ÷ (2617 ms/2000 节点)，再除 15~~ |
+| **Tier B 单次能处理的 json 规模<br>（修正值，以 ADR-0021 §6.1-2 为准）** | 桌面 ≈ **152 节点**；鸿蒙 ≈ **172 节点**；**规格取 128**（留 ~15% 余量）→ `TIER_B_NODE_LIMIT` | 桌面 200 ms ÷ 1.31 ms/节点；鸿蒙 **2000 ms** ÷ 11.57 ms/节点（**不是 200 ms**） |
+
+> **修正说明（为什么"鸿蒙 ≈ 10 节点"作废，2026-12-12 与 ADR-0021 §6 对账）**：旧推导有两处自相矛盾——
+> ① 鸿蒙那格套了**桌面的 200 ms**，而本表上一行与 ADR-0021 §6.1-2 都写 **2000 ms**；
+> ② 在**已经实测过的 json 单价**（23139 ms ÷ 2000 节点 = 11.57 ms/节点）上**又乘了一次 15×**
+> （那 15× 是 `loop` 项的 wasmi/wasmtime 比；json 项的实测比是 **8.8×**，两次 wasmtime 运行取 2617/3477 的中点）。
+> 两处叠加把容量**低估了约 17 倍**。修正后：**以 ADR-0021 §6.1-2 为准**，规则正文落在
+> [`plugin-spec.md`](plugin-spec.md) §3.15.2（含 128 的推导与验算）。
+>
+> **方向不变，但理由要换**：Tier B 仍然**禁止整篇文档进出 Python**（23 139 ms 是硬事实）——
+> 只是不要再拿"10 个节点"当判据：那个数会让插件作者以为"连 20 个节点的编号都做不了"，
+> 而实际预算是 172 个节点、规格卡在 128。**夸大限制和夸大能力一样有害**：前者会让人直接放弃 Tier B。
 
 **所以 Tier B 的正确用法是「小数据 + 文本规则」**（编号、格式检查、字段改名），
 **不是「整篇文档进出 Python」**。整篇文档的批处理请留在 Tier A。
+（这句话**不变**——变的只是"小数据"的边界从 ~10 节点修正到 ~172 节点、规格卡 128。）
 
 **冷启动成本**：`rustpython.wasm` 加载 1.7 s（wasmtime 51，Python 绑定）；wasmi 编译 62 ms（解释器不需要 JIT）。
 → 结论：**Tier B 的 worker 必须常驻**（复用已加载的实例），不能"每钩子启动一次"。
+
+> **修正（ADR-0021 §6.2 对推翻条件 2 的裁决）**：wasmi 编译 35.5 MiB 只要 **62 ms**，
+> 所以"必须常驻"**不再是被推翻条件逼出来的硬结论**——它降级为**性能优化**（每次省 62 ms 编译 + 4 ms instantiate + 25 ms `_start`）。
+> 仍然建议常驻，但**不能再拿"1.7 s 冷启动"当理由**：那 1.7 s 是 wasmtime + Python 绑定的一次性开销，
+> 不是 wasmi 的模块编译时间（两者的区别决定了"是否必须常驻"，别混用）。
 
 ---
 
@@ -459,7 +480,7 @@ json 2000 节点往返（序列化 + 反序列化）。同一份脚本，四个�
 | **T-37** | `analyze` 静态 import 扫描器（决定平台矩阵） | 对 `import numpy` 的插件必须判 `ohos: unsupported` 并给出 `MT-7002` | §6.2 |
 | **T-38** | Tier C 规则解释器（TOML）覆盖四类场景 | 4 个示例规则在四端（含 ohos）跑出与 Tier A 等价的文档 patch | `plugin-spec.md` §7.5 H1 |
 | **T-40** | 鸿蒙真机验证 **wasmer+cranelift 的 JIT 能否拿到可执行内存**（W^X） | 能 → Tier B 在鸿蒙上提速一个数量级（wasmi 的 15× 惩罚消失）；不能 → 永久钉 wasmi | §3 的编译期结论 |
-| **T-39** | Tier B 的钩子预算门 | wasmi 上 200 ms 预算内跑通"编号 1 万个节点的编号规则"，超时按 §4.3 只跳过本次 | §7 |
+| **T-39** | Tier B 的钩子预算门 | **预算按 ADR-0021 §6.1-2：wasmi 2000 ms**（本文 §7 旧推导曾写 200 ms，已修正）；"编号 1 万个节点"这类活**由宿主做**（插件只给选择器与规则，`matia.compute` 承接），**插件侧搬入节点数必须为 0**——这是 §6.1-1 的直接判据。超预算/超 `TIER_B_NODE_LIMIT`（128）即 `MT-7034` 并按 `plugin-spec.md` §4.3 只跳过本次 | §7 → `plugin-spec.md` §3.15.3 |
 
 ---
 
@@ -516,12 +537,25 @@ json 2000 节点往返（序列化 + 反序列化）。同一份脚本，四个�
 
 ## 13. 与既有规格的差异（需要同步修改的地方）
 
-| 文件 | 现在的写法 | 本文要求改成 |
+> **2026-12-12 对账结果**：下表前三行的差异**已经落地**（`plugin-spec.md` 与 ADR-0021 均已改，逐行给了证据位置）；
+> 第四行本来就已经完成。另补两行**本文自身的错**（§7 的容量推导、§10 的 T-39 预算），本轮一并修正——
+> 它们不影响"三层方案"，但会让插件作者把 Tier B 的能力估错 17 倍，属于必须改的错。
+
+| 文件 | 现在的写法 | 本文要求改成 | 状态 |
+|---|---|---|---|
+| [`plugin-spec.md`](plugin-spec.md) **D8** | 鸿蒙 = "不承诺 CPython，v1 走声明式（H1）" | 改为"**三层**：桌面 CPython（A）/ WASM Python（B）/ 声明式（C）；鸿蒙上用 B+C" | ✅ **已同步**：`plugin-spec.md` §1 的 D8 行已是三层版本 |
+| 同上 §7.5 能力矩阵 | 鸿蒙"任意 PyPI 库 ❌" | 补一行"**纯 Python 包 ✅（Tier B）**"，并把 C 扩展单列 | ✅ **已同步**：§7.5 能力矩阵已有该行；并追加 **Tier B 禁止数据加工** 的限制（ADR-0021 §6.1-1） |
+| 同上 §9.2 manifest | `runtime = "python" \| "dotnet" \| "declarative"` | 增值 `"wasm"` + `[wasm]`/`[capabilities]` 段（向后兼容） | ✅ **已同步**：§9.2 的 `runtime` 合法值已为 `python/wasm/dotnet/declarative` 四值枚举，并加了 `[wasm]` 的校验行；本节 §6.1 的 `native`/`builtin` 已被裁决为**不许进 manifest 的同义词** |
+| ADR-0021 | 该 ADR 把 Tier B 记为『CPython-wasm in wasmi』，并把体积/库/numpy 三项记为『待 N1 验』 | 已回填到其 **§6**：Tier B 定为 **RustPython**（推翻条件 1 触发）、numpy 承诺不升级（推翻条件 3 不成立）、新增 R7（wasmer+cranelift 的 W^X 待真机） | ✅ 按 ADR-0021 §6 为准（本文不再有主张） |
+| **本文 §7**（本轮修正） | "鸿蒙 ≈ **10 节点**"，推导里混用了桌面 200 ms 预算 + 二次乘 15× | 鸿蒙按 **2000 ms** 算 → ≈ **172 节点**，规格取 **128**（`TIER_B_NODE_LIMIT`） | ✅ 已改（见 §7 的"修正说明"），规则正文在 `plugin-spec.md` §3.15.2 |
+| **本文 §10 T-39**（本轮修正） | "wasmi 上 200 ms 预算内跑通'编号 1 万个节点'" | 预算改 **2000 ms**；"1 万个节点"由**宿主**做，**插件侧搬入节点数 = 0**（ADR-0021 §6.1-1） | ✅ 已改 |
+
+**还没被同步、需要别人接手的**（不在本文作者租约内）：
+
+| 目标 | 缺什么 | 谁 |
 |---|---|---|
-| [`plugin-spec.md`](plugin-spec.md) **D8** | 鸿蒙 = "不承诺 CPython，v1 走声明式（H1）" | 改为"**三层**：桌面 CPython（A）/ WASM Python（B）/ 声明式（C）；鸿蒙上用 B+C" |
-| 同上 §7.5 能力矩阵 | 鸿蒙"任意 PyPI 库 ❌" | 补一行"**纯 Python 包 ✅（Tier B）**"，并把 C 扩展单列 |
-| 同上 §9.2 manifest | `runtime = "python" \| "dotnet" \| "declarative"` | 增值 `"wasm"` + `[wasm]`/`[capabilities]` 段（向后兼容） |
-| ADR-0021 | 该 ADR 把 Tier B 记为『CPython-wasm in wasmi』，并把体积/库/numpy 三项记为『待 N1 验』 | 已回填到其 **§6**：Tier B 定为 **RustPython**（推翻条件 1 触发）、numpy 承诺不升级（推翻条件 3 不成立）、新增 R7（wasmer+cranelift 的 W^X 待真机） |
+| `docs/dev/engine-capability-spec.md` §9.5 | 错误段目前只到 `MT-7025` 附近，本轮新增 `MT-7034 tier_b_bulk` 需要登记（`plugin-spec.md` §10.3 已列） | D-C（错误码 owner） |
+| `docs/dev/work-split.md` §2.9 | 本文的 T-35…T-40 尚未落成三位数编号（插件 T-30…T-34 → T-063…T-067；新增三项 → T-068/T-069/T-070 已落） | integrator（§2.9 已写，T-35…T-40 待批） |
 
 ---
 
