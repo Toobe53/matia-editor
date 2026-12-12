@@ -8,7 +8,7 @@
 |---|---|---|---|---|---|
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T03:00+08:00 | D-11 | open |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T03:00+08:00 | D-11 | open |
-| s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | open |
+| s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |
 
 ## 14 个 W-EX 文件（同一时间只许一个 worker）
 

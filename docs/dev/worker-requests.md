@@ -9,3 +9,4 @@
 | R-02 | lead | `LayoutEngine` trait | `layout_tree(&Tree)` + `paragraphs_indexed` | 桌面壳抄了 4 条过滤规则 | **已接**（J2，5e499c3） |
 | R-03 | lead | `doc::Node` | `props`（字号/行距/缩进/标题级别） | 块级属性、大纲层级、竖排全卡它 | **在接**（S1，D-11） |
 | R-04 | lead | `matia-i18n` | 状态栏 4 个键（页码/字数/耗时/预算） | 桌面壳状态栏暂用中文字面量 | 待接 |
+| R-05 | s2-notdef | `crates/matia-core/src/render/cff.rs` | `subset_cff_plan` 的 gid 过滤放开 `gid == 0` 的别名（去掉该分支里的 gid==0 条件） | D-13：同一 PDF 里第 2 个及以后的缺字是空白（PDF 引用了子集里不存在的别名 CID `<FFFF>`/`<FFFE>`）；一行修法已在独立树实测，3 个缺字全部出方框且 `pdftotext` 保留原字符 | 待接 |
