@@ -118,6 +118,7 @@ matia-core/layout.rs	content_width	契约
 matia-core/layout.rs	exhausted	非契约
 matia-core/layout.rs	first_baseline	非契约
 matia-core/layout.rs	flows_styled	非契约
+matia-core/layout.rs	flows_styled_with_report	非契约
 matia-core/layout.rs	from_props	非契约
 matia-core/layout.rs	has_fragment_lines	非契约
 matia-core/layout.rs	heading_level	非契约
@@ -128,6 +129,8 @@ matia-core/layout.rs	layout_blocks	契约
 matia-core/layout.rs	layout_blocks_at	非契约
 matia-core/layout.rs	layout_blocks_styled_at	非契约
 matia-core/layout.rs	layout_slides	契约
+matia-core/layout.rs	layout_with_toc_report	非契约
+matia-core/layout.rs	layout_tree_flows_at	非契约
 matia-core/layout.rs	line_height	契约
 matia-core/layout.rs	line_pitch	非契约
 matia-core/layout.rs	line_pitch_at	非契约

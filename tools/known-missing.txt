@@ -9,8 +9,6 @@
 #   3. 每条必须挂一个真实存在的 TD 编号
 #   4. 只允许挂"功能未实现"的条目；因为代码坏了而导致测试失败的，不许挂在这里
 
-test_toc_entries_match_headings_in_order	TD-16	目录生成未实现（M1 第 1 项）
-test_toc_page_matches_heading_page	TD-16	目录页码需两 pass 收敛，未实现
 test_header_odd_even_follows_section	TD-16	奇偶页眉需 Section 字段规格，未实现
 test_figure_caption_same_page_and_adjacent	TD-17	图与题注未实现（M1 第 4 项）
 test_figure_not_separated_at_page_bottom	TD-17	同上

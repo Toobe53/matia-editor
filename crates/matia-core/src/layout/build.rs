@@ -260,6 +260,12 @@ pub(crate) enum Flow {
     Table(TableBox),
     /// 浮动体（不进正文流，由 pass 2 放到页边）
     Float(FloatBox),
+    /// 目录生成块（T-019）：一个 `TOC` 节点 → 一个多行行盒。
+    ///
+    /// 行块策略（与 T-015 的表格同一思路）：每条目一行、字形直接进 `Block.lines`，
+    /// 三个渲染器**零改动**。页码标签由 `layout.rs` 的两 pass 不动点算好后填进
+    /// [`TocEntry::label`]；本模块只负责"一行怎么摆"（缩进 + 右对齐标签）。
+    Toc(TocFlow),
 }
 
 impl Flow {
@@ -270,9 +276,37 @@ impl Flow {
     fn kind(&self) -> BlockKind {
         match self {
             Flow::Text { kind, .. } | Flow::Fixed { kind, .. } => *kind,
-            Flow::Table(_) | Flow::Float(_) => BlockKind::Paragraph,
+            Flow::Table(_) | Flow::Float(_) | Flow::Toc(_) => BlockKind::Paragraph,
         }
     }
+}
+
+/// 目录生成块的一条目（T-019）。
+///
+/// 三个字段都是**排版的输入**而不是排版结果：标题来自 `node_block` 的块文本
+/// （与正文标题同源），层级来自 `BlockKind::heading_level`，页码标签来自
+/// `layout.rs` 的不动点迭代（通篇阿拉伯页码：页下标 + 1）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TocEntry {
+    /// 标题层级（1–3）：缩进 = `(level − 1) × TOC_INDENT_PER_LEVEL_EM` em
+    pub(crate) level: u8,
+    /// 标题文本
+    pub(crate) title: String,
+    /// 页码标签（由两 pass 不动点算出；只做阿拉伯数字）
+    pub(crate) label: String,
+}
+
+/// 目录生成块（T-019）：一个 `TOC` 节点 → 一个多行行盒。
+///
+/// **为什么是行盒而不是新块类型**：行块策略让 `Block.lines` 装下全部条目，
+/// PDF/HTML/SVG 三个渲染器一行都不用改（与 T-015 表格同一先例）。
+/// 块 `id` 落在**生成块 id 空间**（文本/表格块之后，见 `layout.rs::flows_styled`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TocFlow {
+    /// 稳定 id
+    pub(crate) id: BlockId,
+    /// 条目（文档顺序 == `Heading` 节点的文档顺序）
+    pub(crate) entries: Vec<TocEntry>,
 }
 
 /// 文本 → 盒子序列（**旧入口**，签名与返回类型不变）。
@@ -415,7 +449,7 @@ fn build_flows_inner(
                     out.push(BuiltItem::Lines(b));
                 }
             }
-            // 以下三个分支今天走不到（没有构造点）；接线由 T-014/T-015/T-017 做。
+            // Fixed/Float 今天走不到（没有构造点）；接线由 T-014/T-017 做。
             // 先写成**直通**：盒子已经是 pass 1 的形态，本 pass 不再加工。
             Flow::Fixed {
                 id,
@@ -436,6 +470,20 @@ fn build_flows_inner(
                     continue; // 防御：resolved 与 flows 由同一循环生成，等长
                 };
                 out.push(BuiltItem::Lines(table::to_built_block(t, metrics)));
+            }
+            // T-019：目录生成块 → 行盒（一条目一行）。与表格同款行块策略：
+            // 产物是普通行，pass 2/渲染器不需要知道"这是目录"。
+            Flow::Toc(t) => {
+                let Some(&(metrics, st)) = resolved.get(seq) else {
+                    continue; // 防御：resolved 与 flows 由同一循环生成，等长
+                };
+                if let Some(mut b) =
+                    build_toc_block(t, font, setup, metrics, shaper, shape_cache.as_deref_mut())
+                {
+                    b.space_before = st.space_before;
+                    b.space_after = st.space_after;
+                    out.push(BuiltItem::Lines(b));
+                }
             }
             Flow::Float(f) => out.push(BuiltItem::Float(f.clone())),
         }
@@ -506,6 +554,36 @@ fn build_one(
     shaper: Option<&dyn Shaper>,
     shape_cache: Option<&mut crate::shape::cache::ShapeCache>,
 ) -> Option<BuiltBlock> {
+    build_one_with_width(
+        id,
+        kind,
+        text,
+        font,
+        setup,
+        metrics,
+        shaper,
+        shape_cache,
+        setup.content_width(),
+    )
+}
+
+/// [`build_one`] 的显式断行带宽版本（T-019 的目录块用）。
+///
+/// 目录条目按标题级别缩进、右侧还要给页码标签留位，所以标题的断行带宽
+/// **小于**版心宽（`content_width − indent − label_reserve`）。除此之外本函数
+/// 与 [`build_one`] 逐行相同：tokenize → KP 断行 → 行内定位。
+#[allow(clippy::too_many_arguments)] // 与 build_one 同参 + 断行带宽（TOC 专用）
+fn build_one_with_width(
+    id: BlockId,
+    kind: BlockKind,
+    text: &str,
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+    metrics: KindMetrics,
+    shaper: Option<&dyn Shaper>,
+    shape_cache: Option<&mut crate::shape::cache::ShapeCache>,
+    measure_width: Length,
+) -> Option<BuiltBlock> {
     let size = metrics.size;
     let em = size;
 
@@ -519,7 +597,7 @@ fn build_one(
         (Some(s), Some(cache)) => cache.tokenize(
             text,
             em,
-            setup.content_width(),
+            measure_width,
             s,
             &setup.shape_features,
             &mut measure,
@@ -527,12 +605,12 @@ fn build_one(
         (Some(s), None) => crate::line::tokenize_items_shaped(
             text,
             em,
-            setup.content_width(),
+            measure_width,
             s,
             &setup.shape_features,
             &mut measure,
         ),
-        (None, _) => crate::line::tokenize_items(text, em, setup.content_width(), &mut measure),
+        (None, _) => crate::line::tokenize_items(text, em, measure_width, &mut measure),
     };
     // 字形号由字体层回填 —— **只补空位**（`gid == 0` 是 cmap 回退路径的标记）。
     // 整形路径产出的 gid 已经是连字/复合字形后的真值，按 `ch` 反查 cmap 会把它
@@ -551,7 +629,7 @@ fn build_one(
 
     // 2) 断行（真实度量）。收敛判据：非末行必须填到版心 0.5% 内，
     //    否则换更宽的宽容度重排（ADR-0012）。
-    let mut breaks = kp::break_items_converged(&items, setup.content_width(), 3000);
+    let mut breaks = kp::break_items_converged(&items, measure_width, 3000);
     if breaks.is_empty() {
         // 无可行断点（单个字形比行宽还宽）：按项硬切，绝不丢内容（PRD §9.4）。
         //
@@ -563,7 +641,7 @@ fn build_one(
         breaks = crate::line::drop_breaks_splitting_clusters(
             &items,
             &tokens,
-            kp::emergency_breaks(&items, setup.content_width()),
+            kp::emergency_breaks(&items, measure_width),
         );
     }
     if breaks.is_empty() {
@@ -601,7 +679,7 @@ fn build_one(
             line_from,
             b.item,
             from_token,
-            setup.content_width(),
+            measure_width,
             ratio,
         );
         from_token = next_token;
@@ -647,6 +725,167 @@ fn build_one(
         // 文本块：不是表格（零行为变化的结构性字段）
         table: None,
     })
+}
+
+/// 页码标签预留宽度（位数上限，T-019）。
+///
+/// **必须是常数**：如果按实际标签宽度预留，页码从 `9` 变 `10` 会让标题断行带宽
+/// 变化 → 目录行数/分页变化 → 页码又变，不动点可能振荡。固定 5 位让"断行只看标题"，
+/// 于是标签数值只影响字形 x、不影响任何行数——这是两 pass 迭代稳定性的结构保证。
+const TOC_LABEL_RESERVE_DIGITS: i32 = 5;
+
+/// 一个数字的步进（标签宽度按"每位数同宽"估：思源宋体的数字是等宽的）。
+///
+/// 缺字（理论不可能：数字是字体必备字符）时退回半个 em，宁可标签窄一点，
+/// 也不让目录整块消失（不 panic，H1）。
+fn digit_advance(font: &FontRef<'_>, em: Length) -> Length {
+    match crate::outline::glyph_for(font, '0') {
+        Some(gid) => crate::outline::advance(font, gid, em),
+        None => Length::from_em_per_mille(em, 500),
+    }
+}
+
+/// 目录生成块 → 行盒（T-019）：每条目一行，标题按层级缩进、页码标签右对齐。
+///
+/// # 三渲染器零改动
+///
+/// 产物只有 `Vec<Line>`（字形 + x + baseline=0），与普通行盒同构；pass 2 对
+/// `BuiltItem::Lines` 一视同仁地分页/贴网格，所以 PDF/HTML/SVG 不需要知道"这是目录"。
+///
+/// # 断行带宽
+///
+/// 标题的断行带宽 = `content_width − 缩进 − 页码预留`（见 [`TOC_LABEL_RESERVE_DIGITS`]
+/// 为什么预留是常数）。标题超长时按行盒规则换行（多行条目），页码标签仍贴在该条目
+/// **最后一行**的右缘。
+///
+/// 返回 `None`：一条行都产不出（条目全空/全缺字）——不产空块（PRD §7.1）。
+fn build_toc_block(
+    flow: &TocFlow,
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+    metrics: KindMetrics,
+    shaper: Option<&dyn Shaper>,
+    mut shape_cache: Option<&mut crate::shape::cache::ShapeCache>,
+) -> Option<BuiltBlock> {
+    let content_width = setup.content_width();
+    let em = metrics.size;
+    let indent_unit =
+        Length::from_em_per_mille(em, super::TOC_INDENT_PER_LEVEL_EM.saturating_mul(1000));
+    let label_reserve = Length::from_milli(
+        digit_advance(font, em)
+            .milli()
+            .saturating_mul(TOC_LABEL_RESERVE_DIGITS),
+    );
+    let mut lines: Vec<Line> = Vec::new();
+    for entry in &flow.entries {
+        let indent = Length::from_milli(
+            indent_unit
+                .milli()
+                .saturating_mul(i32::from(entry.level.saturating_sub(1))),
+        );
+        // 标题带宽：版心 − 缩进 − 页码预留。版心极窄时退回版心宽（防御，不 panic）。
+        let avail = content_width - indent - label_reserve;
+        let avail = if avail.milli() > 0 {
+            avail
+        } else {
+            content_width
+        };
+        let Some(sub) = build_one_with_width(
+            flow.id,
+            BlockKind::Paragraph,
+            &entry.title,
+            font,
+            setup,
+            metrics,
+            shaper,
+            shape_cache.as_deref_mut(),
+            avail,
+        ) else {
+            continue; // 该条目标题排不出字形：跳过，不产空行
+        };
+        let mut last_of_entry: Option<usize> = None;
+        for mut line in sub.lines {
+            // 缩进是**块内每行**的几何偏移，不改 block 契约：行内字形整体右移。
+            for g in &mut line.glyphs {
+                g.x += indent;
+            }
+            line.width += indent;
+            lines.push(line);
+            last_of_entry = Some(lines.len() - 1);
+        }
+        if let Some(idx) = last_of_entry {
+            append_page_label(&mut lines[idx], &entry.label, font, em, content_width);
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let total = lines.len();
+    Some(BuiltBlock {
+        id: flow.id,
+        kind: BlockKind::Paragraph,
+        lines,
+        // 目录块的"断点"是我们自己产出的行：每个断点恰好产出一行（恒等映射）。
+        // pass 2 的孤寡行判据吃的是行数，与断点语义无关。
+        break_to_line: BreakToLine::identity(total),
+        metrics,
+        space_before: Length::ZERO,
+        space_after: Length::ZERO,
+        table: None,
+    })
+}
+
+/// 把页码标签右对齐到版心右缘，追加到 `line` 末尾（T-019）。
+///
+/// 标签**不进标题的断行文本**（否则标签位数会改变断点/行数，破坏不动点稳定性）；
+/// 它是"排完之后贴上去的字形"。因为目录块不参与编辑层 `DocMap`（生成块不在
+/// `paragraphs_indexed` 里），标签字形没有对应的源文本字节——簇区间锚到标题末字形的
+/// 簇上，保证 `cluster_start < cluster_end` 这条 `GlyphBox` 不变量仍然成立。
+fn append_page_label(
+    line: &mut Line,
+    label: &str,
+    font: &FontRef<'_>,
+    em: Length,
+    content_width: Length,
+) {
+    let mut glyphs: Vec<(skrifa::GlyphId, char, Length)> = Vec::new();
+    let mut width = Length::ZERO;
+    for c in label.chars() {
+        let Some(gid) = crate::outline::glyph_for(font, c) else {
+            continue; // 缺字：跳过该位（行内少一位总比整块丢内容好）
+        };
+        let adv = crate::outline::advance(font, gid, em);
+        glyphs.push((gid, c, adv));
+        width += adv;
+    }
+    if glyphs.is_empty() {
+        return;
+    }
+    let anchor = match line.glyphs.last() {
+        Some(g) => (g.cluster_start, g.cluster_end),
+        None => (0, 1),
+    };
+    let mut x = content_width - width;
+    if x.milli() < 0 {
+        x = Length::ZERO;
+    }
+    for (gid, ch, adv) in glyphs {
+        line.glyphs.push(GlyphBox {
+            gid,
+            ch,
+            x,
+            baseline: Length::ZERO, // 由 pass 2 统一赋值
+            advance: adv,
+            size: em,
+            cluster_start: anchor.0,
+            cluster_end: anchor.1,
+        });
+        x += adv;
+    }
+    // 右对齐后行实现宽度 = 版心右缘（末行自然宽口径；渲染器不读 width）。
+    if line.width < content_width {
+        line.width = content_width;
+    }
 }
 
 /// 网格步长：文档里**所有用到**的行距的最大公约数。

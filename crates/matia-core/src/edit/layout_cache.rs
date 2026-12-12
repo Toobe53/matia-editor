@@ -347,13 +347,23 @@ impl LayoutCache {
         }
         let next = cached_paragraphs(tree, &self.setup);
         // ---- 升级判据（§5.3 的规则表）----
+        // T-019（临时语义，留给 T-E7 owner 后续优化）：含 `TOC`/`PageNumber` 的文档
+        // **不做增量**。目录标签依赖全篇分页（两 pass 不动点），而增量重排只保证
+        // 脏块所在的页/计划正确，无法保证"改一个标题后目录标签仍与全页一致"；
+        // 所以有任何脏块就升级全量（`rebuild_full` 内部走 `flows_styled` 的不动点）。
+        // 性能代价：TOC 文档每次编辑全量重排；正确性优先，优化留给 T-E7。
+        let has_generated_nodes = tree
+            .nodes
+            .iter()
+            .any(|n| n.kind == "TOC" || n.kind == "PageNumber");
         let mut escalate = font_changed
             || dirty.escalated()
             || next.len() != self.paragraphs.len()
             || next
                 .iter()
                 .zip(self.paragraphs.iter())
-                .any(|(a, b)| a.style != b.style);
+                .any(|(a, b)| a.style != b.style)
+            || (has_generated_nodes && !dirty.blocks().is_empty());
         if !escalate {
             for (index, (new, old)) in next.iter().zip(self.paragraphs.iter()).enumerate() {
                 if new.text == old.text {
@@ -561,9 +571,14 @@ impl LayoutCache {
     ///
     /// **T-015 起走 [`flows_styled`]**：表格也进 `items`（一行 = 一个表行），于是
     /// `cache.result()` 与 `layout::layout(tree)` 对含表格文档逐字段相等。
-    /// 表格块在本缓存里是**静态**的：它们不出现在 `paragraphs`（脏检测以文本块为单位）、
-    /// 也不进 `item_of_block`（表格 BlockId ≥ 文本块数，与文本 id 空间不相交），
-    /// 编辑表格文本会因"节点不属于任何文本块"被 `DirtySet::from_changed_nodes` 升级全量。
+    /// **T-019 起目录/页码生成块也进 `items`**（`TOC` → 多行行盒、`PageNumber` → 一行），
+    /// `flows_styled` 内部完成两 pass 不动点，所以首次全量的结果仍与 `layout::layout` 相等。
+    ///
+    /// 生成块（表格 / `TOC` / `PageNumber`）在本缓存里是**静态**的：它们不出现在
+    /// `paragraphs`（脏检测以文本块为单位）、也不进 `item_of_block`（生成块 BlockId
+    /// ≥ 文本块数，与文本 id 空间不相交）。编辑表格文本会因"节点不属于任何文本块"
+    /// 被 `DirtySet::from_changed_nodes` 升级全量；含 `TOC`/`PageNumber` 的文档则由
+    /// [`LayoutCache::relayout_in_place`] 的升级判据直接升级全量（T-019）。
     fn rebuild_pass1(&mut self, tree: &Tree, font: &FontRef<'_>) -> Result<(), MatiaError> {
         let (flows, styles) = flows_styled(tree, &self.setup, font);
         let shaper: Option<&dyn Shaper> = self.shaper.as_ref().map(|s| s as &dyn Shaper);
@@ -582,12 +597,12 @@ impl LayoutCache {
         for (slot, item) in self.items.iter().enumerate() {
             if let BuiltItem::Lines(block) = item {
                 self.item_block.push(block.id.0);
-                // 只有文本块有"块下标 → items 下标"映射；表格块 id 在文本 id 空间之外。
-                if block.table.is_none() {
-                    debug_assert!(
-                        (block.id.0 as usize) < self.paragraphs.len(),
-                        "文本块 id 必须落在 paragraphs 序列内（BlockId 契约）"
-                    );
+                // 只有**文本块**有"块下标 → items 下标"映射；生成块（表格 / TOC /
+                // PageNumber）的 id 在文本 id 空间之外（≥ `paragraphs.len()`，
+                // 见 `layout.rs::flows_styled_once` 的 BlockId 契约），不参与脏块映射。
+                let is_text_block =
+                    block.table.is_none() && (block.id.0 as usize) < self.paragraphs.len();
+                if is_text_block {
                     if let Some(slot_ref) = self.item_of_block.get_mut(block.id.0 as usize) {
                         *slot_ref = Some(slot);
                     }

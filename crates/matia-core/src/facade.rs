@@ -136,6 +136,18 @@ pub trait LayoutEngine: Send + Sync {
         setup: &PageSetup,
     ) -> Result<LayoutResult> {
         self.validate_setup(setup)?;
+        // T-019：`TOC`/`PageNumber` 是**生成块**（不进 `paragraphs_indexed`），
+        // `layout_blocks_at(paragraphs)` 会把它们静默丢掉——于是 `layout_tree` 与
+        // `layout::layout` 对含 TOC 的文档给出两份不同结果。这两个节点存在时改走
+        // `layout::layout` 的同一条流路径（含两 pass 不动点）；否则保持原路径，
+        // 所以**非 TOC 文档逐字段不变**（`tests/layout_tree_facade.rs` 钉着）。
+        if tree
+            .nodes
+            .iter()
+            .any(|n| n.kind == "TOC" || n.kind == "PageNumber")
+        {
+            return crate::layout::layout_tree_flows_at(tree, font, setup);
+        }
         crate::layout::layout_blocks_at(&self.paragraphs(tree), font, setup, 0)
     }
 
