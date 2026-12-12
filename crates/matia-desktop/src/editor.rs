@@ -79,8 +79,9 @@ use matia_core::doc::Tree;
 use matia_core::edit::caret::{caret_rect, move_caret, CaretMove, RectPx};
 use matia_core::edit::doc_map::DocMap;
 use matia_core::edit::hit::hit_test_mapped;
+use matia_core::edit::layout_cache::DirtySet;
 use matia_core::edit::preedit::{preedit_layout, Preedit, PreeditMetrics};
-use matia_core::edit::selection::{delete_selection, Selection};
+use matia_core::edit::selection::{delete_selection, selection_text, Selection};
 use matia_core::edit::word::word_span_at;
 use matia_core::edit::{layout_to_px, px_to_layout, Caret, NodeId, Point2, Px, ViewMap};
 use matia_core::geom::Length;
@@ -144,6 +145,12 @@ pub(crate) struct Editor {
     click_count: u8,
     /// 光标闪烁相位起点：`None` = 用户还没交互过（光标常亮，与 T-E5 的口径一致）
     blink_started: Option<Instant>,
+    /// 待写进系统剪贴板的文本（`Event::Copy` / `Event::Cut` 产生；壳层每帧取走后调
+    /// `ctx.copy_text`。编辑器本身不持有 `egui::Context`，事件入口才能保持无头可测）。
+    clipboard: Option<String>,
+    /// 本帧改动折算出的脏块集（T-E7：壳层取走后走 `ShellEngine::relayout_dirty`）。
+    /// 一帧内多次编辑会**合并**（`DirtySet::merge`），不会被后一次覆盖。
+    pending_dirty: Option<DirtySet>,
 }
 
 impl Editor {
@@ -166,6 +173,8 @@ impl Editor {
             last_press: None,
             click_count: 0,
             blink_started: None,
+            clipboard: None,
+            pending_dirty: None,
         })
     }
 
@@ -267,6 +276,26 @@ impl Editor {
                     egui::ImeEvent::Disabled => self.preedit = None,
                     egui::ImeEvent::Enabled => {}
                 },
+                // ---- 剪贴板（egui-winit 把 Ctrl/Cmd+C/X/V 合成为 `Copy`/`Cut`/`Paste`
+                //      三个事件，**不会**再发对应的 `Key` 事件；见 egui-winit 0.34
+                //      `is_cut_command`/`is_copy_command`/`is_paste_command` 分支）----
+                egui::Event::Copy if input.focused => {
+                    self.clipboard = self.copy_selection();
+                }
+                egui::Event::Cut if input.focused => {
+                    let cut = self.cut_selection();
+                    if cut.is_some() {
+                        relayout = true;
+                    }
+                    self.clipboard = cut;
+                }
+                egui::Event::Paste(text)
+                    if input.focused && !ime_frame && self.preedit.is_none() =>
+                {
+                    if self.paste_text(text) {
+                        relayout = true;
+                    }
+                }
                 // ---- 普通文本输入（IME 未合成时）----
                 egui::Event::Text(text)
                     if input.focused && !ime_frame && self.preedit.is_none() =>
@@ -701,6 +730,56 @@ impl Editor {
         self.sel = Selection { anchor, focus };
     }
 
+    // ------------------------------------------------------------ 剪贴板（Ctrl/Cmd+C/X/V）
+
+    /// 复制选区 → 待写进系统剪贴板的文本（`None` = 选区折叠/不可映射/空串）。
+    ///
+    /// **纯方法**：不碰 `egui::Context`，无头测试可直接断言返回值；壳层拿到返回值后
+    /// 调 `ui.ctx().copy_text(text)`（egui 0.34.3 的剪贴板入口）。
+    pub(crate) fn copy_selection(&self) -> Option<String> {
+        let text = selection_text(&self.map, &self.tree, &self.sel);
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+
+    /// 剪切 = 复制 + 删除选区（**同一条 Patch/undo 通道**：一步撤销回到剪切前）。
+    ///
+    /// 返回待写进剪贴板的文本；删除失败（选区不可映射等）时返回 `None` 且文档不变。
+    pub(crate) fn cut_selection(&mut self) -> Option<String> {
+        let text = self.copy_selection()?;
+        if !self.apply_deletion(&self.sel.clone()) {
+            return None;
+        }
+        Some(text)
+    }
+
+    /// 粘贴：在插入点插入文本（有选区先删）。与输入走**同一条** `commit_text` 通道
+    /// ——一次 Patch、一步撤销（规格 §4.6）。返回是否改了文档。
+    pub(crate) fn paste_text(&mut self, text: &str) -> bool {
+        self.commit_text(text)
+    }
+
+    /// 取走待写进系统剪贴板的文本（壳层每帧调用；取走后清空）。
+    pub(crate) fn take_clipboard(&mut self) -> Option<String> {
+        self.clipboard.take()
+    }
+
+    /// 取走本帧合并后的脏块集（壳层用于 `ShellEngine::relayout_dirty`，T-E7）。
+    pub(crate) fn take_dirty(&mut self) -> Option<DirtySet> {
+        self.pending_dirty.take()
+    }
+
+    /// 记录一次改动的脏块集：一帧内多次编辑**合并**，不覆盖前一次。
+    fn record_dirty(&mut self, dirty: DirtySet) {
+        match self.pending_dirty.as_mut() {
+            Some(pending) => pending.merge(&dirty),
+            None => self.pending_dirty = Some(dirty),
+        }
+    }
+
     // ------------------------------------------------------------ 文档写回
 
     /// 提交一段文本（IME `Commit` / `Event::Text` 的唯一写回路径，规格 §4.6）。
@@ -875,12 +954,15 @@ impl Editor {
         let Some(map) = DocMap::build(&tree).ok() else {
             return false;
         };
+        // T-E7：把 patch 折成脏块集（§5.3 的表；结构改动 = 升级全量）。
+        let dirty = dirty_from_patch(&map, &patch);
         self.undo.push(patch);
         self.redo.clear();
         self.tree = tree;
         self.map = map;
         self.sel = Selection::collapsed(caret);
         self.preedit = None;
+        self.record_dirty(dirty);
         true
     }
 
@@ -897,8 +979,10 @@ impl Editor {
         if !self.replace_tree(tree, caret) {
             return false;
         }
+        let dirty = dirty_from_patch(&self.map, &patch);
         self.undo.undo_human();
         self.redo.push(patch);
+        self.record_dirty(dirty);
         true
     }
 
@@ -912,8 +996,10 @@ impl Editor {
         if !self.replace_tree(tree, caret) {
             return false;
         }
+        let dirty = dirty_from_patch(&self.map, &patch);
         self.redo.pop();
         self.undo.redo_human(patch);
+        self.record_dirty(dirty);
         true
     }
 
@@ -930,6 +1016,23 @@ impl Editor {
         self.preedit = None;
         true
     }
+}
+
+/// 由一次 `Patch` 折算脏块集（T-E7 的接线点）。
+///
+/// `matia-core` 的 `DirtySet::from_changed_nodes` 只认"节点下标 + 是否结构改动"，
+/// 因为 `matia-core` 不能依赖 `matia-presenter` 的 `Patch` 类型（依赖方向：presenter → core）。
+/// 壳层在这里把 `Patch::edits` 折成那两个信息，规则与规格 §5.3 的表逐条对应：
+///
+/// - `before`/`after` 任一为 `None` = 节点新增/删除 → 结构改动 → **升级全量**；
+/// - 否则 = 改 `Node.text`/`props` → 节点所属块（聚合块经 `DocMap` 指向父块）。
+fn dirty_from_patch(map: &DocMap, patch: &Patch) -> DirtySet {
+    let structural = patch
+        .edits
+        .iter()
+        .any(|edit| edit.before.is_none() || edit.after.is_none());
+    let nodes: Vec<usize> = patch.edits.iter().map(|edit| edit.index).collect();
+    DirtySet::from_changed_nodes(map, &nodes, structural)
 }
 
 /// patch 应用后光标放哪：被改节点（`before`/`after`）的文本末尾。
@@ -1017,7 +1120,8 @@ pub(crate) fn draw_edit_overlay(painter: &egui::Painter, editor: &Editor, input:
 mod tests {
     use super::*;
     use matia_core::doc::{Node, NodeProps, Tree, SUPPORTED_FORMAT};
-    use matia_core::layout::PageSetup;
+    use matia_core::edit::selection::Selection;
+    use matia_core::layout::{BlockId, PageSetup};
 
     fn paragraph(id: &str, text: &str) -> Node {
         Node {
@@ -1798,6 +1902,150 @@ mod tests {
             editor.caret().byte_offset,
             block.lines[1].glyphs[1].cluster_start as usize,
             "↑ 必须回到上一视觉行的同一列"
+        );
+    }
+
+    // ------------------------------------------------------------ 剪贴板（Ctrl/Cmd+C/X/V，T-E7 最后缺口）
+
+    /// 把编辑器选区设成块 0 的 `[from, to)` 字节区间（测试夹具：绕开鼠标）。
+    fn select_block0(editor: &mut Editor, from: u32, to: u32) {
+        let anchor = editor.map.caret_at(BlockId(0), from).expect("选区起点");
+        let focus = editor.map.caret_at(BlockId(0), to).expect("选区终点");
+        editor.sel = Selection { anchor, focus };
+    }
+
+    /// Ctrl/Cmd+C → 选区文本进剪贴板；文档不变、不触发重排。
+    ///
+    /// egui-winit 把 Cmd/Ctrl+C 合成为 `Event::Copy`（不是 `Key` 事件），壳层在
+    /// `app.rs` 取走 `take_clipboard()` 后调 `ctx.copy_text`；本测试钉住"取走的内容"。
+    #[test]
+    fn test_copy_selection_writes_clipboard() {
+        let before = tree_of(vec![paragraph("p-0001", "中文正文")]);
+        let mut editor = Editor::new(before.clone()).expect("DocMap");
+        let res = empty_res();
+        let input = input(&res);
+        select_block0(&mut editor, 0, 3); // "中"
+        let outcome = editor.handle_events(&[egui::Event::Copy], &input);
+        assert!(!outcome.relayout, "复制不得改文档/触发重排");
+        assert_eq!(
+            editor.take_clipboard().as_deref(),
+            Some("中"),
+            "复制必须把选区文本交给壳层（壳层再写系统剪贴板）"
+        );
+        assert_eq!(editor.tree(), &before, "复制不得改文档");
+        assert!(
+            editor.take_dirty().is_none(),
+            "复制不产生 Patch，不得产生脏块集"
+        );
+        // 取走后清空：同一帧不会写两次剪贴板。
+        assert_eq!(editor.take_clipboard(), None, "剪贴板文本取走后必须清空");
+        // 折叠选区 → 空串，不写剪贴板。
+        let caret = editor.map.caret_at(BlockId(0), 0).expect("caret");
+        editor.sel = Selection::collapsed(caret);
+        editor.handle_events(&[egui::Event::Copy], &input);
+        assert_eq!(editor.take_clipboard(), None, "折叠选区复制必须无输出");
+    }
+
+    /// Ctrl/Cmd+X → 复制 + 删除选区，**一步撤销**回到剪切前。
+    #[test]
+    fn test_cut_removes_and_copies() {
+        let before = tree_of(vec![paragraph("p-0001", "中文正文")]);
+        let mut editor = Editor::new(before.clone()).expect("DocMap");
+        let res = empty_res();
+        let input = input(&res);
+        select_block0(&mut editor, 0, 3); // "中"
+        let outcome = editor.handle_events(&[egui::Event::Cut], &input);
+        assert!(outcome.relayout, "剪切改了文档，必须触发重排");
+        assert_eq!(
+            editor.take_clipboard().as_deref(),
+            Some("中"),
+            "剪切必须先把选中文本交给剪贴板"
+        );
+        assert_eq!(editor.tree().nodes[0].text, "文正文", "剪切必须删掉选区");
+        // 剪切 = 同一个 Patch/undo 通道：一步撤销。
+        assert_eq!(editor.undo.human_len(), 1, "剪切必须是一步撤销");
+        let dirty = editor.take_dirty().expect("剪切必须产生脏块集");
+        assert_eq!(
+            dirty.blocks().iter().copied().collect::<Vec<_>>(),
+            vec![0],
+            "剪切只改块 0 → 只标脏块 0（T-E7 增量入口）"
+        );
+        assert!(editor.undo(), "撤销必须成功");
+        assert_eq!(
+            editor.tree(),
+            &before,
+            "撤销后 Tree 必须逐字段回到剪切前（不是'看起来一样'）"
+        );
+    }
+
+    /// Ctrl/Cmd+V → `Event::Paste(String)` 在插入点插入，**一步撤销**。
+    #[test]
+    fn test_paste_inserts_text_at_caret() {
+        let before = tree_of(vec![paragraph("p-0001", "正文")]);
+        let mut editor = Editor::new(before.clone()).expect("DocMap");
+        let res = empty_res();
+        let input = input(&res);
+        // 初始插入点在块首（见 Editor::new）。
+        let outcome = editor.handle_events(&[egui::Event::Paste("你".to_string())], &input);
+        assert!(outcome.relayout, "粘贴改了文档，必须触发重排");
+        assert_eq!(editor.tree().nodes[0].text, "你正文", "粘贴必须插在插入点");
+        assert_eq!(editor.caret().byte_offset, 3, "插入点必须前移 3 字节");
+        assert_eq!(editor.undo.human_len(), 1, "一次粘贴必须是一步撤销");
+        assert_eq!(
+            editor
+                .take_dirty()
+                .and_then(|d| d.blocks().iter().next().copied()),
+            Some(0),
+            "粘贴必须产生块 0 的脏块集"
+        );
+        assert!(editor.undo(), "撤销必须成功");
+        assert_eq!(editor.tree(), &before, "撤销后 Tree 必须逐字段回到粘贴前");
+        // 有选区时粘贴 = 先删选区再插入（与输入同一通道，仍是一步撤销）。
+        select_block0(&mut editor, 0, 3); // "正"
+        let outcome = editor.handle_events(&[egui::Event::Paste("你".to_string())], &input);
+        assert!(outcome.relayout);
+        assert_eq!(
+            editor.tree().nodes[0].text,
+            "你文",
+            "有选区时粘贴必须替换选区（先删后插）"
+        );
+        assert_eq!(editor.undo.human_len(), 1, "替换式粘贴仍是一步撤销");
+
+        // 纯方法路径（无头可注入）：`paste_text` 与 `Event::Paste` 是同一个 `commit_text`，
+        // 壳层若把平台事件换掉（例如自定义快捷键），行为不变。
+        assert!(editor.paste_text("补"), "paste_text 纯方法必须能插入文本");
+        assert_eq!(editor.tree().nodes[0].text, "你补文");
+        assert_eq!(
+            editor.caret().byte_offset,
+            6,
+            "插入点必须落在新插入文本之后"
+        );
+    }
+
+    // ------------------------------------------------------------ 脏块集接线（T-E7）
+
+    /// 打字产生的脏块集必须交给壳层（`app.rs` 用它走 `relayout_dirty`）。
+    #[test]
+    fn test_text_edit_yields_dirty_blocks() {
+        let tree = tree_of(vec![
+            paragraph("p-0001", "第一段"),
+            paragraph("p-0002", "第二段"),
+        ]);
+        let mut editor = Editor::new(tree).expect("DocMap");
+        let res = empty_res();
+        let input = input(&res);
+        // 初始插入点在块 0 首字节；打一个字 → 只有块 0 脏。
+        editor.handle_events(&[egui::Event::Text("补".to_string())], &input);
+        let dirty = editor.take_dirty().expect("文本编辑必须产生脏块集");
+        assert!(!dirty.escalated(), "纯文本编辑不得升级全量");
+        assert_eq!(
+            dirty.blocks().iter().copied().collect::<Vec<_>>(),
+            vec![0],
+            "只改块 0 时脏集必须只有块 0"
+        );
+        assert!(
+            editor.take_dirty().is_none(),
+            "取走后必须清空（避免重复重排）"
         );
     }
 }

@@ -304,6 +304,44 @@ pub(crate) fn build_flows(
     font: &FontRef<'_>,
     setup: &PageSetup,
 ) -> BuiltBlocks {
+    // 旧入口：整形器一次构造（拷一份字体字节），不带 shaping 缓存。
+    let shape_font = ShapeFont::new(
+        font.data().as_bytes().to_vec(),
+        font.ttc_index().unwrap_or(0),
+    )
+    .ok();
+    let shaper: Option<&dyn Shaper> = shape_font.as_ref().map(|s| s as &dyn Shaper);
+    build_flows_inner(flows, styles, font, setup, shaper, None)
+}
+
+/// pass 1 的**会话级缓存入口**（T-E7/T-24）：整形器与 shaping 缓存由调用方持有。
+///
+/// 与 [`build_flows`] 的唯一差别是"整形器从哪来、tokenize 结果是否查缓存"：
+/// 产物逐字段相同（缓存未命中就是原路线；命中回放同一份 tokenize 产物），
+/// 所以 `tests/incremental_relayout.rs` 的 `incremental == full` 判据能覆盖它。
+pub(crate) fn build_flows_shaped(
+    flows: &[Flow],
+    styles: &[BlockStyle],
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+    shaper: Option<&dyn Shaper>,
+    shape_cache: &mut crate::shape::cache::ShapeCache,
+) -> BuiltBlocks {
+    build_flows_inner(flows, styles, font, setup, shaper, Some(shape_cache))
+}
+
+/// [`build_flows`] / [`build_flows_shaped`] 的共同实现。
+///
+/// `shaper` 为 `None` 时走逐字符 cmap 回退（与改前一致）；`shape_cache` 为 `None`
+/// 时不查缓存（旧入口的行为逐字节不变）。
+fn build_flows_inner(
+    flows: &[Flow],
+    styles: &[BlockStyle],
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+    shaper: Option<&dyn Shaper>,
+    mut shape_cache: Option<&mut crate::shape::cache::ShapeCache>,
+) -> BuiltBlocks {
     // T2：字体行度量（hhea ascent/descent）→ 名义行距与实际行距。
     // 正文/标题两份无条件先算：网格的**基准集**永远是这两条（v3 就是这么算的），
     // 块级覆盖只**追加**新的行距进去 —— 所以 props 全默认时网格逐位不变。
@@ -333,13 +371,6 @@ pub(crate) fn build_flows(
     let origin = first_baseline(Length::ZERO, body.pitch, body.ascent, body.descent);
     let grid = Grid::new(grid_pitch(&pitches), origin);
 
-    let shape_font = ShapeFont::new(
-        font.data().as_bytes().to_vec(),
-        font.ttc_index().unwrap_or(0),
-    )
-    .ok();
-    let shaper: Option<&dyn Shaper> = shape_font.as_ref().map(|s| s as &dyn Shaper);
-
     let mut out: Vec<BuiltItem> = Vec::with_capacity(flows.len());
     for (seq, flow) in flows.iter().enumerate() {
         match flow {
@@ -347,7 +378,16 @@ pub(crate) fn build_flows(
                 let Some(&(metrics, st)) = resolved.get(seq) else {
                     continue; // 防御：resolved 与 flows 由同一循环生成，等长
                 };
-                if let Some(mut b) = build_one(*id, *kind, text, font, setup, metrics, shaper) {
+                if let Some(mut b) = build_one(
+                    *id,
+                    *kind,
+                    text,
+                    font,
+                    setup,
+                    metrics,
+                    shaper,
+                    shape_cache.as_deref_mut(),
+                ) {
                     b.space_before = st.space_before;
                     b.space_after = st.space_after;
                     out.push(BuiltItem::Lines(b));
@@ -371,6 +411,27 @@ pub(crate) fn build_flows(
         }
     }
     BuiltBlocks { items: out, grid }
+}
+
+/// **单块重建入口**（T-E7 的 `LayoutCache` 用）：只重跑一个块的 pass 1。
+///
+/// 与 [`build_flows`] 的 Text 分支逐字段相同（同一 `build_one` + 同一段距回填），
+/// 区别只是"只对一个块"——增量重排的 `rebuilt_blocks == 1` 就落在这里。
+///
+/// 返回 `None` = 该块文本没有可排字形（缺字/空白，PRD §7.1 不产空块）。此时块集合
+/// 变了，调用方必须**升级为全量**（`layout_cache.rs` 的规则），不能静默丢块。
+#[allow(clippy::too_many_arguments)] // 与 build_one 同参：单块重建的全部输入显式列出，不藏进结构体
+pub(crate) fn build_one_block(
+    id: BlockId,
+    kind: BlockKind,
+    text: &str,
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+    metrics: KindMetrics,
+    shaper: Option<&dyn Shaper>,
+    shape_cache: Option<&mut crate::shape::cache::ShapeCache>,
+) -> Option<BuiltBlock> {
+    build_one(id, kind, text, font, setup, metrics, shaper, shape_cache)
 }
 
 /// 一类块的行度量（字号 → hhea 度量 → 行距）。
@@ -404,6 +465,7 @@ fn metrics_memo(
 }
 
 /// 一个块：tokenize → 断行 → 行内定位。返回 `None` 表示不产盒子。
+#[allow(clippy::too_many_arguments)] // pass 1 单块的全部输入（id/类型/文本/字体/setup/度量/整形器/缓存）
 fn build_one(
     id: BlockId,
     kind: BlockKind,
@@ -412,6 +474,7 @@ fn build_one(
     setup: &PageSetup,
     metrics: KindMetrics,
     shaper: Option<&dyn Shaper>,
+    shape_cache: Option<&mut crate::shape::cache::ShapeCache>,
 ) -> Option<BuiltBlock> {
     let size = metrics.size;
     let em = size;
@@ -421,8 +484,9 @@ fn build_one(
     let mut measure = |c: char| -> Option<Length> {
         crate::outline::glyph_for(font, c).map(|g| crate::outline::advance(font, g, size))
     };
-    let (items, mut tokens) = match shaper {
-        Some(s) => crate::line::tokenize_items_shaped(
+    let (items, mut tokens) = match (shaper, shape_cache) {
+        // T-24 命中点：单位 = 块文本；断行在下面照跑（`content_width` 不在缓存键里）。
+        (Some(s), Some(cache)) => cache.tokenize(
             text,
             em,
             setup.content_width(),
@@ -430,7 +494,15 @@ fn build_one(
             &setup.shape_features,
             &mut measure,
         ),
-        None => crate::line::tokenize_items(text, em, setup.content_width(), &mut measure),
+        (Some(s), None) => crate::line::tokenize_items_shaped(
+            text,
+            em,
+            setup.content_width(),
+            s,
+            &setup.shape_features,
+            &mut measure,
+        ),
+        (None, _) => crate::line::tokenize_items(text, em, setup.content_width(), &mut measure),
     };
     // 字形号由字体层回填 —— **只补空位**（`gid == 0` 是 cmap 回退路径的标记）。
     // 整形路径产出的 gid 已经是连字/复合字形后的真值，按 `ch` 反查 cmap 会把它

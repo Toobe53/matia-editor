@@ -80,7 +80,7 @@ pub(crate) fn stack_items(
     setup: &PageSetup,
     grid: Grid,
 ) -> Result<(Vec<Page>, usize)> {
-    let plan = plan_placements(&items, setup, grid)?;
+    let (plan, _checkpoints) = plan_placements(&items, setup, grid)?;
     // 不变量的闸门：计划里的行数必须等于 pass 1 产出的行数（一行不丢、一行不多）。
     debug_assert_eq!(
         plan.len(),
@@ -98,29 +98,33 @@ pub(crate) fn stack_items(
 }
 
 /// 一行在页上的位置计划（阶段 A 产物）。
-struct Placement {
+///
+/// 字段 `pub(crate)`：`edit/layout_cache.rs` 需要拼接"旧计划后缀 + 新规划前缀"，
+/// 并在 debug 断言里逐字段比较收敛（T-E7）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Placement {
     /// 所属块的稳定 id
-    id: BlockId,
+    pub(crate) id: BlockId,
     /// 所属块的类型（决定收进 `Block` 后渲染器怎么解释它）
-    kind: BlockKind,
+    pub(crate) kind: BlockKind,
     /// 跨页片段号
-    fragment: u16,
+    pub(crate) fragment: u16,
     /// 该行**行框顶**（页内绝对坐标）= 该行基线 − 该块字号的 hhea ascent。
     ///
     /// 每行各带自己的一份（不是"整片段同一个值"）：片段顶由片段的**首个留存行**
     /// 决定，孤寡行回退把片段前几行摘掉时，顶自然跟着走，不需要额外回滚逻辑。
     /// 语义与取值理由见 [`Block::top`]。
-    top: Length,
+    pub(crate) top: Length,
     /// 该块字号的 hhea ascent（来自 pass 1 的 `KindMetrics`，本 pass 只是穿）
-    ascent: Length,
+    pub(crate) ascent: Length,
     /// 该块字号的 hhea descent（正数；同上）
-    descent: Length,
+    pub(crate) descent: Length,
     /// 该块的行距（`line_pitch`；同上）
-    pitch: Length,
+    pub(crate) pitch: Length,
     /// 该行基线（已贴网格）
-    baseline: Length,
+    pub(crate) baseline: Length,
     /// 该行是新页的第一行
-    page_break: bool,
+    pub(crate) page_break: bool,
 }
 
 /// 阶段 A：算出每一行的落点。**不动任何字形数据**。
@@ -148,15 +152,75 @@ struct Placement {
 /// 终止上界：每块撤回 ≤ `RETREAT_BUDGET_PER_BLOCK`（= 1）次；每次硬切后换页，新页至少落下
 /// 一行（容量 ≥ 1 由闸 1 保证）→ 总循环步数 ≤ `O(总行数 + 换页次数)`，不可能退化到
 /// 旧实现的最多 65536 轮。
-fn plan_placements(items: &[BuiltItem], setup: &PageSetup, grid: Grid) -> Result<Vec<Placement>> {
+pub(crate) fn plan_placements(
+    items: &[BuiltItem],
+    setup: &PageSetup,
+    grid: Grid,
+) -> Result<(Vec<Placement>, Vec<PlanCheckpoint>)> {
+    plan_placements_from(items, setup, grid, None, 0)
+}
+
+/// 块边界上的 pass 2 规划快照（T-E7 的检查点续跑，规格 §5.2/§5.4）。
+///
+/// 字段是"放**下一个块**之前 pass 2 的全部可变量"：
+/// - `pc`：分页游标（`used` / `has_content` / `frag_lines` / `fragment`）；
+/// - `at_page_start`：下一行是否要落成新页的首行；
+/// - `plan_len`：已经产出的计划条数（= 全局行号；拼接旧计划后缀时用）。
+///
+/// **收敛判据**是 `pc` 与 `at_page_start` 逐字段相等（[`PlanCheckpoint::same_state`]）：
+/// 由 [`plan_placements_from`] 的循环结构可证，同样的状态 + 同样的块 → 逐位相同的计划。
+/// `plan_len` 不参与相等判定：脏块行数可能变化，导致计划下标整体平移，但"放法"相同。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PlanCheckpoint {
+    /// 放该块之前的游标
+    pub(crate) pc: PageCursor,
+    /// 放该块之前是否停在页首
+    pub(crate) at_page_start: bool,
+    /// 放该块之前的全局计划长度
+    pub(crate) plan_len: usize,
+}
+
+impl PlanCheckpoint {
+    /// 收敛判据：分页状态逐字段相等（见类型文档）。
+    pub(crate) fn same_state(&self, other: &Self) -> bool {
+        self.pc == other.pc && self.at_page_start == other.at_page_start
+    }
+}
+
+/// [`plan_placements`] 的**续跑版**（T-E7 的核心）：从块 `first` 的检查点开始，只规划
+/// `items[first..]`。
+///
+/// `start == None` 等价于"从文档开头跑"（`first` 必须为 0）；`start` 必须等于上一轮
+/// 的 `checkpoints[first]`（调用方保证，`layout_cache.rs` 用旧检查点）。返回
+///
+/// - 段内计划（下标相对 `items[first..]`，但每条的值与全量跑相同）；
+/// - 段内检查点（长度 `items.len() - first + 1`，`plan_len` 已加上 `start.plan_len` 的
+///   基偏移，所以可以直接与全量检查点逐个比较）。
+pub(crate) fn plan_placements_from(
+    items: &[BuiltItem],
+    setup: &PageSetup,
+    grid: Grid,
+    start: Option<PlanCheckpoint>,
+    first: usize,
+) -> Result<(Vec<Placement>, Vec<PlanCheckpoint>)> {
     let content_height = setup.content_height();
     let mut plan: Vec<Placement> = Vec::new();
     // 分页状态全部收进一个结构（旧实现是 `cursor_y` / `page_has_block` / `frag_lines` /
     // `fragment` 四个散落变量）。逻辑逐行等价，产物逐字节不变（I2）。
-    let mut pc = PageCursor::new();
-    let mut at_page_start = false; // 初始页已打开，第一行不算"换页"
+    let (mut pc, mut at_page_start) = match start {
+        Some(start) => (start.pc, start.at_page_start),
+        None => (PageCursor::new(), false), // 初始页已打开，第一行不算"换页"
+    };
+    let base = start.map_or(0, |checkpoint| checkpoint.plan_len);
+    let mut checkpoints: Vec<PlanCheckpoint> = Vec::with_capacity(items.len() + 2);
 
-    for item in items {
+    for item in items.iter().skip(first) {
+        // 块边界检查点：放**本块第一行之前**的全部状态（含基偏移后的全局计划长度）。
+        checkpoints.push(PlanCheckpoint {
+            pc,
+            at_page_start,
+            plan_len: base + plan.len(),
+        });
         // 本轮只接线行盒（零行为路径）；其他盒的放置属 T-014/T-015/T-017。
         // **不静默跳过**：那会丢内容。显式报错，接线时把这里换成 Footprint 驱动的主循环。
         let BuiltItem::Lines(b) = item else {
@@ -332,7 +396,13 @@ fn plan_placements(items: &[BuiltItem], setup: &PageSetup, grid: Grid) -> Result
             pc.advance_block_tail(setup.line_height(m.size) + b.space_after);
         }
     }
-    Ok(plan)
+    // 文档末尾检查点（长度 = 块数 + 1，与规格 §5.2 的 `checkpoints` 同形）
+    checkpoints.push(PlanCheckpoint {
+        pc,
+        at_page_start,
+        plan_len: base + plan.len(),
+    });
+    Ok((plan, checkpoints))
 }
 
 /// 一行在给定游标下的**行底**（基线 + descent）：分页判据与容量计算唯一口径。
@@ -455,6 +525,301 @@ fn materialize(items: Vec<BuiltItem>, plan: Vec<Placement>, grid: Grid) -> (Vec<
         pages.push(current);
     }
     (pages, glyph_count)
+}
+
+/// 阶段 B 的**可复用产物**（T-E7）：页面 + 每页在计划里的起点 + 每页字形数。
+///
+/// `layout_cache.rs` 用后两项按页拼接：脏块所在页重画，收敛点之后的页整段复用
+/// 旧 [`Page`]（不 clone 字形）。
+pub(crate) struct MaterializedPages {
+    /// 页
+    pub(crate) pages: Vec<Page>,
+    /// 字形总数（= 所有页字形数之和）
+    pub(crate) glyph_count: usize,
+    /// `pages[i]` 的第一条计划下标（= 全局行号）
+    pub(crate) page_starts: Vec<usize>,
+    /// `pages[i]` 的字形数
+    pub(crate) page_glyphs: Vec<usize>,
+}
+
+/// 把 `items` 里的行**按引用**摊平（本轮只有行盒；非行盒与 `materialize` 同口径跳过）。
+fn flat_line_refs(items: &[BuiltItem]) -> impl Iterator<Item = &Line> {
+    items.iter().flat_map(|item| match item {
+        BuiltItem::Lines(b) => b.lines.as_slice(),
+        BuiltItem::Fixed(_) | BuiltItem::Table(_) | BuiltItem::Float(_) => &[] as &[Line],
+    })
+}
+
+/// [`materialize_shared`] / [`materialize_incremental`] 的共同实现：按计划区间落页。
+///
+/// 与搬移版 [`materialize`] **逐字段同语义**，区别只有两点：
+/// 1. 行从 `next_line` 逐条**克隆**（缓存持有 pass 1 产物，不能搬走）；
+/// 2. 额外记录每页的计划起点与字形数（增量复用的记账）。
+///
+/// `range` 的起点必须是页边界（`range.start == 0` 或 `plan[range.start].page_break`），
+/// 由调用方保证；这里用 debug 断言钉住。
+fn materialize_copied(
+    mut next_line: impl FnMut() -> Option<Line>,
+    plan: &[Placement],
+    range: core::ops::Range<usize>,
+    grid: Grid,
+) -> MaterializedPages {
+    debug_assert!(
+        range.start == 0 || plan.get(range.start).map(|p| p.page_break) == Some(true),
+        "增量落页必须从页边界开始（计划下标 {}）",
+        range.start
+    );
+    let mut pages: Vec<Page> = Vec::new();
+    let mut starts: Vec<usize> = Vec::new();
+    let mut per_page_glyphs: Vec<usize> = Vec::new();
+    let mut current = Page {
+        blocks: Vec::new(),
+        grid,
+        items: Vec::new(),
+    };
+    let mut glyph_count = 0usize;
+    let mut page_start = range.start;
+    let mut page_empty = true;
+    let mut frag: Option<Fragment> = None;
+    for index in range.clone() {
+        let Some(p) = plan.get(index) else {
+            debug_assert!(false, "计划越界：{} >= {}", index, plan.len());
+            break;
+        };
+        if p.page_break {
+            close_fragment(&mut current, &mut frag);
+            if !page_empty {
+                starts.push(page_start);
+                per_page_glyphs.push(glyph_count);
+                glyph_count = 0;
+                pages.push(current);
+                current = Page {
+                    blocks: Vec::new(),
+                    grid,
+                    items: Vec::new(),
+                };
+                page_empty = true;
+            }
+        }
+        if page_empty {
+            page_start = index;
+            page_empty = false;
+        }
+        let need_new = match &frag {
+            Some(f) => f.id != p.id || f.fragment != p.fragment,
+            None => true,
+        };
+        if need_new {
+            close_fragment(&mut current, &mut frag);
+            frag = Some(Fragment {
+                id: p.id,
+                kind: p.kind,
+                fragment: p.fragment,
+                top: p.top,
+                ascent: p.ascent,
+                descent: p.descent,
+                pitch: p.pitch,
+                lines: Vec::new(),
+            });
+        }
+        let Some(mut line) = next_line() else {
+            debug_assert!(false, "pass 1 的行数少于 pass 2 的计划：不能丢内容");
+            break;
+        };
+        for g in &mut line.glyphs {
+            g.baseline = p.baseline;
+        }
+        line.baseline = p.baseline;
+        glyph_count += line.glyphs.len();
+        if let Some(f) = frag.as_mut() {
+            f.lines.push(line);
+        }
+    }
+    close_fragment(&mut current, &mut frag);
+    if !page_empty || pages.is_empty() {
+        // `page_empty` 时也只在"整个结果为空"时落一张空页（与搬移版同条件）
+        if page_empty {
+            starts.push(page_start);
+            per_page_glyphs.push(0);
+        } else {
+            starts.push(page_start);
+            per_page_glyphs.push(glyph_count);
+        }
+        pages.push(current);
+    }
+    let glyph_count = per_page_glyphs.iter().copied().sum();
+    MaterializedPages {
+        pages,
+        glyph_count,
+        page_starts: starts,
+        page_glyphs: per_page_glyphs,
+    }
+}
+
+/// 全量落页的**只读版**：从缓存里的 pass 1 产物克隆行 → 页。
+///
+/// 产物与搬移版 [`materialize`] 逐字段相同（`incremental == full` 的测试同时钉住两条路径）。
+pub(crate) fn materialize_shared(
+    items: &[BuiltItem],
+    plan: &[Placement],
+    grid: Grid,
+) -> MaterializedPages {
+    let expected = flat_line_refs(items).count();
+    debug_assert_eq!(
+        expected,
+        plan.len(),
+        "pass 1 的行数必须等于 pass 2 的计划条数"
+    );
+    let mut lines = flat_line_refs(items).cloned();
+    let out = materialize_copied(|| lines.next(), plan, 0..plan.len(), grid);
+    debug_assert!(
+        lines.next().is_none(),
+        "pass 1 的行数多于 pass 2 的计划：不能多排内容"
+    );
+    out
+}
+
+/// **增量落页**（T-E7 的核心）：只重画"脏块所在页 .. 收敛页"，其余页整段搬旧结果。
+///
+/// # 参数
+///
+/// - `first_changed_plan`：新计划里**第一条可能与旧计划不同**的条目下标（= 第一个脏块的
+///   计划起点）。它之前的计划条目已由调用方保证与旧计划逐字段相同。
+/// - `suffix_new_start` / `suffix_old_start`：收敛点（新/旧计划下标）。`Some` 时
+///   `new[suffix_new_start..] == old[suffix_old_start..]` 逐字段相同，页可复用；
+///   `None` 表示一路重画到文末（没有收敛）。
+///
+/// # 返回
+///
+/// `None` = 参数自相矛盾（起点不在页边界、旧产物形状不对等）——调用方必须回退**全量**
+/// 落页（`materialize_shared`），不得静默丢内容。这是"缓存失败回退全量"的唯一入口。
+pub(crate) fn materialize_incremental(
+    items: &[BuiltItem],
+    plan: &[Placement],
+    grid: Grid,
+    old: MaterializedPages,
+    first_changed_plan: usize,
+    suffix_new_start: Option<usize>,
+    suffix_old_start: Option<usize>,
+) -> Option<MaterializedPages> {
+    let MaterializedPages {
+        pages: mut old_pages,
+        page_starts: mut old_starts,
+        page_glyphs: mut old_glyphs,
+        glyph_count: _,
+    } = old;
+    if old_pages.is_empty()
+        || old_pages.len() != old_starts.len()
+        || old_pages.len() != old_glyphs.len()
+        || old_starts.first().copied() != Some(0)
+        || first_changed_plan > plan.len()
+    {
+        return None;
+    }
+    let a = page_index_of(
+        &old_starts,
+        first_changed_plan.min(plan.len().saturating_sub(1)),
+    );
+    let rebuild_from = *old_starts.get(a)?;
+    if rebuild_from > first_changed_plan {
+        return None; // 理论不可达：a 是包含 first_changed_plan 的页
+    }
+    // 收敛点：找到旧页起点（必须是页边界）→ 映射到新计划下标，验证它也确实是页边界。
+    let mut rebuild_to = plan.len();
+    let mut reuse_page: Option<usize> = None;
+    match (suffix_new_start, suffix_old_start) {
+        (Some(new_start), Some(old_start)) if new_start < plan.len() => {
+            // 页面边界在旧页起点集合里：从 `old_start` 起找第一个能对齐的旧页起点。
+            let mut found = None;
+            for (page_index, &old_page_start) in old_starts.iter().enumerate().skip(1) {
+                if old_page_start < old_start {
+                    continue;
+                }
+                let new_page_start = new_start.checked_add(old_page_start - old_start)?;
+                if new_page_start > plan.len() {
+                    break;
+                }
+                if new_page_start == plan.len() {
+                    // 收敛点之后没有页（旧页起点 == 旧计划长度不可能，防御），重画到文末
+                    break;
+                }
+                if plan.get(new_page_start).map(|p| p.page_break) == Some(true) {
+                    found = Some((new_page_start, page_index));
+                    break;
+                }
+            }
+            if let Some((new_page_start, page_index)) = found {
+                rebuild_to = new_page_start;
+                reuse_page = Some(page_index);
+            }
+        }
+        (Some(new_start), Some(_old_start)) if new_start >= plan.len() => {
+            // 收敛在文末：重画到文末即可
+            rebuild_to = plan.len();
+        }
+        _ => {}
+    }
+    if a > 0 && plan.get(rebuild_from).map(|p| p.page_break) != Some(true) {
+        return None; // 起点不在页边界（与整页复用的前提冲突）→ 全量兜底
+    }
+    if rebuild_from >= rebuild_to {
+        return None;
+    }
+    // 行号 == 计划下标（一行一条计划），所以"从计划下标 k 开始"= 跳过前 k 行。
+    let mut lines = flat_line_refs(items).skip(rebuild_from).cloned();
+    let rebuilt = materialize_copied(|| lines.next(), plan, rebuild_from..rebuild_to, grid);
+    if rebuilt.pages.is_empty() {
+        return None;
+    }
+    // 拼接：旧前缀页 + 重画页 + 旧后缀页（页边界已对齐）。
+    let suffix_pages = match reuse_page {
+        Some(reuse) => old_pages.split_off(reuse),
+        None => Vec::new(),
+    };
+    let suffix_starts = match reuse_page {
+        Some(reuse) => old_starts.split_off(reuse),
+        None => Vec::new(),
+    };
+    let suffix_glyphs = match reuse_page {
+        Some(reuse) => old_glyphs.split_off(reuse),
+        None => Vec::new(),
+    };
+    let _dropped = old_pages.split_off(a);
+    let _dropped_starts = old_starts.split_off(a);
+    let _dropped_glyphs = old_glyphs.split_off(a);
+    let shift = match (reuse_page, suffix_starts.first()) {
+        (Some(_), Some(&first_start)) => rebuild_to.checked_sub(first_start)?,
+        _ => 0,
+    };
+    let mut pages = old_pages;
+    let mut starts = old_starts;
+    let mut glyphs = old_glyphs;
+    pages.extend(rebuilt.pages);
+    starts.extend(rebuilt.page_starts);
+    glyphs.extend(rebuilt.page_glyphs);
+    pages.extend(suffix_pages);
+    starts.extend(
+        suffix_starts
+            .into_iter()
+            .map(|start| start.saturating_add(shift)),
+    );
+    glyphs.extend(suffix_glyphs);
+    if pages.len() != starts.len() || pages.len() != glyphs.len() {
+        return None;
+    }
+    Some(MaterializedPages {
+        glyph_count: glyphs.iter().copied().sum(),
+        pages,
+        page_starts: starts,
+        page_glyphs: glyphs,
+    })
+}
+
+/// `starts`（严格递增、首项 0）里包含 `index` 的页下标。
+fn page_index_of(starts: &[usize], index: usize) -> usize {
+    starts
+        .partition_point(|&start| start <= index)
+        .saturating_sub(1)
 }
 
 /// 一个正在收集的跨页片段（阶段 B 中间结构）。

@@ -85,6 +85,8 @@ pub mod script;
 pub mod spike;
 pub mod units;
 
+pub mod cache;
+
 pub use units::{hb266_to_milli, milli_to_hb266};
 
 // ---------------------------------------------------------------- 生产契约（T-22）

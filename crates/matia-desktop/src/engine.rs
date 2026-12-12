@@ -27,6 +27,7 @@
 
 use matia_core::budget::{self, BudgetVerdict};
 use matia_core::doc::{Node, Tree};
+use matia_core::edit::layout_cache::{DirtySet, LayoutCache, ReflowStats};
 use matia_core::facade::{DocumentCodec, LayoutEngine};
 use matia_core::geom::Length;
 use matia_core::layout::{LayoutResult, PageSetup};
@@ -64,8 +65,13 @@ pub(crate) struct ShellEngine {
     draft: PageSetup,
     /// 当前排版结果
     res: LayoutResult,
-    /// 上一次全量排版耗时（ms）
+    /// 上一次排版耗时（ms）
     layout_ms: u64,
+    /// **会话级增量重排缓存**（T-E7）：整形器与 shaping 缓存只建一次。
+    /// `None` = 不可用（字体解析失败等）→ 编辑路径回退全量 [`ShellEngine::relayout`]。
+    cache: Option<LayoutCache>,
+    /// 最近一次增量重排的诊断（重建块数/收敛点/是否升级），供状态栏与测试读。
+    last_reflow: Option<ReflowStats>,
 }
 
 impl ShellEngine {
@@ -89,8 +95,22 @@ impl ShellEngine {
                 glyph_count: 0,
             },
             layout_ms: 0,
+            cache: None,
+            last_reflow: None,
         };
-        me.relayout()?;
+        // 首次全量：优先用 `LayoutCache` 建（一次排版就留下整形器与全部中间物）；
+        // 建不起来（字体解析失败等）退回既有的 `Renderer` 全量路径——两条路径产物
+        // 逐字段相同，由 `crates/matia-core/tests/incremental_relayout.rs` 钉着。
+        let t0 = std::time::Instant::now();
+        match me.rebuild_cache() {
+            Ok(()) => {
+                me.layout_ms = t0.elapsed().as_millis() as u64;
+            }
+            Err(_) => {
+                me.cache = None;
+                me.relayout()?;
+            }
+        }
         Ok(me)
     }
 
@@ -100,8 +120,8 @@ impl ShellEngine {
     /// 再调 [`ShellEngine::relayout`] 全量重排。为什么不暴露 `doc_mut()`：那会让壳能绕过
     /// `relayout` 改树，排版结果与树静默不一致（`res()` 是只读承诺）。
     ///
-    /// **T-E7 落地后**：这里换成 `LayoutCache` 的增量入口（`set_tree` + `relayout_dirty`），
-    /// 调用点仍是一行（规格 §6.1 T-E6 的"降级路径"）。
+    /// **T-E7**：调用方在 `EditorOutcome.relayout` 后把编辑器树搬进来，然后走
+    /// [`ShellEngine::relayout_dirty`]（增量）；增量不可用时它自动回退全量。
     pub(crate) fn set_tree(&mut self, tree: Tree) {
         self.doc.tree = tree;
     }
@@ -129,12 +149,96 @@ impl ShellEngine {
             self.setup = self.draft;
             self.res = res;
             self.layout_ms = elapsed;
+            self.rebuild_cache_quiet();
             return Ok(());
         }
         self.setup = self.draft;
         self.res = res;
         self.layout_ms = elapsed;
+        self.last_reflow = None;
+        // 全量排版后重建缓存（参数面板改字号/边距后，后续编辑仍可走增量）。
+        // 重建失败只是"增量不可用"，不影响本次结果：`cache = None` → 编辑回退全量。
+        self.rebuild_cache_quiet();
         Ok(())
+    }
+
+    /// **增量重排**（T-E7）：编辑后只重排脏块，失败/升级一律回退全量。
+    ///
+    /// 调用前提：`set_tree` 已把编辑器的树搬进来；`dirty` 是 `Editor::take_dirty()` 的
+    /// 返回值（`None` 表示壳层不知道改了什么，调用方应走 [`ShellEngine::relayout`]）。
+    ///
+    /// **不得静默丢内容**：`LayoutCache::relayout_in_place` 内部对块集合变化/样式变化/
+    /// 记账不自洽一律升级全量；这里再兜一层——返回 `Err` 时已经回退全量并保留结果，
+    /// 错误只用于提示（旧版面不会丢）。
+    pub(crate) fn relayout_dirty(&mut self, dirty: &DirtySet) -> Result<(), String> {
+        // ① 参数校验（与全量路径同一道门面契约）
+        MatiaEngine
+            .validate_setup(&self.draft)
+            .map_err(|e| format!("{e}"))?;
+        // ② 缓存不可用 / 页面设置草稿变了 → 全量（正确性优先）
+        let setup_changed = self
+            .cache
+            .as_ref()
+            .is_none_or(|cache| cache.result().setup != self.draft);
+        if setup_changed {
+            return self.relayout();
+        }
+        let font =
+            FontRef::new(&self.font_bytes).map_err(|e| format!("MT-3001 字体解析失败：{e}"))?;
+        // ③ 增量重排（只重排脏块）；失败回退全量
+        let t0 = std::time::Instant::now();
+        let Some(cache) = self.cache.as_mut() else {
+            return self.relayout();
+        };
+        // `LayoutCache::relayout` 返回的新结果由 `Reflow.res` 直接搬走（缓存内部另存
+        // 一份供下一次增量），所以这里不需要再 clone 一次。
+        let reflow = cache.relayout(&self.doc.tree, dirty, &font);
+        let elapsed = t0.elapsed().as_millis() as u64;
+        let reflow = match reflow {
+            Ok(reflow) => reflow,
+            Err(e) => {
+                // 增量失败：回退全量（含重建缓存），错误只作提示。
+                let mut fallback = self.relayout();
+                if fallback.is_ok() {
+                    fallback = Err(format!("{e}"));
+                }
+                return fallback;
+            }
+        };
+        // ④ 结果搬回壳层（`res` 已由缓存产出，不重复排版）
+        self.res = reflow.res;
+        self.setup = self.draft;
+        self.layout_ms = elapsed;
+        self.last_reflow = Some(ReflowStats {
+            rebuilt_blocks: reflow.rebuilt_blocks,
+            converged_at: reflow.converged_at,
+            escalated: reflow.escalated,
+        });
+        Ok(())
+    }
+
+    /// 最近一次增量重排的诊断（`None` = 上次排版走了全量/尚未排版）。
+    pub(crate) fn last_reflow(&self) -> Option<ReflowStats> {
+        self.last_reflow
+    }
+
+    /// 重建会话级缓存（成功 = 后续编辑可走增量）。
+    fn rebuild_cache(&mut self) -> Result<(), String> {
+        let font =
+            FontRef::new(&self.font_bytes).map_err(|e| format!("MT-3001 字体解析失败：{e}"))?;
+        let cache =
+            LayoutCache::new(&self.doc.tree, &font, &self.draft).map_err(|e| format!("{e}"))?;
+        self.res = cache.result().clone();
+        self.setup = self.draft;
+        self.cache = Some(cache);
+        Ok(())
+    }
+
+    /// [`ShellEngine::rebuild_cache`] 的静默版：失败只意味着"增量不可用"，结果不受影响。
+    fn rebuild_cache_quiet(&mut self) {
+        if self.rebuild_cache().is_err() {
+            self.cache = None;
+        }
     }
 
     /// 把 R4 的草稿同步回生效值（用于「撤销编辑」）。
@@ -201,8 +305,15 @@ impl ShellEngine {
             BudgetVerdict::Pass => "预算内",
             BudgetVerdict::Exceeded => "超预算",
         };
+        let mode = match self.last_reflow() {
+            Some(stats) if !stats.escalated => {
+                format!("增量重排 {} 块", stats.rebuilt_blocks)
+            }
+            Some(_) => "全量重排（缓存升级）".to_string(),
+            None => "全量重排".to_string(),
+        };
         format!(
-            "页码 1/{pages} · 字形 {glyphs} · 上次排版 {} ms（{per_page} ms/页 · 预算 {} ms · {verdict}）· 字体 {} · 正文 {} pt",
+            "页码 1/{pages} · 字形 {glyphs} · 上次排版 {} ms（{per_page} ms/页 · 预算 {} ms · {verdict}）· 字体 {} · 正文 {} pt · {mode}",
             self.layout_ms,
             budget::PAGE_LAYOUT.limit_ms,
             self.font_name,
@@ -373,6 +484,8 @@ mod tests {
                 glyph_count: 0,
             },
             layout_ms: 0,
+            cache: None,
+            last_reflow: None,
         };
         let text = me.status_text();
         assert!(
@@ -387,6 +500,77 @@ mod tests {
         assert!(text.contains(&budget::PAGE_LAYOUT.limit_ms.to_string()));
         // 空文档：状态栏不得 panic，且页数写 0
         assert!(text.starts_with("页码 1/0"), "空文档应写 页码 1/0：{text}");
+    }
+
+    /// 引擎级增量重排：编辑 → dirty → `relayout_dirty` 只重排 1 块，结果与全量逐字段相等。
+    ///
+    /// 这条测试同时钉住 T-E7 的接线：`ShellEngine` 持有 `LayoutCache`（会话级），
+    /// 编辑路径走 `relayout_dirty`，并且 `last_reflow` 能报告"重建了几块"。
+    #[test]
+    fn test_relayout_dirty_uses_incremental_cache() {
+        use matia_core::edit::doc_map::DocMap;
+        use matia_core::edit::layout_cache::DirtySet;
+        use matia_core::layout::layout as layout_doc;
+
+        let font_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/SourceHanSerifSC-Regular.otf"
+        );
+        let Ok(font_bytes) = std::fs::read(font_path) else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        if font_bytes.is_empty() {
+            eprintln!("跳过：字体为空（scripts/bootstrap.sh 未拉字体）");
+            return;
+        }
+        let nodes: Vec<Node> = (0..8)
+            .map(|i| Node {
+                id: format!("par-{i:04}"),
+                kind: "Paragraph".into(),
+                parent: None,
+                unknown: false,
+                text: format!("第{i}段：增量重排的验收语料。"),
+                props: NodeProps::default(),
+            })
+            .collect();
+        let tree = Tree {
+            nodes,
+            format_version: matia_core::doc::SUPPORTED_FORMAT,
+        };
+        let doc = MtaDoc {
+            path: "mem://incremental".into(),
+            title: "incremental".into(),
+            tree: tree.clone(),
+        };
+        let font_for_check = font_bytes.clone();
+        let mut engine = ShellEngine::new(doc, font_bytes, "FONT.otf".into()).expect("首次排版");
+        let font = skrifa::FontRef::new(&font_for_check).expect("字体解析");
+        assert_eq!(
+            engine.res(),
+            &layout_doc(&tree, &font, engine.setup()),
+            "首次排版（LayoutCache::new）必须与全量逐字段相同"
+        );
+
+        let mut edited = tree.clone();
+        edited.nodes[3].text.insert(0, 'A');
+        let map = DocMap::build(&edited).expect("DocMap");
+        let dirty = DirtySet::from_changed_nodes(&map, &[3], false);
+        assert!(!dirty.escalated());
+        engine.set_tree(edited.clone());
+        engine.relayout_dirty(&dirty).expect("增量重排");
+        let stats = engine.last_reflow().expect("必须记录增量诊断");
+        assert!(!stats.escalated, "改一个字不得升级全量");
+        assert_eq!(
+            stats.rebuilt_blocks, 1,
+            "只重排脏块：rebuilt_blocks 必须 == 1（实得 {}）",
+            stats.rebuilt_blocks
+        );
+        assert_eq!(
+            engine.res(),
+            &layout_doc(&edited, &font, engine.setup()),
+            "增量路径的引擎结果必须与全量逐字段相等"
+        );
     }
 
     #[test]
@@ -465,6 +649,8 @@ mod tests {
                 glyph_count: 0,
             },
             layout_ms: 0,
+            cache: None,
+            last_reflow: None,
         };
         let idx = me.node_block_index();
         // 标题是第 0 块，正文是第 1 块；Table 与空段落都不占下标

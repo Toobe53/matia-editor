@@ -15,8 +15,8 @@
 # 注意：从本表消失（降级 pub(crate)/删除）不算红，只打提示——因为 §32 R1 的收窄
 #       工作（docs/dev/api-narrowing-plan.md S2–S8）正在把 pub fn 一批批降级。
 #
-# 条目数：363（其中契约 49，非契约 314）
-# 按 crate：matia-cli 3 / matia-core 215 / matia-desktop 59 / matia-ffi 14 / matia-i18n 2 / matia-plugin 42 / matia-presenter 28
+# 条目数：408（其中契约 51，非契约 357）
+# 按 crate：matia-cli 3 / matia-core 237 / matia-desktop 66 / matia-ffi 14 / matia-i18n 2 / matia-plugin 42 / matia-presenter 28
 matia-cli/pdfwrite.rs	one_page_pdf	非契约
 matia-cli/pdfwrite.rs	sanitize_ascii	非契约
 matia-cli/zipread.rs	read_entry	非契约
@@ -46,6 +46,17 @@ matia-core/edit/doc_map.rs	node_ranges	非契约
 matia-core/edit/hit.rs	hit_test	非契约
 matia-core/edit/hit.rs	hit_test_doc	非契约
 matia-core/edit/hit.rs	hit_test_mapped	非契约
+matia-core/edit/layout_cache.rs	blocks	非契约
+matia-core/edit/layout_cache.rs	escalate	非契约
+matia-core/edit/layout_cache.rs	escalated	非契约
+matia-core/edit/layout_cache.rs	from_changed_nodes	非契约
+matia-core/edit/layout_cache.rs	mark_block	非契约
+matia-core/edit/layout_cache.rs	merge	非契约
+matia-core/edit/layout_cache.rs	new	非契约
+matia-core/edit/layout_cache.rs	new	非契约
+matia-core/edit/layout_cache.rs	relayout	非契约
+matia-core/edit/layout_cache.rs	relayout_in_place	非契约
+matia-core/edit/layout_cache.rs	result	非契约
 matia-core/edit/mod.rs	from_raster	非契约
 matia-core/edit/mod.rs	layout_to_px	非契约
 matia-core/edit/mod.rs	px_to_layout	非契约
@@ -118,11 +129,18 @@ matia-core/layout.rs	validate	契约
 matia-core/layout.rs	withdraw_lines	非契约
 matia-core/layout/build.rs	build_blocks	非契约
 matia-core/layout/build.rs	build_flows	非契约
+matia-core/layout/build.rs	build_flows_shaped	非契约
+matia-core/layout/build.rs	build_one_block	非契约
 matia-core/layout/build.rs	identity	非契约
 matia-core/layout/build.rs	split_point	非契约
 matia-core/layout/build.rs	total_lines	非契约
 matia-core/layout/stack.rs	stack_blocks	非契约
 matia-core/layout/stack.rs	stack_items	非契约
+matia-core/layout/stack.rs	materialize_incremental	非契约
+matia-core/layout/stack.rs	materialize_shared	非契约
+matia-core/layout/stack.rs	plan_placements	非契约
+matia-core/layout/stack.rs	plan_placements_from	非契约
+matia-core/layout/stack.rs	same_state	非契约
 matia-core/line/kp.rs	adjust	非契约
 matia-core/line/kp.rs	break_items	非契约
 matia-core/line/kp.rs	break_items_converged	非契约
@@ -208,6 +226,10 @@ matia-core/render/svg.rs	all_pages_to_svg	非契约
 matia-core/render/svg.rs	all_pages_to_svg_with	非契约
 matia-core/render/svg.rs	page_to_svg	非契约
 matia-core/render/svg.rs	page_to_svg_with	非契约
+matia-core/shape/cache.rs	fnv1a64	非契约
+matia-core/shape/cache.rs	font_hash	非契约
+matia-core/shape/cache.rs	new	非契约
+matia-core/shape/cache.rs	tokenize	非契约
 matia-core/shape/mod.rs	cluster_of	非契约
 matia-core/shape/mod.rs	new	非契约
 matia-core/shape/mod.rs	shape_runs	非契约
@@ -272,6 +294,11 @@ matia-desktop/editor.rs	map	非契约
 matia-desktop/editor.rs	new	非契约
 matia-desktop/editor.rs	tree	非契约
 matia-desktop/editor.rs	selection	非契约
+matia-desktop/editor.rs	copy_selection	非契约
+matia-desktop/editor.rs	cut_selection	非契约
+matia-desktop/editor.rs	paste_text	非契约
+matia-desktop/editor.rs	take_clipboard	非契约
+matia-desktop/editor.rs	take_dirty	非契约
 matia-desktop/engine.rs	doc	非契约
 matia-desktop/engine.rs	draft	非契约
 matia-desktop/engine.rs	draft_mut	非契约
@@ -280,11 +307,13 @@ matia-desktop/engine.rs	export_pdf_to	非契约
 matia-desktop/engine.rs	font_bytes	非契约
 matia-desktop/engine.rs	font_path	非契约
 matia-desktop/engine.rs	layout_ms	非契约
+matia-desktop/engine.rs	last_reflow	非契约
 matia-desktop/engine.rs	length_from_pt	非契约
 matia-desktop/engine.rs	new	非契约
 matia-desktop/engine.rs	outline	非契约
 matia-desktop/engine.rs	rasterize	非契约
 matia-desktop/engine.rs	relayout	非契约
+matia-desktop/engine.rs	relayout_dirty	非契约
 matia-desktop/engine.rs	res	非契约
 matia-desktop/engine.rs	reset_draft	非契约
 matia-desktop/engine.rs	setup	非契约

@@ -769,6 +769,15 @@ impl MatiaApp {
         };
         let outcome = editor.handle_events(&events, &input);
         let caret_after = editor.caret().clone();
+        // 3.5 剪贴板：`Event::Copy`/`Cut` 的文本由编辑器给出（无头可测的纯方法），
+        //     壳层负责写进系统剪贴板（egui 0.34.3 的 `Context::copy_text`）。
+        //     粘贴走 `Event::Paste(String)`（egui-winit 已从系统剪贴板取内容），
+        //     在 `handle_events` 内直接插入，不需要壳层再读剪贴板。
+        if let Some(text) = editor.take_clipboard() {
+            ui.ctx().copy_text(text);
+        }
+        // 3.6 本帧改动折算出的脏块集（T-E7）：与树一起交给引擎走增量。
+        let dirty = editor.take_dirty();
         if !outcome.relayout {
             // 文档没变 = 只可能变了插入点/选区：不重排、不重光栅化文字；只有"插入点换了页"
             // 才需要换一张页纹理（滚动跟随光标页）。
@@ -795,12 +804,16 @@ impl MatiaApp {
             return false;
         }
         // 4. 文档改动 → 把编辑器的 `Tree`（真值）搬进引擎并重排。
-        //    **T-E7 落地后换 LayoutCache，一行切换**：
-        //      self.engine.relayout()            ← 现在（全量，正确性优先）
-        //      self.engine.relayout_dirty(&dirty) ← T-E7（只重排脏块）
+        //    **T-E7 的一行切换**（规格 §6.1 T-E6 的"降级路径"）：
+        //      有脏块集 → `relayout_dirty`（只重排脏块；缓存不可用/升级时内部回退全量）
+        //      没有（未知来源）→ `relayout`（全量兜底，永远可用）
         let tree = editor.tree().clone();
         self.engine.set_tree(tree);
-        match self.engine.relayout() {
+        let reflow = match dirty {
+            Some(dirty) => self.engine.relayout_dirty(&dirty),
+            None => self.engine.relayout(),
+        };
+        match reflow {
             Ok(()) => {
                 // 编辑可能让页数变少（删字）：把当前页夹回合法范围。
                 let pages = self.engine.res().pages.len();

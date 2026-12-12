@@ -14,8 +14,8 @@
 //! 拆分是**纯重构**：两 pass 串起来的行为与旧的单函数逐字节相同（§23 验收判据）。
 #![deny(missing_docs)]
 
-mod build;
-mod stack;
+pub(crate) mod build;
+pub(crate) mod stack;
 
 use crate::doc::{NodeProps, Tree};
 use crate::geom::Length;
