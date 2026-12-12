@@ -330,3 +330,19 @@ Type3 用完整轮廓，`pdffonts` 报 `sub=no`。配合 TD-21 的 CharProc 去�
 ## TD-20（生产 tokenizer 允许在拉丁词内部断行）
 
 `line::tokenize_items` 给相邻字符插零宽可伸胶，`Matia` 会被切成 `M|atia`（实测）。`break_paragraph` 的私有 tokenizer 有整词 Box，不受影响——两个 tokenizer 行为不一致，生产那条更差。修它会改断行选择、动基线，需单独评估 + 更新视觉基线。任务 T-004。
+
+## TD-24（T-22 遗留缺口一：`y_offset` 到不了渲染层）
+
+`place_line` 已写 `GlyphBox::baseline = −y_offset`，但 pass 2（`layout/stack.rs`）
+把它统一覆写成行基线，而渲染器读的是 `Line::baseline` → **阿拉伯文附标的 `y_offset` 被丢掉**。
+现象：mark 横向位置对（x_offset 生效），但纵向没贴到基字上方。
+
+**修法**：给 `GlyphBox` 加 `y_offset` 字段 + 改 `render/` 让它读该字段。跨 T-23/T-41 的区。
+
+## TD-25（T-22 遗留缺口二：文本层保真 99.96% → 99.86%）
+
+思源宋体的 `ccmp` 把 `——` 合并成 1 个字形，而 `GlyphBox::ch` 只能装一个字符 →
+ToUnicode 少还原一个 `—`（样张 5 处 = 5 个字符）。
+
+**修法**：`render/pdf_text.rs` 支持"一字形 → 多字符"的 ToUnicode 映射。
+`make gates` 与 `sample.sh` 默认口径不受影响（保真默认只警告），但 `STRICT_TEXT=1` 会红。

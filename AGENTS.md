@@ -19,7 +19,7 @@ Matia：一个自研排版引擎的中文文档编辑器（Rust + egui + 鸿蒙�
 **新原则一句话**：**能用成熟开源方案的地方都用，但都要针对本项目改造；只有图像引擎自研。**
 
 > **口径纪律（最容易犯的错）**：**"已决定" ≠ "已支持"。**
-> 仓库里今天 `grep -rn 'harfbuzz\|harfrust\|rustybuzz' crates/ --include=*.rs` = **0 命中**，
+> `grep -rn 'harfrust' crates/ --include=*.rs` 今天**有命中**（`shape/` 已接入，T-20/21/22/25 已完成），
 > `ls crates/matia-plugin` = **不存在**。所以文档、PR、口头汇报里**只许**写
 > "已决定采用 HarfBuzz，接入工作见 T-20…T-25" / "插件引擎已立项，见 T-063…T-067"，
 > **不许**写"我们已经支持 HarfBuzz""插件系统已可用"。
@@ -87,12 +87,12 @@ let adv = Length::from_milli((pos.x_advance as f32 / 64.0 * 1000.0).round() as i
 
 | # | 改造 | 碰哪 | 任务号 | 状态 |
 |---|---|---|---|---|
-| 1 | 26.6 ↔ 1/1000pt 整数换算 | 新 `shape/`（或 `line/` 下的换算函数） | T-21 | **待做** |
-| 2 | advance 与位置分离（`Token` 吃 `x_offset/y_offset`） | `line/mod.rs::Token`、`layout/build.rs::place_line` | T-22 | **待做** |
+| 1 | 26.6 ↔ 1/1000pt 整数换算 | `shape/units.rs` | T-21 | **✅ 已完成** |
+| 2 | advance 与位置分离（`Token` 吃 `x_offset/y_offset`） | `line/mod.rs::Token`、`layout/build.rs::place_line` | T-22 | **✅ 已完成**（留一个缺口：`y_offset` 到不了渲染层，见 TD-24） |
 | 3 | 禁则按**簇**判定（cluster 是字节索引） | `line/mod.rs::tokenize_items`、`BreakToLine` 映射 | T-23 | **待做** |
 | 4 | shaping 结果缓存（键 + 失效） | 新 `shape/cache.rs`、`layout` 增量重排 | T-24 | **待做** |
-| 5 | features 开关（中文默认 kern/liga；阿语强制 init/medi/fina/isol/rlig） | `PageSetup`（字段只增不删）、新 `shape/features.rs` | T-25 | **待做** |
-| 6 | **不接管排版**（shape 只出字形+位置，不做断行/分页/对齐） | `shape/` 的公开面 | T-25 | **待做** |
+| 5 | features 开关（中文默认 kern/liga；阿语强制 init/medi/fina/isol/rlig） | `PageSetup`（字段只增不删）、`shape/features.rs` | T-25 | **✅ 已完成**（D-04 开 kern） |
+| 6 | **不接管排版**（shape 只出字形+位置，不做断行/分页/对齐） | `shape/` 的公开面 | T-22 | **✅ 已完成** |
 
 `deny.toml` 的 `bans` 里 `harfbuzz-rs`/`rustybuzz`/`harfrust`/`swash` 四项由 **T-20** 移除
 （ADR-0018 已裁决）——这是"默认不改 `deny.toml`"的**唯一**例外窗口，改它必须在 PR 里引用 ADR-0018。
