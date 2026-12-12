@@ -1,0 +1,19 @@
+# table 必须验证清单（T-015 表格布局 + 跨页表）
+
+> 规则：每条以括号标出的测试名，必须在 `cargo test --list` 中存在（G5）。**条目只增不删**。
+> 本文件对应 `docs/dev/work-split.md` 的 T-015 行（S4 / P3-b / TD-01b / B-07）。
+> 判据登记：T-015（`caeb30d` + `677dade`，经 `c0756bb` 进 main）；v1 是"行块"策略：
+> 表格不构造 `PageItem`/`TableSlice`，每个表行是 `Block.lines` 里的一行，三渲染器零改动、
+> PDF 文本层自动含单元格文本。
+
+## 四条不变量（T1..T4）
+- [ ] **T1 行覆盖完整**：所有内容行按源顺序出现，行文本拼接逐字节等于源内容拼接（test_table_rows_cover_all_content）
+- [ ] **T2 片不越界**：每个片段片顶/基线/字形右缘都在版心内，列起点跨行一致，`Block::top == 首行基线 − ascent`（test_table_slice_never_overflows_content_box）
+- [ ] **T3 合法切点**：跨页切点满足 `table_split_allowed(total, at, MIN_SIDE=2)`，不出现 1 行孤片段（test_table_split_points_are_legal）
+- [ ] **T4 表头/框线不重复**：表头行每页最多一次，表头总次数 == 有表页数；v1 不构造 `PageItem`（test_table_rules_not_duplicated）
+
+## 跨页与准入
+- [ ] 续页首个表格行是重印的表头（内容等式）（test_table_header_repeats_across_pages）
+- [ ] **TD-12 准入**：单元格文本出现在 PDF 文本层（逐字符断言），**先有此测试才允许** `SUPPORTED_FEATURES` 加 `table`（test_table_cell_text_in_pdf_text_layer）
+- [ ] 含表格文档的增量缓存与全量排版逐字段相等（表格静态、不参与单块重排）（test_incremental_equals_full_with_tables）
+- [ ] `table_split_allowed` 全枚举内容等式（total 0..8 × min_side 0..3 × at 0..9）（test_table_span_min_rows）

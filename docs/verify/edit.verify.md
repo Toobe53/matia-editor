@@ -84,3 +84,9 @@
 - [ ] Ctrl+X 复制 + 删除、一步撤销回原树、脏块 `[0]`（test_cut_removes_and_copies）
 - [ ] Ctrl+V 在 caret 处插入、一步撤销；有选区时替换（test_paste_inserts_text_at_caret）
 - [ ] 文本编辑产出脏块（供增量重排）（test_text_edit_yields_dirty_blocks）
+
+## 打字体感：局部重绘（`4e375bb`）
+- [ ] 局部光栅化结果与整页光栅化的同一矩形逐字节相同（边界/跨行/多块 4 种矩形，且脏矩形有墨）（test_partial_repaint_equals_full_repaint）
+- [ ] 改 1 字走局部路径：`tex_key` 页/尺寸不变、上传面积 ≤ 画布 35%、上传像素 == 整页重光栅化、变化像素不越出脏矩形（test_edit_frame_uses_partial_texture_update）
+- [ ] 页数/页布局变化必须回退整页重光栅化且内容等于新版面（负控制：清空全文页数 2→0）（test_edit_frame_falls_back_on_page_change）
+- [ ] 性能：b1 一行字编辑走局部路径、局部光栅化显著快于整页、release 合计 ≤16ms（debug 2× 预算）（test_partial_repaint_perf_budget）

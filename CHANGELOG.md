@@ -5,6 +5,38 @@
 ## [Unreleased]
 
 ### Added
+- **T-015 表格布局 + 跨页表（2026-12-13）**。
+  新增 `layout/table.rs`：`Table` 节点 → 表盒（列宽先 max-内容、超出按比例压到版心、
+  余量按列均分且 `Σwidths == 可用宽`；行高 = max 单元格行高）；**行块策略**接线
+  `layout.rs/build.rs/stack.rs`：每个表行进入 `Block.lines`（三渲染器零改动、PDF 文本层自动含
+  单元格文本），跨页切点用 `table_split_allowed(..., MIN_SIDE=2)`（总行数 <4 整表下移；整表高于
+  整页按页容量硬切，不 panic/不产空页），续页**重印表头**（≥2 行时第一行）。
+  `page/mod.rs` 补 `test_table_span_min_rows` 全枚举内容等式并删 allowlist；
+  `doc/mod.rs` 按 **TD-12 先测后准入**：`test_table_cell_text_in_pdf_text_layer` 绿后才把
+  `SUPPORTED_FEATURES` 改为 `&["table"]`。证据：`tests/table_split.rs` 7 条（T1 行覆盖完整 /
+  T2 片不越界 / T3 合法切点 / T4 表头不重复 / 表头重印 / PDF 文本层 / 含表格增量==全量）+
+  72 行×4 列 demo 导出 2 页、`pdftotext` 第 2 页首行是重印表头、`学生` 命中 71 次（内容行不重复）。
+  无表格文档三形态 sha 逐字节不变。**v1 明确不做**：`colspan/rowspan`（会被接受但按独立单元格排版，
+  属已知缺口 R-17）、caption/note、单元格内换行、表框线、表格单元格编辑（不在 DocMap/选区/增量寻址）。
+- **打字体感收尾：`repaint_page` 局部重绘（2026-12-13）**。
+  `raster.rs` 新增 `rasterize_rect`（只画与矩形相交的行/字形，返回子画布；**局部结果 == 整页
+  同区域逐字节相同**）；`engine.rs` 新增 `dirty_pages()/dirty_rect_on_page()`（新旧 `LayoutResult`
+  行级差分，页数/块集合/Page.items/页面设置变化 → None 不猜）；`app.rs` 在"仅文本变化 + 页不变 +
+  脏矩形 ≤ 页面 35%"时用 `TextureHandle::set_partial` 局部上传，否则回退整页；新增会话级
+  `GlyphCache`（跨帧/跨编辑复用字形位图）。实测 b1 改 1 字：**重排+光栅化+上传 合计
+  debug 4.04ms / release 80µs**（改前整页 ~90ms），上传面积 8.0%。证据：desktop 55 条测试
+  （新增 4 条：局部==整页逐字节、局部上传 + 像素范围、页变化回退、性能预算）。
+  `--smoke-test` PASS、样张三形态 sha 不变。已知残留：长段落整段重排时脏矩形 >35% 会回退整页
+  （设计如此）；字体墨迹超出 `2×(ascent+descent)` 的理论漏像素风险由端到端校验兜住（R-18）。
+- **插件 UI 描述符第一阶段（T-V2 前置，2026-12-13）**。
+  新增 `presenter/ui_desc.rs`：`ThemeContribution/MenuItem/ToolbarButton/UiContribution` 类型、
+  12 个 token 名（与 desktop `ui_theme` 逐字一致）、`Rgba` 严格颜色解析（`#RGB/#RRGGBB/#RRGGBBAA`）、
+  **手写最小 JSON 子集解析器**（无新依赖；重复键/浮点/控制字符/代理对外全拒）、严格校验器
+  （未知字段/token/icon/命令 id/锚点 → 拒；§2.3 长度条数上限；`when` **复用 T-064 的
+  `plugin_cmds::parse_when`**）、主题合并（只覆盖不删除）；错误码 MT-7001/7003/7025。
+  证据：presenter 11 条测试（token 白名单/合并顺序/命令/icon/when 复用/上限/未知字段/错误码/
+  锚点/授权/JSON 严格性）。已知边界：manifest `[ui]` 文件读取与渲染器（T-V2）未接；
+  `MT-7025` 未进 `engine-capability-spec §9.5` 单一真源；token 名字两处真源有漂移风险（R-19）。
 - **T-V1：桌面壳主题系统 + VS Code 式六区布局 + 命令面板（S-16/S-17/D-18/D-20，2026-12-13）**。
   新增 `desktop/ui_theme.rs`（12 个语义 token、亮/暗两套内置主题、`~/.config/matia/ui.conf`
   手写持久化、颜色解析严格校验）与 `desktop/palette.rs`（命令面板状态机 + 过滤/执行/Esc）；

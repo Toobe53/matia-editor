@@ -44,3 +44,16 @@
 - [ ] 选区 get/set 往返；无 `ui.selection` 权限拒绝（test_plugin_api_selection_round_trip）
 - [ ] 上限常量被钉住：128 / 8 MiB / 错误码字符串格式（test_plugin_api_limits_are_pinned）
 - [ ] 复制/移动深拷贝保留 v4 块级属性（canonical 逐字节相等）（test_plugin_api_move_and_duplicate_preserve_block_props）
+
+## 插件 UI 描述符（T-V2 前置第一阶段，`0c3f27b`）
+- [ ] 12 个主题 token 名字与 spec 逐字一致；未知 token/非法颜色拒该套；白名单内逐 token 生效（test_ui_theme_token_whitelist）
+- [ ] 主题合并只覆盖不删除：覆盖 `ui.accent` 生效 == 贡献值，其余 10 个 token 逐个 == base（test_ui_theme_merge_order）
+- [ ] 未知命令 id 拒该条；已知内置/插件命名空间命令过（test_ui_menu_unknown_command_rejected）
+- [ ] icon 白名单：12 个合法 icon 逐个生效；未知/路径/URL/data URI 拒（test_ui_icon_whitelist）
+- [ ] `when` 复用 T-064 解析器：AST 逐字段相等、错误原样携带（负控制：非法 when 两处都拒）（test_ui_when_reuses_plugin_desc_parser）
+- [ ] §2.3 长度/条数上限逐项钉住（64KiB、菜单 20、工具栏 12、主题 4、title 64、name 40、when 256、order ±1000）（test_ui_limits_are_pinned）
+- [ ] 未知字段拒绝：顶层整份拒收；单条未知字段只拒该条、其它条仍生效（test_ui_unknown_field_rejected）
+- [ ] 错误码钉住：MT-7001/7003/7025 的 number()/as_str() 逐项（test_ui_error_codes_are_pinned）
+- [ ] 锚点白名单：未知锚点拒该条；合法锚点过（test_ui_when_and_anchor_whitelist）
+- [ ] 主题随安装授权不依赖 `ui.menu`；菜单无 `ui.menu` → 7003（test_ui_theme_base_and_grant）
+- [ ] 手写 JSON 子集严格性：非法 JSON 7 例全拒、`\uXXXX`+代理对解码、id 形状/重复、i18n 缺 en/"*" 拒（test_ui_json_subset_is_strict）
