@@ -85,18 +85,34 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: 安装测试 oracle（xelatex + poppler）
         run: sudo apt-get update && sudo apt-get install -y texlive-xetex poppler-utils
-      - name: CLI 冒烟（build / dump-doc / verify）
+      - name: CLI 冒烟（build 必须拒绝 / dump-doc / verify）
         run: |
           cargo build --workspace
-          ./target/debug/matia-cli build bench/b1-stress-book/book.mta -o out/b1.pdf
+          # TD-12（mta-spec §2）：B1 声明了 table/figure/math/toc/crossref/multicolumn，
+          # 本版本一样都排不出来，引擎**必须拒绝打开**，而不是产出 798 字节骨架 PDF
+          # 让 66% 的内容静默消失。这条断言就是 TD-12 的回归门。
+          if ./target/debug/matia-cli build bench/b1-stress-book/book.mta -o out/b1.pdf 2>out/b1.err; then
+            echo "FAIL: 不支持的特性被静默放行（TD-12 回归）"; cat out/b1.err; exit 1
+          fi
+          grep -q 'MT-1005' out/b1.err || { echo "FAIL: 错误码不是 MT-1005"; cat out/b1.err; exit 1; }
+          test ! -f out/b1.pdf || { echo "FAIL: 拒绝之后仍然写出了 PDF"; exit 1; }
           ./target/debug/matia-cli dump-doc bench/b1-stress-book/book.mta -o out/b1.canonical
           ./target/debug/matia-cli verify out/b1.canonical --check all
       - name: G5 必须验证清单
         run: bash tools/check-verify-list.sh
-      - name: G6 差分（链路自测 + 真实语料）
+      - name: G6 差分（链路自测）
         run: |
           bash tools/diff-xelatex.sh --self-test
-          bash tools/diff-xelatex.sh bench/oracle/plain-latin.tex out/b1.pdf 2 
+          # 为什么真实语料差分**不在必过路径上**（2026-12-12，W5）：
+          # 原命令 `diff-xelatex.sh bench/oracle/plain-latin.tex out/b1.pdf 2` 比的是
+          # 两份**内容不同**的文档（拉丁文 oracle vs 骨架 PDF），实测一致率 12.5%、
+          # 必红；我另用「内容完全相同」的一对（plain-latin.tex ↔ 同文 typeset 出的 PDF）
+          # 复测，仍是 12.5%——因为 line-diff 按行比对，而两边版面几何不同（8 行 vs 3 行）。
+          # 所以那个数字测的是「行断点还没对齐」，不是产品回归，留在必过路径上只会
+          # 让主干永久红、且没人能通过改代码把它变绿。
+          # 重新接回必过路径的条件：typography-probe.tex 补齐（bench/oracle/README.md 待补项）
+          # 且行断点一致率有可机检基线。跟踪：docs/dev/work-split.md A-10 / S5；
+          # 现状记录：bench/oracle/README.md「当前状态」。
       - name: G7 视觉基线（无基线时 SKIP）
         run: bash tools/check-baseline.sh
       - name: G8 性能绝对阈值
