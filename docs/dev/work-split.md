@@ -442,3 +442,38 @@ cargo test --workspace -- --list | grep -c ': test$'
 
 每个 worker 独立 target 共 **~3.1 GB**（w1 809M / w2 875M / w4 237M / w5 809M / w6 353M）。
 再开 3 个以上应改用 `sccache`，而不是继续堆目录。
+
+
+---
+
+## 判据修正（2026-12-12，A-14 之后）
+
+**「`make gates` 末尾无 ❌」这条判据已失效。**
+
+原因是负控制会**故意**打出工具的原话（如 `❌ R3 … 出现 unsafe`），
+所以**成功跑完时 `grep -c '❌'` = 1**（实测 HEAD eb9869b）。
+
+**唯一正确的判据是 `exit code`：**
+```bash
+make gates; echo "exit=$?"      # 必须是 0
+```
+
+同理，任何门禁脚本的判定都不许用"输出里有几行 ❌"，只能看退出码。
+这条同样适用于 CI：`run: make gates` 而不是 `run: make gates | grep -v ❌`。
+
+## 负控制覆盖率（W5 审计，HEAD eb9869b）
+
+| 门 | 负控制 | 备注 |
+|---|---|---|
+| `r3-continuation/run.sh` | ✅ 5 步（含"老正则必须仍见 unsafe"的自证步） | A-14 |
+| `r7-negative.sh` | ✅ | 死代码门 |
+| `r8-api-negative.sh` | ✅ 6 步 | 公开面 |
+| **R1 / R2 / R4 / R5 / R6 / R9** | ❌ **无** | R1/R2 是 AGENTS.md "三条硬禁令"里的**两条**——没有断裂实验 |
+| `check-verify-list.sh` / `check-verify-manifest.sh` | ❌ 无 | 清单与锁 |
+| `gate-g6-typeset.sh` | ❌ 无 | G6 |
+| `check-standards.py` / `check-assert-strength.py` | 弱自检 | 自报，不是注入式 |
+
+**A-15（待做，优先级高于 TD-01）**：
+给 R1/R2 各配一个注入夹具（`let x = 1.0f32;` / `None::<u8>.unwrap()`），
+给 `check-verify-manifest.sh` 配"注入清单外测试必须红、删条目必须 `--bless` 才绿"。
+理由：**两条硬禁令没有断裂实验 = 它们可能已经失效而无人知道。**
