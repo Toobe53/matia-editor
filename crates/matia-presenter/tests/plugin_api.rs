@@ -134,6 +134,23 @@ fn test_plugin_api_never_exposes_tree() {
         checked > 0,
         "扫描器必须命中至少一处 impl 内部引用（否则模式失效，测试变瞎）"
     );
+    // (b') 内容等式：公开签名里出现文档内存引用的行集合必须为空。
+    // 与上面的逐行 assert! 互补：这是集合等式，防止"扫描器或断言被改瞎"。
+    let public_leaks: Vec<&str> = source
+        .lines()
+        .filter(|line| {
+            let code = line.split("//").next().unwrap_or("").trim_start();
+            code.starts_with("pub ")
+                && ["&Tree", "&mut Tree", "&Node", "&mut Node", "*mut", "*const"]
+                    .iter()
+                    .any(|pattern| code.contains(pattern))
+        })
+        .collect();
+    assert_eq!(
+        public_leaks,
+        Vec::<&str>::new(),
+        "公开签名不得出现文档内存引用（H4）: {public_leaks:?}"
+    );
 
     // (c) `NodeView` 的字段全部是 own 值：结构体定义体里没有借用符号。
     let struct_start = source
