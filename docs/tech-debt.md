@@ -46,3 +46,14 @@
 | `peek_human` | 同上 |
 | `is_rtl` | i18n 能力查询，由 UI 调用 |
 | `within_ratio` | 容差判定工具，由布局校准调用 |
+
+## TD-09（下一轮第一优先，来自平台专家实测）
+
+| 项 | 实测 | 影响 |
+|---|---|---|
+| `Patch { before: Tree, after: Tree }` | **9.22 MB / 步**（100 页文档，3000 节点） | 100 步撤销栈 = **922 MB** |
+| 移动端 | 打 30 个字 → 277 MB | 与字体/页位图合计撞 450MB 熔断线，**必 OOM** |
+
+**修法**（平台专家给过完整补丁）：`Patch` 改为只存被改节点的前后文本
+（`(usize, Option<String>, Option<String>)`）+ `MAX_UNDO_BYTES = 64MiB` + 按 `(source, node)`
+与 500ms 窗口合并连续击键。验收：100 页文档 100 步撤销栈 ≤ 4 MB，且 undo 语义不变。

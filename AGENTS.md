@@ -37,5 +37,12 @@ bash scripts/sample.sh          # 出样张，肉眼确认版面没坏
 
 ## 禁止
 
-不要改 `baselines/`、`docs/verify/` 的条目、任何 workflow、`rust-toolchain.toml`；
-不要为了让测试变绿而改断言；不要新增输出形态（M2 前冻结，见架构建议 R4）。
+**默认不改**：`baselines/`、`rust-toolchain.toml`、`deny.toml`。
+
+**改之前必须在 PR 里写明理由**（这三类会影响所有人和 CI）：
+- `docs/verify/*.verify.md` 加条目 → 必须同时加测试并跑 `bash tools/check-verify-manifest.sh --bless`
+- `.github/workflows/*` → 必须说明为什么本地 `make gates` 覆盖不到
+- `tools/` 下的门禁脚本 → 必须配一条"负控制"（故意造违规，证明它真能红）
+
+**永远不要**：为了让测试变绿而改断言或放宽阈值（改阈值需 ADR，见 `docs/adr/0012`）；
+不要新增输出形态或文档节点类型（M2 前冻结，见开发文档 §25）。
