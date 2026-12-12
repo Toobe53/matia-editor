@@ -11,7 +11,16 @@ help:
 	@echo "make bench   性能预算实测（G8）"
 	@echo "make std     规范集自检（编号/可检查性/PR 覆盖）"
 
+disk-check:
+	@avail=$$(df -k . | tail -1 | awk '{print $$4}'); \
+	 if [ "$$avail" -lt 10485760 ]; then \
+	   echo "  ❌ 磁盘只剩 $$((avail/1024)) MB（低于 10 GB 阈值）——先清 target/<worker> 与 /tmp，见 docs/dev/disk-budget.md"; \
+	   exit 1; \
+	 fi; \
+	 echo "  ✅ 磁盘 $$((avail/1024/1024)) GB 可用"
+
 gates:
+	@$(MAKE) -s disk-check
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
 	bash tools/check-code-rules.sh
