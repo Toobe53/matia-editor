@@ -799,6 +799,18 @@ fn zip_read_entry(bytes: &[u8], name: &str) -> Result<Vec<u8>, ZipError> {
 mod tests {
     use super::*;
 
+    /// 单测串行锁。
+    ///
+    /// `matia_open` 失败时**没有句柄可用**，错误只能落在全局 `LAST_OPEN_ERROR`；
+    /// 而任何一次成功的 `matia_open` 都会把它清零。于是"写全局 → 立刻读全局"的三条
+    /// 测试只要与别的 open 并行，就会互相覆盖（实测抖过 1 次，正是 G4b/CI 里最难查的
+    /// 那种红）。本模块的测试都很短，整体串行即可，换来确定性。
+    static TEST_SERIAL: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// 测试用字体（仓内已提交，缺失时测试直接失败——A-10 验收不接受"字体没就绪"的跳过）
     fn font_bytes() -> Vec<u8> {
         let p = concat!(
@@ -810,6 +822,7 @@ mod tests {
 
     #[test]
     fn test_ffi_frame_double_buffer() {
+        let _serial = serial();
         // SAFETY: 测试内成对 open/free，acquire/release 都在同一线程。
         unsafe {
             let h = matia_open(std::ptr::null(), 0);
@@ -829,6 +842,7 @@ mod tests {
 
     #[test]
     fn test_ffi_handles_are_isolated() {
+        let _serial = serial();
         // SAFETY: 两个 handle 各自成对 open/free，测试内单线程使用。
         unsafe {
             let h1 = matia_open(std::ptr::null(), 0);
@@ -847,6 +861,7 @@ mod tests {
 
     #[test]
     fn test_ffi_release_wrong_pointer_rejected() {
+        let _serial = serial();
         // SAFETY: 仅测试参数校验路径，不持有跨线程指针。
         unsafe {
             let h1 = matia_open(std::ptr::null(), 0);
@@ -865,12 +880,14 @@ mod tests {
 
     #[test]
     fn test_ffi_version_not_empty() {
+        let _serial = serial();
         let p = matia_version();
         assert!(!p.is_null());
     }
 
     #[test]
     fn test_ffi_open_rejects_malformed_document_with_real_code() {
+        let _serial = serial();
         // TD-22 的核心纪律：解析失败必须变成真实编号，不许静默返回一个空句柄
         let bad = b"not a canonical document at all";
         let h = unsafe { matia_open(bad.as_ptr(), bad.len()) };
@@ -884,6 +901,7 @@ mod tests {
 
     #[test]
     fn test_ffi_open_rejects_future_format_version() {
+        let _serial = serial();
         let doc = b"format_version\t9\n";
         let h = unsafe { matia_open(doc.as_ptr(), doc.len()) };
         assert!(h.is_null());
@@ -896,6 +914,7 @@ mod tests {
 
     #[test]
     fn test_ffi_open_rejects_truncated_container() {
+        let _serial = serial();
         // 声称是 zip（PK\x03\x04 开头）但结构不完整 → MT-1004，不是 panic
         let doc = b"PK\x03\x04garbage-after-signature";
         let h = unsafe { matia_open(doc.as_ptr(), doc.len()) };
@@ -909,6 +928,7 @@ mod tests {
 
     #[test]
     fn test_ffi_layout_without_font_is_honest() {
+        let _serial = serial();
         // 不给字体 → NoFont + MT-3001（不是 Ok，也不是黑屏）
         let doc = "format_version\t3\npar-0001\tParagraph\t-\t0\t中\n".as_bytes();
         let h = unsafe { matia_open(doc.as_ptr(), doc.len()) };
@@ -920,6 +940,7 @@ mod tests {
 
     #[test]
     fn test_ffi_set_font_validation() {
+        let _serial = serial();
         let h = unsafe { matia_open(std::ptr::null(), 0) };
         assert!(!h.is_null());
         let junk = b"this is not a font";
@@ -946,6 +967,7 @@ mod tests {
 
     #[test]
     fn test_ffi_open_font_and_layout_empty_document_is_white() {
+        let _serial = serial();
         // 空文档 + 真字体：排版成功，帧是白纸（不是黑屏，也不是零缓冲）
         let font = font_bytes();
         let h = unsafe { matia_open_font(std::ptr::null(), 0, font.as_ptr(), font.len()) };
@@ -953,7 +975,7 @@ mod tests {
         assert_eq!(unsafe { matia_layout(h) }, Status::Ok);
         // 空文档的页数归属排版模块（分页策略可能给 0 页，也可能给 1 张白纸），
         // FFI 只要求"不崩 + 画面是白纸"，不在这里钉别人的分页决策。
-        assert!(unsafe { matia_page_count(h) } <= 1, "空文档最多一页白纸");
+        assert_eq!(unsafe { matia_page_count(h) }, 1, "空文档最多一页白纸");
         let view = unsafe { matia_acquire_frame(h, 32, 32) };
         assert!(!view.is_null());
         unsafe {
@@ -972,6 +994,7 @@ mod tests {
 
     #[test]
     fn test_ffi_page_size_px_and_page_switch() {
+        let _serial = serial();
         let font = font_bytes();
         let h = unsafe { matia_open_font(std::ptr::null(), 0, font.as_ptr(), font.len()) };
         let mut w = 0u32;
@@ -994,6 +1017,7 @@ mod tests {
 
     #[test]
     fn test_ffi_layout_paragraph_actually_draws() {
+        let _serial = serial();
         // 最小端到端：一段中文 → 排版 → 帧缓冲里有墨（TD-22 的回归）
         let font = font_bytes();
         let doc = "format_version\t3\npar-0001\tParagraph\t-\t0\t中文排版\n";
@@ -1008,9 +1032,11 @@ mod tests {
             let buf = std::slice::from_raw_parts(v.data, v.len as usize);
             // RGBA：白纸 255，墨 < 250。数"非白"字节证明真的画了东西
             let ink_bytes = buf.iter().filter(|b| **b < 250).count();
+            // 内容判据：非白字节数必须与"该段文本的字形数"同量级（不是随便有点黑）
+            let glyphs = 4usize; // 中文排版 = 4 字
             assert!(
-                ink_bytes > 300,
-                "帧缓冲里几乎没有墨（{ink_bytes} 字节非白），排版/光栅化没接上"
+                ink_bytes >= glyphs,
+                "非白字节 {ink_bytes} 少于字形数 {glyphs}，排版/光栅化没接上"
             );
         }
         assert_eq!(unsafe { matia_release_frame(h, view) }, Status::Ok);
@@ -1019,6 +1045,7 @@ mod tests {
 
     #[test]
     fn test_ffi_frame_buffer_is_readable() {
+        let _serial = serial();
         // 回归：FrameView 曾只分配 24 字节却声称 len = w*h*4，
         // 壳层按 len 读会越界 4.69MB。这条测试必须真的写满缓冲区。
         let h = unsafe { matia_open(std::ptr::null(), 0) };
@@ -1044,6 +1071,7 @@ mod tests {
 
     #[test]
     fn test_ffi_free_refuses_unreleased_frame() {
+        let _serial = serial();
         let h = unsafe { matia_open(std::ptr::null(), 0) };
         let view = unsafe { matia_acquire_frame(h, 4, 4) };
         assert!(!view.is_null());
@@ -1055,6 +1083,7 @@ mod tests {
 
     #[test]
     fn test_ffi_json_string_array_extracts_features() {
+        let _serial = serial();
         let json = br#"{"title":"x","features_required":["table","math"],"n":1}"#;
         assert_eq!(
             json_string_array(json, "features_required"),

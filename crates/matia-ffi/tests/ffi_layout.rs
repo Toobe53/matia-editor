@@ -50,6 +50,13 @@ const MIN_INK_BYTES: usize = 131_000;
 /// `bench/a10-minimal/book.mta` 的页数（README 与 `pdfinfo` 都是 2）
 const A10_PAGES: u32 = 2;
 
+/// `bench/a10-minimal/book.mta` 的字形数（`bench/a10-minimal/README.md` 的验收输出：
+/// 「2 页 / 19 块 / 1568 字形」）。**来源是文档契约，不是被测函数的当前输出**。
+const A10_GLYPHS: usize = 1568;
+
+/// 满覆盖黑（灰度 0）。「白纸黑字」契约里"墨"就是这个值。
+const INK_FULL: u8 = 0;
+
 /// 仓根（crates/matia-ffi → ../..）
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -205,6 +212,79 @@ fn ink_in_box(gray: &[u8], w: u32, h: u32, x0: u32, y0: u32, x1: u32, y1: u32) -
     (count, darkest)
 }
 
+/// 帧内容指纹（FNV-1a 64）。
+///
+/// 断言的判据是**内容哈希相等**，不是"像素数够多"：期望值来自另一条独立路径
+/// （直调 `matia_core` 重排重画）或源输入，不来自被测函数自己。
+fn frame_digest(rgba: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in rgba {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// 逐个字形核对"排版说它在哪 → 那里必须真有墨"（只核对被光栅化的那一页）。
+///
+/// 返回**没落墨**的字形清单（空 = 一个都没漏）。空白字符没有轮廓，跳过。
+/// 这是内容等式：期望值是 `LayoutResult` 里这一页的每一个非空白字形（来源：canonical 文本 +
+/// 字体度量），换字/换序/丢字/错位都会变红；"像素够多"这类阈值断言抓不到这些。
+fn glyph_ink_misses(
+    res: &LayoutResult,
+    page: usize,
+    img: &RasterImage,
+    gray: &[u8],
+) -> Vec<String> {
+    let mut misses: Vec<String> = Vec::new();
+    let Some(pg) = res.pages.get(page) else {
+        return misses;
+    };
+    for block in &pg.blocks {
+        for (li, line) in block.lines.iter().enumerate() {
+            for (gi, g) in line.glyphs.iter().enumerate() {
+                if g.ch.is_whitespace() {
+                    continue;
+                }
+                // em 框：横向 [x, x+advance]，纵向 [基线−0.95em, 基线+0.15em]
+                let up = Length::from_milli((g.size.milli() as f64 * 0.95) as i32);
+                let down = Length::from_milli((g.size.milli() as f64 * 0.15) as i32);
+                let (x0, y0) = img.page_to_px(res, g.x, line.baseline - up);
+                let (x1, y1) = img.page_to_px(res, g.x + g.advance, line.baseline + down);
+                let (ink, _) = ink_in_box(
+                    gray,
+                    img.width,
+                    img.height,
+                    x0.floor().max(0.0) as u32,
+                    y0.floor().max(0.0) as u32,
+                    x1.ceil().max(0.0) as u32,
+                    y1.ceil().max(0.0) as u32,
+                );
+                if ink == 0 {
+                    misses.push(format!(
+                        "p{page} block{} line{li} glyph{gi} {:?} gid={}",
+                        block.id.0,
+                        g.ch,
+                        g.gid.to_u32()
+                    ));
+                }
+            }
+        }
+    }
+    misses
+}
+
+/// 一页里"非白像素 / 纸面像素"（按纸面归一，不受画布多余空白影响）。
+fn page_ink_ratio(res: &LayoutResult, img: &RasterImage, gray: &[u8]) -> f64 {
+    let ink = gray.iter().filter(|v| **v < 250).count() as f64;
+    let page_px =
+        (res.setup.width.to_pt_f64() * img.scale) * (res.setup.height.to_pt_f64() * img.scale);
+    if page_px <= 0.0 {
+        return 0.0;
+    }
+    ink / page_px
+}
+
 #[test]
 fn test_ffi_a10_layout_rasterizes_real_glyphs() {
     let (mta, canonical, tree) = a10_ground_truth();
@@ -266,7 +346,19 @@ fn test_ffi_a10_layout_rasterizes_real_glyphs() {
     let ffi_rgba: Vec<u8> = unsafe { std::slice::from_raw_parts((*view).data, rgba_len) }.to_vec();
     assert_eq!(unsafe { matia_release_frame(h, view) }, Status::Ok);
 
-    // ---------- 4) 缓冲区非全零/非全白：真有墨 ----------
+    // ---------- 4) 真值先在另一条路径上算一遍（期望值不来自被测函数）----------
+    // 直调 matia_core：同一个 canonical（测试自带 zip 解析独立取出）+ 同一个字体字节。
+    // 后面所有"内容"断言都以它的结果为准。
+    let font_ok = Renderer::new(&font).expect("字体可解析");
+    let res: LayoutResult = font_ok
+        .layout(&tree, &PageSetup::a4_default())
+        .expect("独立 ground truth 必须能排版");
+    let img: RasterImage = font_ok
+        .rasterize(&res, 0, nat_w, nat_h)
+        .expect("独立 ground truth 必须能光栅化");
+    let reference = img.to_rgba8();
+
+    // ---------- 5) 缓冲区非全零/非全白：真有墨 ----------
     let total = ffi_rgba.len();
     let nonzero_bytes = ffi_rgba.iter().filter(|b| **b != 0).count();
     let ink_bytes = ffi_rgba.iter().filter(|b| **b < 250).count();
@@ -284,9 +376,20 @@ fn test_ffi_a10_layout_rasterizes_real_glyphs() {
         "帧缓冲里非白字节只有 {ink_bytes}（下限 {MIN_INK_BYTES}）—— \
          排版/光栅化没接上，外部壳层会看到白屏或黑屏"
     );
-    assert!(
-        ink_ratio > 2.0,
-        "墨像素占比 {ink_ratio:.2}% 太低，不像一页排满字的正文"
+    // **判据是内容等式**：FFI 交出的帧必须与直调 core 的光栅化是**同一份内容**（逐字节）。
+    // 期望值来自另一条独立路径，所以"填一块占位矩形/画个黑底"这类假实现过不了这里。
+    let ffi_digest = frame_digest(&ffi_rgba);
+    let core_digest = frame_digest(&reference);
+    let diff = ffi_rgba
+        .iter()
+        .zip(reference.iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    println!("帧内容指纹 ffi={ffi_digest:#018x} core={core_digest:#018x}，不同字节 {diff}");
+    assert_eq!(
+        ffi_digest, core_digest,
+        "FFI 帧内容指纹 {ffi_digest:#018x} ≠ 直调 core {core_digest:#018x}\
+         （{diff} 字节不同）：FFI 排的不是这份文档/这套字体"
     );
 
     // 负控制：空白页（白纸）的墨像素必须是 0 —— 证明上面的度量真的能区分
@@ -309,13 +412,36 @@ fn test_ffi_a10_layout_rasterizes_real_glyphs() {
         "负控制失败：空白页居然有墨，说明墨判据不是「有内容」的证据"
     );
 
-    // ---------- 5) 已知有字的一行 vs 页边距 ----------
-    let res: LayoutResult = font_ok
-        .layout(&tree, &PageSetup::a4_default())
-        .expect("独立 ground truth 必须能排版");
-    let img: RasterImage = font_ok
-        .rasterize(&res, 0, nat_w, nat_h)
-        .expect("独立 ground truth 必须能光栅化");
+    // ---------- 6) 每个非空白字形都必须真的落墨（逐字形内容等式）----------
+    // 期望值 = `LayoutResult` 里每一个非空白字形（来自源输入 canonical + 文档契约 1568 字形），
+    // 不是"像素数够多"。丢字/错位/占位矩形都会在这里红。
+    let non_blank_glyphs = res
+        .pages
+        .iter()
+        .flat_map(|p| p.blocks.iter())
+        .flat_map(|b| b.lines.iter())
+        .flat_map(|l| l.glyphs.iter())
+        .filter(|g| !g.ch.is_whitespace())
+        .count();
+    let misses = glyph_ink_misses(&res, 0, &img, &gray);
+    println!(
+        "逐字形核对：全文字形 {} / 非空白字形 {non_blank_glyphs}，没落墨 {}",
+        res.glyph_count,
+        misses.len()
+    );
+    assert_eq!(
+        res.glyph_count, A10_GLYPHS,
+        "A-10 应排 {A10_GLYPHS} 个字形（bench/a10-minimal/README.md 的验收基线）"
+    );
+    assert_eq!(
+        misses,
+        Vec::<String>::new(),
+        "{} 个非空白字形没落墨（前 5 个：{:?}）—— 字形没落在 LayoutResult 说的位置",
+        misses.len(),
+        &misses[..misses.len().min(5)]
+    );
+
+    // 已知有字的一行 vs 页边距：两处像素值必须不同（有字 = 满覆盖黑，边距 = 纯白）
     let page0 = &res.pages[0];
     let block0 = &page0.blocks[0];
     let line0 = &block0.lines[0];
@@ -326,7 +452,7 @@ fn test_ffi_a10_layout_rasterizes_real_glyphs() {
     let (gx1, gy1) = img.page_to_px(
         &res,
         g0.x + g0.advance,
-        line0.baseline - Length::from_milli((g0.size.milli() as f64 * 0.75) as i32),
+        line0.baseline - Length::from_milli((g0.size.milli() as f64 * 0.95) as i32),
     );
     let text_box = (
         gx.floor().max(0.0) as u32,
@@ -337,16 +463,6 @@ fn test_ffi_a10_layout_rasterizes_real_glyphs() {
     let (text_ink, text_darkest) = ink_in_box(
         &gray, width, height, text_box.0, text_box.1, text_box.2, text_box.3,
     );
-    assert!(
-        text_ink > 20,
-        "已知有字的框里只有 {text_ink} 个墨点（box={text_box:?}, em={em_px:.1}px）——\
-         字形没落在 LayoutResult 说的位置上"
-    );
-    assert!(
-        text_darkest < 100,
-        "字形区域最暗只有 {text_darkest}，不像实心笔画（抗锯齿过头或形状错了）"
-    );
-
     // 页边距（版心之上 20pt 处，x 取版心左缘）：必须纯白
     let (mx, my) = img.page_to_px(&res, Length::ZERO, Length::from_milli(-20_000));
     let margin_box = (
@@ -364,32 +480,25 @@ fn test_ffi_a10_layout_rasterizes_real_glyphs() {
         margin_box.2,
         margin_box.3,
     );
+    println!(
+        "有字框 {text_box:?}（em={em_px:.1}px）：墨点 {text_ink}、最暗 {text_darkest}；\
+         页边距 {margin_box:?}：墨点 {margin_ink}、最暗 {margin_darkest}"
+    );
     assert_eq!(
         margin_ink, 0,
         "页边距 ({margin_box:?}) 里有 {margin_ink} 个墨点（最暗 {margin_darkest}）——\
          版心与纸张的坐标契约被破坏"
     );
     assert_eq!(margin_darkest, 255, "页边距必须是纯白纸");
-    assert!(
-        text_darkest < margin_darkest,
+    // 「墨是黑、纸是白」这条契约的直接等式：有字框里必须出现满覆盖像素，边距必然是 255
+    assert_eq!(
+        text_darkest, INK_FULL,
+        "有字框 {text_box:?} 的最暗像素是 {text_darkest}，不是满覆盖（{INK_FULL}）——\
+         笔画被冲淡或字形没落在这里"
+    );
+    assert_ne!(
+        text_darkest, margin_darkest,
         "有字区域({text_darkest}) 与空白区域({margin_darkest}) 的像素值必须不同"
-    );
-
-    // ---------- 6) FFI 帧 == 独立路径的光栅化（逐字节）----------
-    let reference = img.to_rgba8();
-    assert_eq!(
-        ffi_rgba.len(),
-        reference.len(),
-        "帧长度必须与参考光栅化一致"
-    );
-    let diff = ffi_rgba
-        .iter()
-        .zip(reference.iter())
-        .filter(|(a, b)| a != b)
-        .count();
-    assert_eq!(
-        diff, 0,
-        "FFI 帧与独立光栅化有 {diff} 个字节不同：FFI 排的不是这份文档/这套字体"
     );
 
     // ---------- 7) 多页：翻到第 2 页也必须有墨 ----------
@@ -429,12 +538,13 @@ fn test_ffi_a10_layout_rasterizes_real_glyphs() {
         "非零像素比例 = {:.2}%（非零字节 = {}）",
         ink_ratio, nonzero_bytes
     );
-    // 产物必须真的落盘且大小正确（PGM 头 + w×h）
-    let written = std::fs::metadata(&pgm0).expect("PGM 必须写完").len() as usize;
+    // 产物必须真的落盘且**内容**正确：PGM = 头 + 帧灰度，逐字节相等
+    let mut want_pgm = format!("P5\n{width} {height}\n255\n").into_bytes();
+    want_pgm.extend_from_slice(&gray);
     assert_eq!(
-        written,
-        gray.len() + format!("P5\n{width} {height}\n255\n").len(),
-        "PGM 字节数必须 = 头 + w×h"
+        std::fs::read(&pgm0).expect("PGM 必须写完"),
+        want_pgm,
+        "PGM 内容必须逐字节等于「头 + FFI 帧灰度」（人工看图看的必须就是这一帧）"
     );
 
     assert_eq!(unsafe { matia_free(h) }, Status::Ok);
@@ -442,27 +552,90 @@ fn test_ffi_a10_layout_rasterizes_real_glyphs() {
 
 #[test]
 fn test_ffi_acquire_frame_matches_requested_size_for_any_viewport() {
-    // 壳层可能给任意视口尺寸（窗口缩放）：宽高必须逐次命中请求值，且都有墨
-    let (mta, _, _) = a10_ground_truth();
+    // 窗口缩放：换视口**只改像素密度，不改内容**。
+    // 判据是两条内容等式，不是"墨要多于某个数"：
+    //   ① 同一尺寸下，FFI 帧的内容指纹必须等于直调 core 的光栅化（期望值来自另一条路径）；
+    //   ② 换分辨率后，**每一个非空白字形仍然必须落墨**（期望清单来自 LayoutResult）。
+    let (mta, _, tree) = a10_ground_truth();
     let font = font_bytes();
     let h = unsafe { matia_open_font(mta.as_ptr(), mta.len(), font.as_ptr(), font.len()) };
     assert!(!h.is_null());
     assert_eq!(unsafe { matia_layout(h) }, Status::Ok);
+
+    let font_ok = Renderer::new(&font).expect("字体可解析");
+    let res = font_ok
+        .layout(&tree, &PageSetup::a4_default())
+        .expect("独立 ground truth 必须能排版");
+
+    // 三种分辨率下都按**纸面归一**统计非白占比，供最后的"同尺度内容不变"判据用。
+    let mut ratios: Vec<f64> = Vec::new();
     for (w, hh) in [(400u32, 566u32), (794, 1123), (1600, 1131)] {
         let t = std::time::Instant::now();
         let view = unsafe { matia_acquire_frame(h, w, hh) };
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         assert!(!view.is_null(), "{w}×{hh} 借帧失败");
-        let ink = unsafe {
+        let ffi_rgba = unsafe {
             let v = &*view;
             assert_eq!((v.width, v.height, v.stride), (w, hh, w * 4));
-            let buf = std::slice::from_raw_parts(v.data, v.len as usize);
-            buf.iter().filter(|b| **b < 250).count()
+            std::slice::from_raw_parts(v.data, v.len as usize).to_vec()
         };
         assert_eq!(unsafe { matia_release_frame(h, view) }, Status::Ok);
-        println!("acquire_frame {w}×{hh}（含光栅化）：{ms:.1}ms，墨字节 {ink}");
-        assert!(ink > 10_000, "{w}×{hh} 帧里墨太少（{ink}）");
+
+        // ① 同尺寸内容等式：FFI 交出的帧 == 直调 core 在同一尺寸下的光栅化
+        let img = font_ok
+            .rasterize(&res, 0, w, hh)
+            .expect("直调 core 光栅化必须成功");
+        let ffi_digest = frame_digest(&ffi_rgba);
+        let core_digest = frame_digest(&img.to_rgba8());
+        assert_eq!(
+            ffi_digest, core_digest,
+            "{w}×{hh}: FFI 帧内容指纹 {ffi_digest:#018x} ≠ 直调 core {core_digest:#018x}"
+        );
+
+        // ② 内容不变：每个非空白字形在这个分辨率下也必须落墨
+        let gray = rgba_to_gray(&ffi_rgba);
+        let misses = glyph_ink_misses(&res, 0, &img, &gray);
+        let ratio = page_ink_ratio(&res, &img, &gray);
+        ratios.push(ratio);
+        println!(
+            "acquire_frame {w}×{hh}（含光栅化）：{ms:.1}ms，内容指纹 {ffi_digest:#018x}，\
+             非白占比 {:.2}%，没落墨字形 {}",
+            ratio * 100.0,
+            misses.len()
+        );
+        assert_eq!(
+            misses,
+            Vec::<String>::new(),
+            "{w}×{hh}: {} 个字形没落墨（前 5 个：{:?}）—— 换分辨率丢了内容",
+            misses.len(),
+            &misses[..misses.len().min(5)]
+        );
     }
+
+    // ③ 分辨率更高但**缩放相同**的两种视口下，纸面墨覆盖率必须一致（容差 0.5 个百分点）。
+    //
+    // 为什么只比这两个：400×566 的缩放只有 0.672，10.5pt 正文在那里约 7px 高、笔画不足 1px，
+    // 抗锯齿把墨摊到更多像素上，覆盖率会系统性偏高（实测 14.0% vs 9.85%）——那是**像素化误差**，
+    // 不是内容差异。794×1123 与 1600×1131 的缩放几乎相同（1.334 vs 1.343），
+    // 同一份内容在同一尺度下覆盖率只允许差 0.5 个百分点。
+    // （内容本身由 ①② 的内容等式钉住；这条只兜"换视口时整页错位/漏画"。）
+    let delta = (ratios[1] - ratios[2]).abs();
+    println!(
+        "纸面墨覆盖率：400×566={:.2}% / 794×1123={:.2}% / 1600×1131={:.2}%；同尺度差 {:.2} 个百分点",
+        ratios[0] * 100.0,
+        ratios[1] * 100.0,
+        ratios[2] * 100.0,
+        delta * 100.0
+    );
+    assert!(
+        (ratios[1] - ratios[2]).abs() < 0.005,
+        "794×1123({:.2}%) 与 1600×1131({:.2}%) 缩放几乎相同（1.334 vs 1.343），\
+         纸面墨覆盖率不应差 {:.2} 个百分点（容差 0.5）——内容随视口变了",
+        ratios[1] * 100.0,
+        ratios[2] * 100.0,
+        (ratios[1] - ratios[2]).abs() * 100.0
+    );
+
     assert_eq!(unsafe { matia_free(h) }, Status::Ok);
 }
 
