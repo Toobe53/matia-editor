@@ -48,22 +48,24 @@ def main() -> int:
             name = m.group(1)
             if name in ("main", "new", "default", "fmt", "from", "id", "export"):
                 continue
-            # 统计：其它文件里的引用 + 同文件内的引用（去掉定义行）
+            # 判断是不是方法（签名里 self 为第一个参数）
+            sig_tail = text[m.end():m.end() + 200]
+            is_method = bool(re.match(r"\s*(?:<[^>]*>\s*)?\(\s*(?:&\s*(?:'\w+\s*)?(?:mut\s+)?self|self)\b", sig_tail))
+            # 方法看 `.name(`，自由函数看裸 `name(` —— 两种语法的调用者都要算
+            pat = (rf"\.\s*{name}\s*\(") if is_method else (rf"(?<![.\w]){name}\s*\(")
             uses = 0
             for p2, t2 in prod.items():
-                if p2 == path:
-                    body = t2[: m.start()] + t2[m.end():]
-                else:
-                    body = t2
-                uses += len(re.findall(rf"\b{name}\b", body))
+                body = (t2[: m.start()] + t2[m.end():]) if p2 == path else t2
+                uses += len(re.findall(pat, body))
             if uses == 0 and name not in allowed:
-                dead.append((str(path.relative_to(ROOT)), name))
+                dead.append((str(path.relative_to(ROOT)), name, is_method))
 
     known = {(str(ALLOW.relative_to(ROOT)), k) for k in allowed}
     _ = known
     print(f"死代码检查：{len(dead)} 个 pub fn 无生产调用者")
-    for f, n in dead:
-        print(f"  ❌ {f}: pub fn {n}")
+    for f, n, is_m in dead:
+        kind = "方法" if is_m else "函数"
+        print(f"  ❌ {f}: pub {kind} {n}")
     if dead:
         print("\n处理方式：接上调用者，或写进 tools/dead-code-allowlist.txt（附理由与 TD 编号）")
         return 1

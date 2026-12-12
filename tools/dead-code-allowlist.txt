@@ -42,3 +42,12 @@ page_to_svg          TD-07 单页 SVG 导出（多页入口复用其 page_body�
 
 # --- TD-09 撤销栈：Patch::from_diff 是唯一构造入口，由壳层/presenter 命令处理器调用 ---
 from_diff            TD-09 Patch 的唯一构造入口（壳层接线后调用；测试已覆盖）
+
+# --- 由 arch-split 死代码检测加固后暴露的 7 项（此前被同名方法假阴性掩盖）---
+layout               TD-10 Tree→书版入口（`layout_blocks` 的包装；M4 两 pass 后由 LayoutEngine 取代）
+parse                TD-10 ExporterId 解析，由 CLI 参数解析调用（M1 接 `-f` 参数）
+ids                  TD-10 Registry 已注册格式列表，由 CLI `--list-formats` 与文档生成调用
+t                    TD-10 i18n 翻译入口，由 UI 调用（仓内无 UI）
+registry             TD-10 命令表生成入口，由 presenter UI 与 FFI 调用
+human_bytes          TD-10 撤销栈内存查询，由调试面板与测试调用
+ai_bytes             TD-10 同上
