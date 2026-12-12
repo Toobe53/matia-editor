@@ -55,9 +55,15 @@ pub fn hb266_to_milli(v: i32) -> Length {
 let adv = Length::from_milli((pos.x_advance as f32 / 64.0 * 1000.0).round() as i32);
 ```
 
-`shape/` 目录目前**不受 G2b R1 扫描**（R1 只扫 `line/`、`page/`）。在 T-21 把 `shape/`
-纳入扫描之前，**换算函数必须放在 `line/` 或 `page/` 之下**（现有唯一合法的浮点→定点通道是
-`outline.rs::q()`，别再造第二个）。此条在 01-api 的 STD-A16 有编号。
+**`shape/` 已纳入 G2b R1 扫描**（T-21 落地，`tools/check-code-rules.py` 的 `R1_SCAN_DIRS`
+= `line` / `page` / `shape`，负控制逐目录验过）。现有唯一合法的浮点→定点通道仍是
+`outline.rs::q()`，别再造第二个。此条在 01-api 的 STD-A16 有编号。
+
+**实测补充（T-20 spike 推翻的）：HarfBuzz 输出不一定经过 26.6**。设
+`hb_font_set_scale(font, S, S)` 后输出是 `round(du × S / upem)` 的普通整数；把 `S` 设成
+`size.milli()` 则结果**直接就是 1/1000pt**，不过换算。`hb266_to_milli` 只用于"外部已给
+1/64pt 值"的场合。换算的精度界是**生产方向 0、反向 ≤8 milli**（不是 1——26.6 的格
+15.625 milli，往返必然丢半格）。
 
 ### H4 细则（插件边界）
 

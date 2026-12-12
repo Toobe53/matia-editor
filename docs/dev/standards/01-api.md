@@ -80,7 +80,7 @@ pub fn milli_to_hb266(v: Length) -> i32 {
     scaled as i32
 }
 // 判据：性质测试抽样 1e5 个 i32 值，|hb266_to_milli(v) − v*1000/64| ≤ 32/64 pt = 半格；
-//       且 hb266_to_milli(milli_to_hb266(x)) 在 |x| ≤ 16e6 时往返误差 ≤ 1 milli（1/1000pt）
+//       且 hb266_to_milli(milli_to_hb266(x)) 在 |x| ≤ 16e6 时生产方向 0、反向 ≤ 8 milli（26.6 的格是 15.625 milli，往返必然丢半格）（1/1000pt）
 ```
 
 ### A17 插件边界：不给内存，只给 API
