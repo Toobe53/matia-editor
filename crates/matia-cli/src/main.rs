@@ -38,7 +38,7 @@ fn print_help() {
     println!("用法：");
     println!("  matia build <book.mta> -o <out.pdf>       导出 PDF");
     println!("  matia dump-doc <book.mta> -o <out.txt>    导出规范化文档（供三端比对/合规检查）");
-    println!("  matia verify <doc.canonical> --check all  合规检查");
+    println!("  matia verify <doc.canonical|doc.mta> --check all|rules [--strict]  合规检查");
     println!("  matia bench-check [measurements.env]      性能绝对阈值门（G8）");
     println!("  matia lines <text.txt> --width <pt> --em <pt>  查看断行结果（KP）");
     println!("  matia typeset <text.txt> --font <otf> [--outdir out]  一次排版 → PDF + HTML + SVG");
@@ -137,6 +137,9 @@ fn cmd_dump_doc(args: &[String]) -> ExitCode {
 fn cmd_verify(args: &[String]) -> ExitCode {
     let mut file = None;
     let mut check = "all".to_string();
+    let mut strict = false;
+    let mut heading_size: Option<f64> = None;
+    let mut tpl_heading_size: Option<f64> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -148,6 +151,18 @@ fn cmd_verify(args: &[String]) -> ExitCode {
                     i += 1;
                 }
             }
+            "--strict" => {
+                strict = true;
+                i += 1;
+            }
+            "--heading-size" => {
+                heading_size = args.get(i + 1).and_then(|v| v.parse().ok());
+                i += 2;
+            }
+            "--template-heading-size" => {
+                tpl_heading_size = args.get(i + 1).and_then(|v| v.parse().ok());
+                i += 2;
+            }
             other => {
                 file.get_or_insert_with(|| other.to_string());
                 i += 1;
@@ -158,25 +173,56 @@ fn cmd_verify(args: &[String]) -> ExitCode {
         eprintln!("用法：matia verify <doc.canonical> --check all");
         return ExitCode::from(2);
     };
-    // 先过真实解析器：曾经这里手写 lines().split('\t')，坏文档也能"校验通过"
-    let _text_probe = match std::fs::read_to_string(&file) {
-        Ok(t) => t,
+    let bytes = match std::fs::read(&file) {
+        Ok(b) => b,
         Err(e) => {
             eprintln!("MT-1001 读不到 {file}：{e}");
             return ExitCode::FAILURE;
         }
     };
+    let is_container = bytes.len() >= 4 && &bytes[0..4] == b"PK\x03\x04";
+
+    // `--strict`：mta-spec §2 的字面要求「不支持的特性必须拒绝打开」。
+    // 判定需要 `manifest.json`，而 canonical 里没有这个文件，所以 --strict 只接 .mta。
+    if strict {
+        if !is_container {
+            eprintln!(
+                "MT-1005 无法判定：--strict 需要 .mta 容器（manifest.json 不在 canonical 里）"
+            );
+            return ExitCode::from(2);
+        }
+        let manifest = zipread::read_entry(&bytes, "manifest.json").unwrap_or_default();
+        let required = extract_json_str_array(&manifest, "\"features_required\"");
+        if let Err(e) = matia_core::doc::check_features(&required) {
+            eprintln!("{e}");
+            eprintln!("（--strict：读取器打开文档时必须执行本检查，mta-spec §2）");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let _text_probe = if is_container {
+        match zipread::read_entry(&bytes, "content.canonical") {
+            Ok(c) => String::from_utf8_lossy(&c).into_owned(),
+            Err(e) => {
+                eprintln!("MT-1001 无法读取 content.canonical：{e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+
     if let Err(e) = matia_core::doc::Tree::from_canonical(&_text_probe) {
         eprintln!("{e}");
         return ExitCode::FAILURE;
     }
-    let text = match std::fs::read_to_string(&file) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("MT-1002 无法读取 {file}：{e}");
-            return ExitCode::FAILURE;
-        }
-    };
+    // 先过真实解析器：曾经这里手写 lines().split('\t')，坏文档也能"校验通过"。
+    // 现在 canonical / .mta 两条入口都在上面统一读成字符串。
+    let text = _text_probe;
+
+    if check == "rules" {
+        return cmd_verify_rules(&text, heading_size, tpl_heading_size);
+    }
 
     let mut failures = 0usize;
     let mut total = 0usize;
@@ -242,6 +288,97 @@ fn cmd_verify(args: &[String]) -> ExitCode {
     } else {
         println!("结论：通过");
         ExitCode::SUCCESS
+    }
+}
+
+/// `matia verify <doc> --check rules`：跑规则库（TD-02 接线）。
+///
+/// 规则库的输入都从**语义树本身**推导，不新造文本语法：
+/// - 标题样式：字号在排版层而不在语义树，故由调用方给 `--heading-size` 与
+///   `--template-heading-size`；两者缺一就**跳过并说明**，不假装通过。
+/// - 引用顺序：取 id 前缀 `ref-` 的节点，按文档顺序抽序号（规范 §3 的 id 约定）。
+fn cmd_verify_rules(
+    text: &str,
+    heading_size: Option<f64>,
+    tpl_heading_size: Option<f64>,
+) -> ExitCode {
+    use matia_core::verify::{
+        citation_ids_from_node_ids, rule_heading_style, rule_ref_order, Severity, Violation,
+    };
+
+    let mut ids: Vec<&str> = Vec::new();
+    let mut headings = 0usize;
+    for line in text.lines() {
+        if line.starts_with("format_version") {
+            continue;
+        }
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 5 {
+            continue;
+        }
+        if f[1] == "Heading" {
+            headings += 1;
+        }
+        ids.push(f[0]);
+    }
+
+    let mut violations: Vec<Violation> = Vec::new();
+    let mut total = 0usize;
+
+    // 前置条件：没有标题，标题样式规则无从谈起（对应 --check all 的 heading.present）
+    total += 1;
+    if headings == 0 {
+        violations.push(Violation {
+            rule: "heading.present",
+            severity: Severity::Error,
+            detail: "文档没有任何 Heading 节点（标题样式规则无从校验）".into(),
+        });
+        report(false, "heading.present", "文档没有任何 Heading 节点");
+    }
+
+    // 规则 1：标题字号
+    total += 1;
+    match (heading_size, tpl_heading_size) {
+        (Some(actual), Some(expected)) => {
+            let a = matia_core::geom::Length::from_milli((actual * 1000.0) as i32);
+            let e = matia_core::geom::Length::from_milli((expected * 1000.0) as i32);
+            match rule_heading_style(a, e) {
+                None => report(true, "heading.font", ""),
+                Some(v) => {
+                    report(false, v.rule, &v.detail);
+                    violations.push(v);
+                }
+            }
+        }
+        _ => println!(
+            "  ⏭ heading.font：跳过（字号在排版层，语义树不带；给 --heading-size 与 --template-heading-size 才会判定）"
+        ),
+    }
+
+    // 规则 2：引用顺序
+    total += 1;
+    let cites = citation_ids_from_node_ids(&ids);
+    match rule_ref_order(&cites) {
+        None => {
+            println!("  ✅ ref.order（引用 {} 处）", cites.len());
+        }
+        Some(v) => {
+            report(false, v.rule, &v.detail);
+            violations.push(v);
+        }
+    }
+
+    println!(
+        "\n检查方式：rules　共 {total} 项，通过 {} 项，未通过 {} 项",
+        total - violations.len(),
+        violations.len()
+    );
+    if violations.is_empty() {
+        println!("结论：通过");
+        ExitCode::SUCCESS
+    } else {
+        println!("结论：**未通过**（按 PRD §3.1，未通过不允许导出）");
+        ExitCode::FAILURE
     }
 }
 
