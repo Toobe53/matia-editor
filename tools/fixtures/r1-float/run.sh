@@ -1,28 +1,52 @@
 #!/usr/bin/env bash
-# R1（tools/check-code-rules.py 的 R1：line/、page/ 禁 f32/f64）的负控制 —— A-15。
+# R1（tools/check-code-rules.py 的 R1：line/、page/、shape/ 禁 f32/f64）的负控制 —— A-15 / T-21。
 #
 # 为什么要它：R1 是 AGENTS.md「三条硬禁令」之一（ADR-0002 长度一律定点整数），
 # 但此前**没有任何断裂实验**。门禁自己失效时，没人会知道。
 #
-# 四步，任何一步不符即 exit 1：
+# T-21 起 `shape/` 也进了 R1 的扫描表（ADR-0018 第 1 项：26.6 ↔ 1/1000pt 换算的落脚处）。
+# 因此本夹具**按扫描表逐目录注入**，而不是只钉 `line/`：
+# 表里加了目录却没人注入，等于那道闸口永远没人测过。
+#
+# 五步，任何一步不符即 exit 1：
 #   0) 自证：夹具里那行确实能被 R1 的检测逻辑看见（复刻 `line.split("//")[0]` + 正则）；
-#   1) 基线：全仓 R1 违规 0；
-#   2) 注入 `let x = 1.0f32` 到 `crates/matia-core/src/line/` → **必须红**，且点名 R1 + 文件；
-#   3) 移除 → 恢复绿，无残留。
+#   1) 基线：全仓 R1 违规 0；且扫描表里**必须有 shape**（T-21 的回归锁）；
+#   2) 对扫描表里每个目录注入 float.rs 到该目录 → **必须红**，且点名 R1 + 该文件；
+#   3) 移除 → 恢复绿，无残留；
+#   4) 探针目录清空后逐个子目录复查（证明 2) 不是"残留探针把门弄红了"）。
 #
 # 用法：bash tools/fixtures/r1-float/run.sh
 set -uo pipefail
 # 注入探针期间必须持有门禁锁，否则并行者的 check-code-rules 会假红
-. "$(cd "$(dirname "$0")/../.." && pwd)/scripts/gate-lock.sh" && matia_gate_lock
+# 路径修正（T-21）：`../..` 从 tools/fixtures/r1-float 只能上到 tools/，改成 `../../..`（仓库根）。
+# 此前这一行一直失败（`. ` 报 no such file，脚本无 set -e 于是继续跑）→ **锁从来没被拿过**，
+# 即"并行者会假红"这个保护一直在纸面上。修好后每次注入都真持锁。
+. "$(cd "$(dirname "$0")/../../.." && pwd)/scripts/gate-lock.sh" && matia_gate_lock
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"; cd "$ROOT"
 
 CHECK=(python3 tools/check-code-rules.py)
-PROBE="crates/matia-core/src/line/__r1_probe.rs"
+PROBE_NAME="__r1_probe.rs"
 FIXTURES="tools/fixtures/r1-float"
 TMP="$(mktemp -d)"; OUT="$TMP/out.txt"
-cleanup() { rm -f "$PROBE"; rm -rf "$TMP"; }
+cleanup() {
+  # 只删自己注入的探针，绝不 rm -rf 目录（并行者可能在里面干活）
+  for d in "${SCAN_DIRS[@]:-}"; do rm -f "crates/matia-core/src/$d/$PROBE_NAME"; done
+  rm -f crates/matia-core/src/line/"$PROBE_NAME"
+  rm -rf "$TMP"
+}
 trap cleanup EXIT INT TERM
 fail() { echo "❌ 负控制失败：$1"; exit 1; }
+
+# 扫描表从检测器**自己**读，避免夹具与门禁各写一份目录清单而漂移
+SCAN_DIRS=($(python3 - <<'PY'
+import re
+src = open("tools/check-code-rules.py", encoding="utf-8").read()
+m = re.search(r"^R1_SCAN_DIRS\s*=\s*\(([^)]*)\)", src, re.M)
+print(" ".join(re.findall(r'"([A-Za-z0-9_]+)"', m.group(1))) if m else "")
+PY
+))
+[ "${#SCAN_DIRS[@]}" -ge 2 ] || fail "读不出 R1_SCAN_DIRS（检测器里那张表不见了）"
+echo "== 扫描表（从检测器读出）：${SCAN_DIRS[*]} =="
 
 echo "== 0) 自证：夹具能被 R1 的检测逻辑看见（含老正则的漏检对照）=="
 python3 - "$FIXTURES/float.rs" <<'PY' || exit 1
@@ -47,27 +71,53 @@ if new_hit != 2:
 print("  ✅ 夹具同时钉住「看得见的」与「曾经漏掉的」")
 PY
 
-echo "== 1) 基线：全仓 R1 违规 0 =="
+echo "== 1) 基线：全仓 R1 违规 0；扫描表含 shape =="
 "${CHECK[@]}" >"$OUT" 2>&1 || { cat "$OUT"; fail "基线就不绿（先修仓库）"; }
 grep -q '静态规则检查：通过' "$OUT" || { cat "$OUT"; fail "基线不是「通过」"; }
 grep -q '❌ R1' "$OUT" && { cat "$OUT"; fail "基线里已有 R1 违规"; }
-echo "  ✅ 基线绿，R1 违规 0"
+# T-21 回归锁：shape/ 从扫描表里掉了，这一步必须红
+printf '%s\n' "${SCAN_DIRS[@]}" | grep -qx 'shape' \
+  || fail "R1 扫描表里没有 shape/（T-21 要求把 HarfBuzz 边界纳入扫描）"
+echo "  ✅ 基线绿，R1 违规 0；扫描表含 shape/"
 
-echo "== 2) 注入 float.rs 到 line/ → 必须红 =="
-cp "$FIXTURES/float.rs" "$PROBE"
-if "${CHECK[@]}" >"$OUT" 2>&1; then
-  cat "$OUT"; fail "line/ 里出现 f32 竟然没报（R1 失灵）"
-fi
-grep -q '❌ R1' "$OUT" || { cat "$OUT"; fail "红了但不是 R1 报的"; }
-grep -q '__r1_probe\.rs' "$OUT" || { cat "$OUT"; fail "报错没点名注入文件"; }
-grep -q 'f32' "$OUT" || { cat "$OUT"; fail "报错没点出浮点类型"; }
-echo "  ✅ $(grep '❌ R1' "$OUT" | head -1 | sed 's/^ *//')"
+echo "== 2) 逐个扫描目录注入 float.rs → 每个都必须红 =="
+for d in "${SCAN_DIRS[@]}"; do
+  dir="crates/matia-core/src/$d"
+  [ -d "$dir" ] || fail "扫描表里的目录不存在：${dir}（表与仓库不一致）"
+  probe="$dir/$PROBE_NAME"
+  cp "$FIXTURES/float.rs" "$probe"
+  if "${CHECK[@]}" >"$OUT" 2>&1; then
+    cat "$OUT"; rm -f "$probe"; fail "$d/ 里出现 f32 竟然没报（R1 对 $d/ 失灵）"
+  fi
+  grep -q '❌ R1' "$OUT" || { cat "$OUT"; rm -f "$probe"; fail "$d/ 红了但不是 R1 报的"; }
+  grep -q "$PROBE_NAME" "$OUT" || { cat "$OUT"; rm -f "$probe"; fail "$d/ 报错没点名注入文件"; }
+  grep -q "$d/$PROBE_NAME" "$OUT" || { cat "$OUT"; rm -f "$probe"; fail "$d/ 报错点名的不是该目录的文件"; }
+  grep -q 'f32' "$OUT" || { cat "$OUT"; rm -f "$probe"; fail "$d/ 报错没点出浮点类型"; }
+  echo "  ✅ $d/ → $(grep '❌ R1' "$OUT" | grep "$d/$PROBE_NAME" | head -1 | sed 's/^ *//')"
+  rm -f "$probe"
+  [ ! -e "$probe" ] || fail "注入文件删不掉：$probe"
+  # 单个目录注入只该红那一个文件：确认别的目录没被误伤（证明红得精准）
+  "${CHECK[@]}" >"$OUT" 2>&1 || { cat "$OUT"; fail "移除 $d/ 探针后未恢复绿"; }
+done
 
 echo "== 3) 移除后必须恢复绿，且不留残渣 =="
-rm -f "$PROBE"
-[ ! -e "$PROBE" ] || fail "注入文件删不掉：$PROBE"
+for d in "${SCAN_DIRS[@]}"; do
+  [ ! -e "crates/matia-core/src/$d/$PROBE_NAME" ] || fail "残留探针：$d/$PROBE_NAME"
+done
 "${CHECK[@]}" >"$OUT" 2>&1 || { cat "$OUT"; fail "移除后未恢复绿"; }
 grep -q '❌ R1' "$OUT" && { cat "$OUT"; fail "移除后仍有 R1 违规"; }
-echo "  ✅ 恢复绿；line/ 无残留"
+echo "  ✅ 恢复绿；${SCAN_DIRS[*]} 各目录均无残留"
+
+echo "== 4) 反证：shape/ 那一次红必须**依赖**探针（删掉即绿，证明不是常红）=="
+probe="crates/matia-core/src/shape/$PROBE_NAME"
+cp "$FIXTURES/float.rs" "$probe"
+"${CHECK[@]}" >"$OUT" 2>&1 && { rm -f "$probe"; fail "shape/ 注入后竟然是绿的（表里加了 shape 但没真扫）"; }
+red_with=$(grep -c '❌ R1' "$OUT")
+rm -f "$probe"
+"${CHECK[@]}" >"$OUT" 2>&1 || { cat "$OUT"; fail "shape/ 探针移除后未恢复绿"; }
+red_without=$(grep -c '❌ R1' "$OUT" || true)
+[ "$red_with" -ge 1 ] || fail "shape/ 注入时没有 R1 违规行"
+[ "$red_without" -eq 0 ] || { cat "$OUT"; fail "移除 shape/ 探针后仍有 R1 违规（$red_without 行）"; }
+echo "  ✅ 注入时 R1 违规 $red_with 行 → 移除后 0 行（红由探针决定）"
 echo
-echo "✅ R1 负控制通过（能红能绿，且红的是对的那一个）"
+echo "✅ R1 负控制通过（${SCAN_DIRS[*]} 每个目录都验过：能红能绿，且红的是对的那一个）"

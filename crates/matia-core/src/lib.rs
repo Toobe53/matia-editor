@@ -19,6 +19,7 @@ pub mod outline;
 pub mod page;
 pub mod raster;
 pub mod render;
+pub mod shape;
 pub mod verify;
 
 /// 引擎版本（与 `Cargo.toml` 一致，供 `.mta` 的 `engine_version` 使用）。

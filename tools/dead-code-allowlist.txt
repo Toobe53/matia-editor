@@ -12,6 +12,10 @@ balance_columns      TD-01 栏平衡，待分栏
 # --- TD-03 render 旧能力检查：与 Registry Capabilities 重复，计划删除 ---
 
 # --- TD-04 排版辅助：属 M1 shaping/标点挤压计划 ---
+# 26.6 ↔ 1/1000pt 的唯一换算实现（T-21 / STD-A16）。今天只有测试与 T-20 的 spike 文档引用，
+# 生产调用者是 T-22（`Token` 吃 hb 的 x_offset/y_offset）。接线后必须删掉这两行。
+hb266_to_milli       TD-04 26.6 → 1/1000pt 换算（HarfBuzz 边界），待 T-22 接线 Token 的 advance/offset
+milli_to_hb266       TD-04 1/1000pt → 26.6 换算（对拍用），待 T-22 起测试外的真实消费者
 compress_consecutive TD-04 连续标点挤压，待 M1 标点挤压接入
 split_runs           TD-04 中西文 run 切分，待 M1 shaping
 shape                TD-04 shaping 主入口，待 M1（当前 layout 内联 cmap+advance）

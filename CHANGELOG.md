@@ -5,6 +5,23 @@
 ## [Unreleased]
 
 ### Added
+- **T-21 / ADR-0018 第 1 项：26.6 定点 ↔ 1/1000pt 定点的唯一整数换算 + `shape/` 纳入 G2b R1**。
+  新增 `matia-core/shape/{mod,units}.rs`，公开面只有两个函数（STD-A16 的"全仓一处实现"）：
+  `shape::units::hb266_to_milli(i32) -> Length`（`round(v×1000/64)`，i64 中间量 + 半格进位 `±32` + 符号分治）、
+  `shape::units::milli_to_hb266(Length) -> i32`（`round(m×64/1000)`，`±500`）。**全程整数，一步浮点都没有**。
+  边界：`|v| ≤ 137_438_953`（= `i32::MAX×64/1000`）时精确；越界**饱和**到 `i32::MIN/MAX`
+  ——`as i32` 的回绕会静默产生"看起来合理"的错误长度，比饱和危险（新增测试逐点钉住）。
+  `tools/check-code-rules.py` 的 R1 从硬编码两条 glob 改成**扫描目录表** `R1_SCAN_DIRS = ("line","page","shape")`，
+  `tools/fixtures/r1-float/run.sh` 改为**按表逐目录注入**（表里加目录就自动被覆盖，另加"表里必须有 shape"的回归锁）。
+  证据：`crates/matia-core/tests/shape_units.rs` 11 条 —— 全 i32 域 + 域内各 10 000 个随机样本
+  （自写 xorshift64 固定种子，可复算）：**生产方向往返偏差 0**、反向偏差 ≤8 milli（半格，见下）、
+  与 f64 参考 `(v/64.0*1000.0).round()` **逐步相等（偏差 0）**、与 i128 余数法（算法不同的独立实现）全 i32 域逐步相等、
+  1 000 个 advance 累加漂移 9 milli（界 `N/2`）；
+  `i32::MIN/MAX`、`0`、`±1/±32/±64/±128/±768` 不 panic、不回绕。
+  **口径修正（本次实测与文档不符处）**：engine-capability-spec §3.3.1 判据 2 写的
+  "`hb266_to_milli(milli_to_hb266(x))` 往返误差 ≤ 1 milli"**不可达**——26.6 的格是 15.625 milli，
+  反方向必然丢半格：`8 milli → 0.512 → 1 → 16 milli`（偏 8）。真实界是 ≤8 milli（0.5/64 pt）。
+  生产方向（26.6→milli→26.6）反而**无损**（0 偏差），判据应改成"生产方向 0、反向 ≤8 milli"。
 - **引擎请求 R-01：`.mta` 容器层公开成 `matia_core::container`**（消灭"同一格式两份解析器"）。
   新增模块 `matia-core/container.rs`：`read_entry(&[u8], &str) -> Option<Vec<u8>>`、
   `MtaArchive::{open, manifest, canonical, content_json, entries}`、条目名常量

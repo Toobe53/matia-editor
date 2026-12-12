@@ -2,7 +2,7 @@
 """静态规则检查（开发规范 §5/§8/§14；ADR-0002/0006）。
 
 检查项（命中即失败）：
-  R1 core 的 line/page 目录出现 f32/f64（ADR-0002）
+  R1 core 的 line/page/shape 目录出现 f32/f64（ADR-0002；shape/ 由 ADR-0018 纳入）
   R2 core 非测试代码出现 unwrap()/expect()/panic!/println!/dbg!（开发规范 §3/§4）
   R3 core/presenter/cli/i18n 出现 unsafe（P2P：应改用安全抽象；FFI 层除外）
   R4 出现 Box::leak 但同一行没有 LEAK-OK 标记
@@ -366,12 +366,18 @@ infos = []
 #     所以 `\bf32\b` 对最常见的写法视而不见。这个洞是「注入 1.0f32 必须红」的
 #     负控制当场暴露的——没有那条夹具，R1 会一直半瞎着却显示绿。
 R1_FLOAT = re.compile(r'\bf32\b|\bf64\b|\d(?:f32|f64)\b')
-for f in glob.glob("crates/matia-core/src/line/**/*.rs", recursive=True) + \
-         glob.glob("crates/matia-core/src/page/**/*.rs", recursive=True):
-    for ln, line in enumerate(open(f, encoding="utf-8"), 1):
-        code = line.split("//")[0]
-        if R1_FLOAT.search(code):
-            fails.append(f"R1 {f}:{ln} 出现浮点类型：{line.strip()}")
+# R1 的扫描目录表（ADR-0002）。
+# 加目录的判据：该目录**存长度**或**做长度换算**。`shape/` 于 T-21 加入 ——
+# 它是 HarfBuzz 26.6 定点进引擎的唯一闸口（STD-A16），漏扫等于把 H2 的铁律
+# 变成"只要把换算写在 shape/ 就没人管"。负控制：tools/fixtures/r1-float/run.sh
+# 对表中**每个**目录各注入一次浮点，任何一次不红即 exit 1（新增目录自动被覆盖）。
+R1_SCAN_DIRS = ("line", "page", "shape")
+for _r1_dir in R1_SCAN_DIRS:
+    for f in glob.glob(f"crates/matia-core/src/{_r1_dir}/**/*.rs", recursive=True):
+        for ln, line in enumerate(open(f, encoding="utf-8"), 1):
+            code = line.split("//")[0]
+            if R1_FLOAT.search(code):
+                fails.append(f"R1 {f}:{ln} 出现浮点类型：{line.strip()}")
 
 # R2
 for f in glob.glob("crates/matia-core/src/**/*.rs", recursive=True):

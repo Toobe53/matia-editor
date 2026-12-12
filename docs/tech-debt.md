@@ -36,6 +36,8 @@
 | `split_runs` | 中西文 run 切分，待 M1 shaping |
 | `shape` | shaping 主入口，待 M1（当前 layout 内联 cmap+advance） |
 | `used_chars` | 字形集合统计，待字体子集化 |
+| `hb266_to_milli` | 26.6 → 1/1000pt 的唯一整数换算（T-21 / STD-A16），待 T-22 接线 `Token::adv/x_off/y_off` |
+| `milli_to_hb266` | 反向换算（对拍用），待 T-22 起出现测试外的真实消费者 |
 
 ## TD-05
 
