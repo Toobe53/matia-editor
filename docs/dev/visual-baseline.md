@@ -238,14 +238,18 @@ bash tools/fixtures/pixel-diff-negative.sh     # 6 组全对才 exit 0
 
 | 产物 | 旧 sha256（整形之前） | 新 sha256（T-22 之后） | 字节数 |
 |---|---|---|---|
-| `lesson-3p.pdf` | `46a7231d5b69f0b2c2486c43d43afca81e4453d1e06d3db7f0a333cecbea9240` | `db457e18871e692a05261970949096c5eb7ac977e65163b5e48d94f6e74f7d3b` | 163 576 → 165 493（T-005 书签/裁切框 +390 B） |
-| `lesson-3p.svg` | `4267c52cf46f38c6a1404361bed5df97822c574354727a1bb9f66b8a22b87ebf` | `cce69b8daeb5b8d779ce260cee63f182c0b71c06bb7bbb8eabb72c349e31b551` | 4 259 153 → 4 257 437 |
-| `lesson-3p.html` | `f1039f2b928d008bc6f3e3806f89466f71df0230c2e9d9075865214c2d1ece7c` | `02334787f6de329d92aacf945515cea4e9a90c3054cc6ccd88d261a80be47ef8` | 4 260 689 → 4 258 973 |
+| `lesson-3p.pdf` | `46a7231d5b69f0b2c2486c43d43afca81e4453d1e06d3db7f0a333cecbea9240` | `a0b202650baa1dd1446d8b4932e3088b09c9fc0768c0ee3809d2aa8885ab3abb` | 163 576 → 165 489（T-005 书签/裁切框、T-044/47 断点前移） |
+| `lesson-3p.svg` | `4267c52cf46f38c6a1404361bed5df97822c574354727a1bb9f66b8a22b87ebf` | `294ff18f0a72da9303157001f758d6933278c246bc08eb88a10b29484c01053d` | 4 259 153 → 4 257 459 |
+| `lesson-3p.html` | `f1039f2b928d008bc6f3e3806f89466f71df0230c2e9d9075865214c2d1ece7c` | `53dfe1056cbcc8d103ce40362e7018832bd36ea3225603cbd3c6eb9b22b88ba1` | 4 260 689 → 4 258 995 |
 
 **页数与字形数**：3 页不变；**4 848 → 4 843**（−5，正好是语料里 5 处 `——` 的 `ccmp` 合并）。
 **2026-12-13 T-005 二次变更**：`/Outlines` 与 `/TrimBox` 是**不可见对象**，PDF sha 从
 `efd2b678…` 变为 `db457e18…`、165 103 → **165 493 B**（+0.24%）；SVG/HTML 与像素基线**不变**
 （书签/裁切框没有像素后果）。上一行的"新 sha"列已按此更新。
+**2026-12-13 T-044/T-047 三次变更**：连续标点挤压接线 + 空格分类宽度改变了行宽与 KP 断点，
+三形态字节全部变化（PDF `a0b20265…`/165 489 B、SVG `294ff18f…`/4 257 459、HTML
+`53dfe105…`/4 258 995）；**字形数 4843 与页数 3 不变（无内容丢失）**，像素级只差标点后的
+落点（3 页渲染未见版面破坏）。`export_cache`/`kinsoku_whitespace` 的金标已显式重 bless。
 `crates/matia-core/tests/export_cache.rs` 的两条 SHA-256 金标与字节数已同步重 bless
 （那里比的是 `dense_text()` 的 SVG/HTML，SVG 值与上表同源）。
 

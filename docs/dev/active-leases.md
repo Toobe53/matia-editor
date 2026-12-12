@@ -8,7 +8,7 @@
 |---|---|---|---|---|---|
 | te1 | `crates/matia-core/src/layout.rs` · `layout/build.rs` · `layout/stack.rs` | 2026-12-13T01:28+08:00 | — | T-E1 | **done**（99f2bb2，经 2c75349 进 main） |
 | te3 | `crates/matia-core/src/lib.rs`（+1 行 `pub mod edit;`） | 2026-12-13T01:28+08:00 | — | T-E3 | **done**（5007284，经 2c75349 进 main） |
-| tb8 | `crates/matia-core/src/line/mod.rs` | 2026-12-13T03:05+08:00 | 2026-12-13T05:00+08:00 | T-044/T-047 | **open** |
+| tb8 | `crates/matia-core/src/line/mod.rs` | 2026-12-13T03:05+08:00 | — | T-044/T-047 | **done**（fb27162，经 b073a9f 进 main） |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |

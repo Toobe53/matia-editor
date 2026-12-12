@@ -27,3 +27,21 @@
 - [ ] `layout_to_px` 与既有 `page_point` 数学等价（整数半格；无损档 ≤0.01pt）（test_layout_to_px_matches_page_point）
 - [ ] `px_to_layout` 是 `page_point` 的整数逆（无损档 0 误差、真实档有理论界）（test_px_to_layout_inverts_page_point）
 - [ ] 各缩放档 L1→L3→L1 往返有界（test_px_to_layout_roundtrip_bounded_at_each_zoom）
+
+## 选区与分词（T-E4，`8d430ed`）
+- [ ] 复制文本 = `Node.text` 源文本（聚合块合成空格不复制；跨块不合成换行）（test_selection_text_equals_source）
+- [ ] 聚合块的合成 `' '` 分隔符不属于任何节点 → 复制时跳过（test_selection_text_skips_aggregation_separator）
+- [ ] 跨页选择文本 == 源片段；删除后节点文本 == 源文本去掉该区间（test_selection_spans_two_pages）
+- [ ] 反向选区合法，`selection_text` 仍按文档序（不是倒序）（test_reverse_selection_text_order）
+- [ ] Shift+点击只动 focus、不动 anchor（test_shift_click_extends_reverse）
+- [ ] 三击选整块（聚合块 = 首个子节点起点 → 末个子节点末尾）（test_triple_click_selects_whole_block）
+- [ ] 双击单元：汉字/假名各一字、拉丁数字同类连续段（含 `'`/`-`）、标点/空白各自成段、跨类必断（6 组）（test_double_click_word_unit）
+- [ ] 删除 + 在返回的 caret 处重插 = 逐字节回到原树（含 561 组跨块反例）（test_delete_selection_inverse）
+- [ ] 折叠选区复制为空；非法 caret 返回 None 不 panic（test_collapsed_selection_is_empty）
+
+## 光标矩形（T-E5，`bf097fd`）
+- [ ] 同一簇 start/end 矩形：同行同 y、x 差 == 簇宽（内容等式）（test_caret_rect_at_cluster_start_and_end）
+- [ ] 块内字节递增 → 行内 x 单调、跨行 y 严格递增（test_caret_rect_byte_monotone）
+- [ ] 跨页块 caret 落在正确页/片段，其余页 `None`（test_caret_rect_page_and_fragment）
+- [ ] 光标闪烁周期 530 ms（0/529 亮、530/1059 暗、1060 亮）（test_caret_blink_uses_530ms_cycle）
+- [ ] 空文档 / 坏 zoom 返回 `None` 不 panic（test_caret_rect_empty_doc_and_bad_zoom_are_none）

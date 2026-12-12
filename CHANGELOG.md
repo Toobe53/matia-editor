@@ -5,6 +5,34 @@
 ## [Unreleased]
 
 ### Added
+- **T-E4：选区（跨块/跨页复制与删除）+ 双击分词（2026-12-13）**。
+  填 `edit/selection.rs`/`edit/word.rs`：`Selection{anchor,focus}`、`selection_range`、
+  `selection_text`、`delete_selection`（只在 `Node.text` 上切片，聚合块的合成 `' '` 跳过）、
+  `WordClass`/`word_class`/`word_span_at`（D-20：中文/日文一字一选；拉丁数字同类连续段，
+  内部允许 `'`/`-`；标点/空白各自成段；跨类必断）。证据：`tests/selection.rs` 9 条全绿——
+  全选文本逐字符等于源文本、跨页选择/删除、反向选区、三击整块（聚合块到子节点边界）、
+  6 组双击单元、删除+重插逐字节回到原树（含 561 组跨块反例）。**本轮不做 `selection_rects`**
+  （依赖 T-E5 的 `caret_rect`，留下一波）。纯新增、产物字节不变。
+- **T-E5：`caret_rect` + 光标矢量叠层（2026-12-13）**。
+  `edit/caret.rs`：字节 → 块 → 簇 → 页内像素矩形（`RectPx`），页号由排版结果现算
+  （`Caret` 不存页号）；`caret_blink` 530 ms（D-20）。桌面 `edit_view.rs` + `app.rs`：
+  在画布纹理上用 egui 矢量叠层画光标（**D-20：2 逻辑像素**、居中加宽），**不进纹理、
+  不进 PDF**，闪烁不触发重光栅化。证据：`tests/caret.rs` 5 条（簇起止矩形内容等式、
+  字节单调、跨页片段、530ms 相位、空文档/坏 zoom 不 panic）+ `matia-desktop` 22 条
+  （画布映射往返 ≤1 逻辑点）；`cargo run -p matia-desktop -- --smoke-test` PASS，
+  截图核验光标 2 列 × 22 行（`progress/assets/2026-12-13-caret-overlay.png`）。
+  选区高亮留到 T-E4/T-E5 合并后的下一波。
+- **T-044 + T-047：标点挤压接线 + 空格分类宽度（排版质量 C-04 收口，2026-12-13）**。
+  `line/mod.rs` 新增 `space_width`/`space_glue`/`compress_punctuation_runs`：U+3000=1em、
+  U+0020=0.25em、U+2009=0.2em、NBSP 保留宽度但永不作为断点；连续**闭合类全角标点**
+  （`。，、；：？！）〕］｝〉》」』】""''`）的串总宽 ≤1em（首 0.5em + 其后 0.25em），
+  只改 `Token::adv`、字形/文本层不变（无内容丢失：字形数 4843 不变）。`compress_consecutive`
+  成为生产调用者，`tools/dead-code-allowlist.txt` 删行（死代码 0）。**有意的排版行为变更**：
+  样张 PDF `db457e18…/165 493 B → a0b20265…/165 489 B`、SVG `cce69b8d… → 294ff18f…`、
+  HTML `02334787… → 53dfe105…`（17 处连续标点变窄、KP 断点前移）；`export_cache` 与
+  `kinsoku_whitespace` 的金标已显式重 bless（旧→新逐条列在提交信息，断言一条没删、阈值没放宽）。
+  证据：`tests/space_width.rs` 6 条（全角=1em 内容等式、挤压串 ≤1em 公开 API 复算、
+  半角/ thin / TAB 同宽、NBSP 不断行）。
 - **T-E2：`hit_test`（纯几何命中）——编辑层"点击 → 字节偏移"打通（2026-12-13）**。
   新增 `edit/hit.rs`（`Hit`/`hit_test`/`hit_test_mapped`/`hit_test_doc`）与 `edit/mod.rs` 的
   共享几何类型（`Px`/`Point2`/`ViewMap`/`layout_to_px`/`px_to_layout`，全部整数）。

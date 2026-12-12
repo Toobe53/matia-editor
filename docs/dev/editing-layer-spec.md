@@ -1,7 +1,8 @@
 # 编辑层规格（D-07 方案 A：引擎像素缓冲 + 自研 `hit_test`）
 
-> **状态**：规格 + 首批落地。**2026-12-13：T-E1（`99f2bb2`）、T-E3（`5007284`）、
-> T-E2（`b698828`，经 `dad4c5e` 进 main）已完成**；其余任务见 §6，逐条可独立验收。
+> **状态**：规格 + 大部分落地。**2026-12-13 已完成：T-E1（`99f2bb2`）、T-E3（`5007284`）、
+> T-E2（`b698828`）、T-E4（`8d430ed`）、T-E5（`bf097fd`）**；剩 T-E6（IME + 编辑闭环）、
+> T-E7（增量重排）、T-E9（可选门禁），见 §6。
 > **上位决定**：`Matia-开工决策台账.md:150`（D-07 = 方案 A）、验收判据在同文件 `:157`–`:161` 四条。
 > **本文件同时关闭两份"不可派活"的规格缺口**：`product-boundary.md:641`（**S-02** `hit_test` 契约）、
 > `product-boundary.md:643`（**S-04** 增量重排 dirty 契约）。派工前读 §6 的所有权表。
@@ -1121,7 +1122,7 @@ cargo test -p matia-core test_incremental_relayout_under_budget -- --nocapture
   **聚合块场景会错**（所以不能标"完成"）。
 - **估时**：3 人日。
 
-#### T-E4　选区（含分词、三击、跨块/跨页）
+#### T-E4　选区（含分词、三击、跨块/跨页）（✅ 已落地 `8d430ed`；`selection_rects` 留下一波）
 
 - **改**：新建 `edit/{selection,word}.rs`。
 - **依赖**：T-E2（`Hit`）+ T-E3（`Caret`/`CaretKey`）。两者接口先冻结，实现可先后到。
@@ -1137,7 +1138,7 @@ cargo test -p matia-core test_incremental_relayout_under_budget -- --nocapture
 - **上层能不能先用假数据**：能（`Selection::collapsed` + 假 `Hit` 就能画光标）。
 - **估时**：5 人日。
 
-#### T-E5　`caret_rect` + 光标/选区叠层
+#### T-E5　`caret_rect` + 光标/选区叠层（✅ 已落地 `bf097fd`；选区高亮留下一波）
 
 - **改**：新建 `edit/caret.rs`、`crates/matia-desktop/src/edit_view.rs`。
 - **依赖**：T-E1（band）+ T-E3。

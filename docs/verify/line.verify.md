@@ -36,3 +36,11 @@
 - [ ] 空白不得把行首禁则字符顶到行首（字面复现句 8–20em + A4 确定性扫描）（test_kinsoku_whitespace_never_starts_line）
 - [ ] 不含空白的文本断行逐行签名与修复前相同（对照，防修复过度）（test_control_whitespace_free_layout_unchanged）
 - [ ] 边界：纯空白 / 段首空白 / 段尾空白 / 行尾禁则+空白（test_kinsoku_whitespace_edge_cases）
+
+## 标点挤压与空格宽度（T-044 / T-047，`fb27162`）
+- [ ] 真实断行里连续闭合标点串总宽 ≤ 1 em（14em 窄版心，公开 API 复算；字形序列不变）（test_line_punct_compress_in_paragraph）
+- [ ] U+3000 全角空格贡献恰好 1 em（内容等式：行宽差 == em；字形不变）（test_line_fullwidth_space_is_one_em）
+- [ ] U+0020 半角空格贡献 1/4 em（test_line_halfwidth_space_is_quarter_em）
+- [ ] U+2009 thin space 贡献 1/5 em（test_line_thin_space_is_one_fifth_em）
+- [ ] TAB 与半角空格同宽、同断行、同落点（E-7 同宽度等价）（test_line_tab_matches_halfwidth_space）
+- [ ] NBSP 保留宽度但永不作为断点（test_line_nbsp_is_kept_but_never_breaks）
