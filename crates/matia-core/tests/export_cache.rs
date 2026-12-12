@@ -446,9 +446,20 @@ fn test_cache_key_must_include_font_size() {
 /// 要求新代码不生效。重 bless 后它钉的东西更强了：**整形结果必须确定性**——
 /// 同一次 layout 两次导出逐字节相同，且与磁盘上那份 PDF/SVG/HTML 一致。
 /// 记账位置：`docs/dev/visual-baseline.md` §「D-04 基线重 bless」。
-const GOLDEN_SVG_SHA256: &str = "cce69b8daeb5b8d779ce260cee63f182c0b71c06bb7bbb8eabb72c349e31b551";
+///
+/// # 为什么 2026-12-13 再重 bless（T-044 / T-047，有意的排版行为变更）
+///
+/// 样张 `lesson-3p.txt` 有 17 处连续标点（`）。`/`），`/`）；`/`）、`），T-044 把它们
+/// 从 2em 压到 0.75em 后行宽变窄、KP 断点前移 → 字形落点变 → SVG/HTML 字节必然变。
+/// 旧值 `cce69b8d…`/`6c564ef9…` 是"挤压之前"的字节。重 bless 只改**锚点值**，
+/// 判据（同一次 layout 两次导出逐字节相同、与磁盘产物一致）一条没动：
+/// - SVG: `cce69b8d…` → `294ff18f…`，4,257,437 → 4,257,459 B（+22 B）
+/// - HTML: `6c564ef9…` → `637299a5…`，4,258,969 → 4,258,991 B（+22 B）
+///   字节数的符号是"位置整数位数随落点变"的正常抖动，不是内容增减：字形数 4843 不变。
+///   记账位置：`docs/dev/visual-baseline.md`（由 integrator 收口）。
+const GOLDEN_SVG_SHA256: &str = "294ff18f0a72da9303157001f758d6933278c246bc08eb88a10b29484c01053d";
 /// 同一份 layout 的 HTML（标题固定为 `"bench"`，因此与 CLI 的 `lesson-3p` 标题只差标题字节）。
-const GOLDEN_HTML_SHA256: &str = "6c564ef9112f56f04f1f2c4bc7c2caaa1c9b6f7ae7b4e7de1901c903a2e4301f";
+const GOLDEN_HTML_SHA256: &str = "637299a5f02834c6a394c5172848f25909c15ddd12522daa58f32909ec8734a3";
 
 #[test]
 fn test_svg_bytes_unchanged_by_cache() {
@@ -468,9 +479,9 @@ fn test_svg_bytes_unchanged_by_cache() {
         GOLDEN_SVG_SHA256,
         "SVG 必须与优化前逐字节相同（纯性能优化不得改输出）"
     );
-    // 字节数跟着重 bless 一起变（4_259_153 → 4_257_437，−1716 B）：
-    // kern 让 Latin 字形变窄 → `d="M…"` 路径串里的定点数字短了一截。
-    assert_eq!(cached.len(), 4_257_437, "SVG 字节数必须仍是 4,257,437");
+    // 字节数跟着重 bless 一起变：4_259_153（整形前）→ 4_257_437（T-22 kern）
+    // → 4_257_459（T-044 连续标点挤压，+22 B）。见上方重 bless 注记。
+    assert_eq!(cached.len(), 4_257_459, "SVG 字节数必须仍是 4,257,459");
 }
 
 #[test]
@@ -490,8 +501,8 @@ fn test_html_bytes_unchanged_by_cache() {
         GOLDEN_HTML_SHA256,
         "HTML 必须与优化前逐字节相同（纯性能优化不得改输出）"
     );
-    // 4_260_685 → 4_258_969（−1716 B），与 SVG 同一笔账：kern 让路径串变短。
-    assert_eq!(cached.len(), 4_258_969, "HTML 字节数必须仍是 4,258,969");
+    // 4_260_685（整形前）→ 4_258_969（T-22 kern）→ 4_258_991（T-044，+22 B），与 SVG 同一笔账。
+    assert_eq!(cached.len(), 4_258_991, "HTML 字节数必须是 4,258,991");
 }
 
 /// 单页版（`page_to_svg`）也走同一个缓存，且与多页版的对应片段一致。
