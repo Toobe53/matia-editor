@@ -4,7 +4,16 @@
 //!
 //! 规格：`docs/dev/editing-layer-spec.md` §1.5（`CanvasMap` 是壳侧唯一比例映射）、
 //! §4.2（只画光标/选区，不重光栅化；叠层不参与像素一致性判据）、D-20（2 逻辑像素宽、
-//! 主题色占位）。
+//! 主题色）。
+//!
+//! # 颜色从哪来（S-16 主题 token）
+//!
+//! 光标色 = 主题 `ui.caret`、选区色 = 主题 `ui.selection`（15% 强调色）。
+//! 主题在 `app.rs::draw` 顶部应用到 `egui::Context`（`Theme::visuals` 把 12 个 token
+//! 落到 egui 语义位）；本模块从 `painter.ctx().global_style().visuals` 取色，所以
+//! **token 值不变时逐像素相同**，主题切换只改 chrome、不重光栅化纸面
+//! （负控制：`app.rs::tests::test_theme_switch_does_not_rerasterize_paper`）。
+//! 光标宽度仍是 D-20 的 2 逻辑像素常量（主题只改色，不改尺寸）。
 //!
 //! # 为什么必须有 `CanvasMap` 这一层
 //!
@@ -31,12 +40,6 @@ use matia_core::edit::selection::{selection_rects, Selection};
 use matia_core::edit::{Caret, Point2, Px, ViewMap};
 use matia_core::layout::LayoutResult;
 
-/// 光标颜色（**占位**）：规格 §4.2 的 `Color32::from_gray(20)`。
-///
-/// 主题 token 化接口：设计交付物（N-3）到了之后，这里换成从主题按 `caret.color`
-/// 取值，调用点不变。
-pub(crate) const CARET_COLOR: egui::Color32 = egui::Color32::from_gray(20);
-
 /// 光标宽度（egui 逻辑点）：**D-20 定 2 逻辑像素**。
 ///
 /// 它和 [`caret_rect`] 给的画布像素宽（≥1 px）是两回事：画布像素在屏幕上可能不足
@@ -44,14 +47,27 @@ pub(crate) const CARET_COLOR: egui::Color32 = egui::Color32::from_gray(20);
 /// 由壳在屏幕空间补齐，**不许**把这个乘进引擎（DPI 不泄漏进 core，规格 §4.1 尾注）。
 pub(crate) const CARET_WIDTH_LP: f32 = 2.0;
 
-/// 选区高亮填充色（**占位**，按 D-20：15% 透明的强调色）。
+/// 光标颜色：主题 `ui.caret` 的落点（`Theme::visuals` → `text_cursor.stroke.color`）。
 ///
-/// 强调色取与 `CARET_COLOR` 同族的中性蓝 `(63, 110, 195)`，按 15% 不透明度预乘：
-/// `(63×0.149, 110×0.149, 195×0.149) ≈ (9, 16, 29)`，alpha = `round(255×0.149) = 38`。
-/// 与光标颜色一样是**主题 token 的占位**（§6.6 N-3 设计交付物未到）；token 化时只改
-/// 本常量，不动绘制流程。
-pub(crate) const SELECTION_FILL: egui::Color32 =
-    egui::Color32::from_rgba_premultiplied(9, 16, 29, 38);
+/// 取 `Context` 的当前 style 而不是另存一份 token：主题只有一个真源（`ui_theme`），
+/// 叠层跟着 `Visuals` 走，不会出现"chrome 已换、光标还是旧色"的中间态。
+fn caret_color(painter: &egui::Painter) -> egui::Color32 {
+    painter
+        .ctx()
+        .global_style()
+        .visuals
+        .text_cursor
+        .stroke
+        .color
+}
+
+/// 选区高亮填充色：主题 `ui.selection` 的落点（`Theme::visuals` → `selection.bg_fill`）。
+///
+/// spec 的取值是"15% 强调色"（`#0E639C26` / `#3794FF26`），alpha 已含在 token 里；
+/// 这里不再二次乘透明度（否则两套主题的 15% 会变成 2.25%）。
+fn selection_fill(painter: &egui::Painter) -> egui::Color32 {
+    painter.ctx().global_style().visuals.selection.bg_fill
+}
 
 /// 画布 ↔ egui 逻辑点的**唯一**比例映射（规格 §1.5）。
 ///
@@ -180,7 +196,7 @@ pub(crate) fn draw_caret(painter: &egui::Painter, frame: &CaretFrame<'_>) -> Opt
         frame.page,
         frame.vm,
     )?);
-    painter.rect_filled(rect, 0.0, CARET_COLOR);
+    painter.rect_filled(rect, 0.0, caret_color(painter));
     Some(rect)
 }
 
@@ -212,7 +228,7 @@ pub(crate) fn draw_selection(
         if screen.width() <= 0.0 || screen.height() <= 0.0 {
             continue;
         }
-        painter.rect_filled(screen, 0.0, SELECTION_FILL);
+        painter.rect_filled(screen, 0.0, selection_fill(painter));
         drawn += 1;
     }
     drawn

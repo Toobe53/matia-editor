@@ -27,8 +27,10 @@ mod editor;
 mod engine;
 mod headless;
 mod mtafile;
+mod palette;
 mod pngout;
 mod smoke;
+mod ui_theme;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

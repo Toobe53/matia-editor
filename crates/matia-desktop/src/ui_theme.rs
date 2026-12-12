@@ -1,0 +1,679 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Matia Authors
+//! 桌面壳主题系统（S-16）：12 个语义色 token + 亮/暗两套内置主题 + `ui.conf` 持久化。
+//!
+//! 契约：`docs/dev/shell-ui-spec.md` §1（token 表与亮/暗值、`~/.config/matia/ui.conf`
+//! 的 key=value 格式）；token **名字**与 `docs/dev/plugin-ui-extension.md` §1.3 逐字相同
+//! （本模块的 [`ThemeTokens::TOKEN_NAMES`] 就是那张表的机器可读副本）。
+//!
+//! # 边界（ADR-0022 §3.4）
+//!
+//! **主题只改色**：不改字号/字体/圆角/间距/布局。所以 [`Theme::visuals`] 的基线固定取
+//! [`egui::Visuals::light`]（两套主题同一个基线），只覆盖颜色字段；两套主题之间除颜色与
+//! `dark_mode` 之外没有差异。这样"亮/暗切换"不可能挪动任何控件位置，
+//! 也就不可能触发重排/重光栅化（负控制见 `app.rs` 的
+//! `test_theme_switch_does_not_rerasterize_paper`）。
+//!
+//! # 为什么手写 key=value
+//!
+//! 不引新依赖（不引 serde/ron/egui 的 persistence feature）。文件小、格式固定，
+//! `theme=light|dark`、`sidebar=0|1`、`bottom_panel=0|1` 三行，非法值忽略（保留默认），
+//! 文件不存在/读失败 → 全默认，**不 panic**（H1 精神）。
+//!
+//! # token → egui `Visuals` 的映射
+//!
+//! 12 个 token 落到 egui 的语义位上：面板/窗口底色、控件前景/背景、选区、光标、
+//! 边框/焦点环、链接（强调色）。光标与选区的映射是给 `crate::edit_view` 用的：
+//! 叠层绘制从 `painter.ctx().style().visuals` 取色（`ui.caret` → `text_cursor.stroke.color`，
+//! `ui.selection` → `selection.bg_fill`），所以壳层不需要把主题再往里传一层。
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui;
+
+/// 内置主题种类（v1 只有亮/暗两套；未知/缺失 → [`ThemeKind::Light`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ThemeKind {
+    /// 亮色（默认）
+    #[default]
+    Light,
+    /// 暗色
+    Dark,
+}
+
+impl ThemeKind {
+    /// `ui.conf` 里的字面值（`light` / `dark`）。
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    /// 解析 `ui.conf` 的 `theme` 值；未知值 → `None`（调用方保留默认）。
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            _ => None,
+        }
+    }
+
+    /// 另一套主题（活动栏的"主题切换"按钮用它）。
+    pub(crate) fn toggled(self) -> Self {
+        match self {
+            Self::Light => Self::Dark,
+            Self::Dark => Self::Light,
+        }
+    }
+
+    /// 对应的 egui 主题语义（决定 `ctx.style()` 取哪份 style）。
+    pub(crate) fn egui_theme(self) -> egui::Theme {
+        match self {
+            Self::Light => egui::Theme::Light,
+            Self::Dark => egui::Theme::Dark,
+        }
+    }
+}
+
+/// 12 个语义色 token（字段名 = spec token 名去掉 `ui.`、`.` 换成 `_`）。
+///
+/// 名字必须与 `docs/dev/plugin-ui-extension.md` §1.3 一致（见 [`ThemeTokens::TOKEN_NAMES`]），
+/// 否则插件主题（T-V2）没法按名字覆盖。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ThemeTokens {
+    /// `ui.bg.window`：窗口底色
+    pub(crate) bg_window: egui::Color32,
+    /// `ui.bg.panel`：面板/侧栏底色
+    pub(crate) bg_panel: egui::Color32,
+    /// `ui.bg.canvas`：画布（纸张周围）底色
+    pub(crate) bg_canvas: egui::Color32,
+    /// `ui.fg.primary`：主文字（界面文案）
+    pub(crate) fg_primary: egui::Color32,
+    /// `ui.fg.secondary`：次要文字
+    pub(crate) fg_secondary: egui::Color32,
+    /// `ui.fg.disabled`：禁用态文字
+    pub(crate) fg_disabled: egui::Color32,
+    /// `ui.accent`：强调色（品牌色；光标取它）
+    pub(crate) accent: egui::Color32,
+    /// `ui.selection`：选区底色（含 alpha；15% 强调色）
+    pub(crate) selection: egui::Color32,
+    /// `ui.border`：分隔线/边框
+    pub(crate) border: egui::Color32,
+    /// `ui.focus`：焦点环
+    pub(crate) focus: egui::Color32,
+    /// `ui.caret`：光标颜色（默认 = accent）
+    pub(crate) caret: egui::Color32,
+    /// `ui.status`：状态栏文字/提示
+    pub(crate) status: egui::Color32,
+}
+
+impl ThemeTokens {
+    /// token 全集的**名字**，顺序与 `plugin-ui-extension.md` §1.3 的表一致。
+    ///
+    /// 这是"12 个 token 名字逐字一致"这条契约的机器可读副本；`plugin-ui-extension.md`
+    /// 的 JSON 主题解析（T-V2）应当复用这份表。
+    ///
+    /// 生产代码今天不按名字查 token（内置主题是编译期常量），但它是**契约的一部分**：
+    /// `test_theme_tokens_light_dark_differ` 逐字钉住这 12 个名字；T-V2 落地时这是唯一
+    /// 的名字清单，删掉会让插件主题的名字校验失去参照。
+    #[allow(dead_code)]
+    pub(crate) const TOKEN_NAMES: [&'static str; 12] = [
+        "ui.bg.window",
+        "ui.bg.panel",
+        "ui.bg.canvas",
+        "ui.fg.primary",
+        "ui.fg.secondary",
+        "ui.fg.disabled",
+        "ui.accent",
+        "ui.selection",
+        "ui.border",
+        "ui.focus",
+        "ui.caret",
+        "ui.status",
+    ];
+}
+
+/// 一套主题：种类 + 12 个 token。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Theme {
+    kind: ThemeKind,
+    tokens: ThemeTokens,
+}
+
+impl Theme {
+    /// 亮色主题（spec §1.1 的"亮色建议值"）。
+    pub(crate) fn light() -> Self {
+        Self {
+            kind: ThemeKind::Light,
+            tokens: ThemeTokens {
+                bg_window: color("#F3F3F3"),
+                bg_panel: color("#F8F8F8"),
+                bg_canvas: color("#E8E8E8"),
+                fg_primary: color("#1F1F1F"),
+                fg_secondary: color("#6A6A6A"),
+                fg_disabled: color("#A0A0A0"),
+                accent: color("#0E639C"),
+                selection: color("#0E639C26"),
+                border: color("#D4D4D4"),
+                focus: color("#0E639C"),
+                caret: color("#0E639C"),
+                status: color("#3C3C3C"),
+            },
+        }
+    }
+
+    /// 暗色主题（spec §1.1 的"暗色建议值"）。
+    pub(crate) fn dark() -> Self {
+        Self {
+            kind: ThemeKind::Dark,
+            tokens: ThemeTokens {
+                bg_window: color("#1E1E1E"),
+                bg_panel: color("#252526"),
+                bg_canvas: color("#2D2D30"),
+                fg_primary: color("#CCCCCC"),
+                fg_secondary: color("#9D9D9D"),
+                fg_disabled: color("#5A5A5A"),
+                accent: color("#3794FF"),
+                selection: color("#3794FF26"),
+                border: color("#3C3C3C"),
+                focus: color("#3794FF"),
+                caret: color("#3794FF"),
+                status: color("#CCCCCC"),
+            },
+        }
+    }
+
+    /// 按种类取内置主题。
+    pub(crate) fn for_kind(kind: ThemeKind) -> Self {
+        match kind {
+            ThemeKind::Light => Self::light(),
+            ThemeKind::Dark => Self::dark(),
+        }
+    }
+
+    /// 主题种类。
+    pub(crate) fn kind(&self) -> ThemeKind {
+        self.kind
+    }
+
+    /// 12 个 token。
+    pub(crate) fn tokens(&self) -> &ThemeTokens {
+        &self.tokens
+    }
+
+    /// 12 个 token → egui 语义位。
+    ///
+    /// **只改颜色**：基线固定 `Visuals::light()`（与主题种类无关），布局相关字段
+    /// （`button_frame` / `expansion` / `indent_has_left_vline` / `window_corner_radius` …）
+    /// 全部保持亮色基线值，所以两套主题的形状/位置逐像素一致，只有颜色不同。
+    pub(crate) fn visuals(&self) -> egui::Visuals {
+        let t = &self.tokens;
+        let mut v = egui::Visuals::light();
+        v.dark_mode = self.kind == ThemeKind::Dark;
+        v.override_text_color = None;
+        v.window_fill = t.bg_window;
+        v.panel_fill = t.bg_panel;
+        v.extreme_bg_color = t.bg_canvas;
+        v.code_bg_color = t.bg_panel;
+        v.faint_bg_color = t.bg_panel;
+        v.window_stroke = egui::Stroke::new(1.0, t.border);
+        v.hyperlink_color = t.accent;
+        v.weak_text_color = Some(t.fg_secondary);
+        v.selection = egui::style::Selection {
+            bg_fill: t.selection,
+            stroke: egui::Stroke::new(1.0, t.focus),
+        };
+        v.text_cursor = egui::style::TextCursorStyle {
+            // `ui.caret` 的唯一落点：`edit_view::draw_caret` 从这里取色。
+            stroke: egui::Stroke::new(2.0, t.caret),
+            ..Default::default()
+        };
+        v.widgets.noninteractive.bg_fill = t.bg_panel;
+        v.widgets.noninteractive.weak_bg_fill = t.bg_panel;
+        v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, t.border);
+        v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, t.fg_primary);
+        v.widgets.inactive.bg_fill = t.bg_panel;
+        v.widgets.inactive.weak_bg_fill = t.bg_panel;
+        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, t.border);
+        v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, t.fg_primary);
+        v.widgets.hovered.bg_fill = t.selection;
+        v.widgets.hovered.weak_bg_fill = t.selection;
+        v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, t.focus);
+        v.widgets.hovered.fg_stroke = egui::Stroke::new(1.5, t.fg_primary);
+        v.widgets.active.bg_fill = t.selection;
+        v.widgets.active.weak_bg_fill = t.selection;
+        v.widgets.active.bg_stroke = egui::Stroke::new(1.0, t.focus);
+        v.widgets.active.fg_stroke = egui::Stroke::new(2.0, t.accent);
+        v.widgets.open.bg_fill = t.bg_panel;
+        v.widgets.open.weak_bg_fill = t.bg_panel;
+        v.widgets.open.bg_stroke = egui::Stroke::new(1.0, t.border);
+        v.widgets.open.fg_stroke = egui::Stroke::new(1.0, t.fg_primary);
+        v
+    }
+}
+
+/// 解析 `#RGB` / `#RRGGBB` / `#RRGGBBAA`（十六进制，大小写均可）；非法 → `None`。
+///
+/// 解析的是 **sRGB 非预乘**值（`#RRGGBBAA` 的 alpha 是 0..255 的不透明度），
+/// 存进 `Color32` 时由 `from_rgba_unmultiplied` 预乘——这样 `#0E639C26` 的语义就是
+/// "14,99,156 的强调色、15% 不透明度"，与 spec 的"选区底色（含 alpha）"一致。
+pub(crate) fn parse_color(raw: &str) -> Option<egui::Color32> {
+    let body = raw.trim().strip_prefix('#')?;
+    if !body.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match body.len() {
+        3 => {
+            let r = hex_nibble(body, 0)?.saturating_mul(17);
+            let g = hex_nibble(body, 1)?.saturating_mul(17);
+            let b = hex_nibble(body, 2)?.saturating_mul(17);
+            Some(egui::Color32::from_rgb(r, g, b))
+        }
+        6 => {
+            let r = hex_byte(body, 0)?;
+            let g = hex_byte(body, 2)?;
+            let b = hex_byte(body, 4)?;
+            Some(egui::Color32::from_rgb(r, g, b))
+        }
+        8 => {
+            let r = hex_byte(body, 0)?;
+            let g = hex_byte(body, 2)?;
+            let b = hex_byte(body, 4)?;
+            let a = hex_byte(body, 6)?;
+            Some(egui::Color32::from_rgba_unmultiplied(r, g, b, a))
+        }
+        _ => None,
+    }
+}
+
+/// 表里的字面色 → `Color32`；解析失败退回黑色。
+///
+/// 内置主题的 12 个值来自 spec 表（合法值），由 `test_theme_tokens_light_dark_differ`
+/// 逐项钉住；这里的 `unwrap_or` 只是"绝不在生产路径 panic"的兜底，不是验收手段。
+fn color(raw: &str) -> egui::Color32 {
+    parse_color(raw).unwrap_or(egui::Color32::BLACK)
+}
+
+/// 取 `body[start]` 的十六进制半字节（0..=15）；越界 → `None`（不会 panic）。
+fn hex_nibble(body: &str, start: usize) -> Option<u8> {
+    let c = body.as_bytes().get(start)?;
+    let digit = (*c as char).to_digit(16)?;
+    Some(digit as u8)
+}
+
+/// 取 `body[start..start + 2]` 的十六进制字节；越界/非法 → `None`（不会 panic）。
+fn hex_byte(body: &str, start: usize) -> Option<u8> {
+    let hi = hex_nibble(body, start)?;
+    let lo = hex_nibble(body, start.saturating_add(1))?;
+    Some(hi.saturating_mul(16).saturating_add(lo))
+}
+
+/// UI 配置（`~/.config/matia/ui.conf`）：主题 + 两块可折叠区域的可见性。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UiConfig {
+    /// 主题（`light` / `dark`）
+    pub(crate) theme: ThemeKind,
+    /// 侧栏（大纲）是否显示
+    pub(crate) sidebar: bool,
+    /// 底部面板是否显示（默认隐藏）
+    pub(crate) bottom_panel: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            theme: ThemeKind::Light,
+            sidebar: true,
+            bottom_panel: false,
+        }
+    }
+}
+
+impl UiConfig {
+    /// 序列化成 `key=value` 文本（写盘格式；`load` 与它互逆）。
+    pub(crate) fn encode(&self) -> String {
+        format!(
+            "theme={}\nsidebar={}\nbottom_panel={}\n",
+            self.theme.name(),
+            u8::from(self.sidebar),
+            u8::from(self.bottom_panel)
+        )
+    }
+
+    /// 读配置：文件不存在/读失败/坏行 → 对应项保留默认值，**不 panic**。
+    ///
+    /// 逐行解析：只认 `theme` / `sidebar` / `bottom_panel` 三个键；未知键、
+    /// 空行、`#` 注释、非法值一律忽略。整份文件是垃圾时结果就是 [`UiConfig::default`]。
+    pub(crate) fn load(path: &Path) -> Self {
+        let mut config = Self::default();
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return config; // 不存在/读不了：全默认
+        };
+        for line in text.lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let (key, value) = (key.trim(), value.trim());
+            match key {
+                "theme" => {
+                    if let Some(kind) = ThemeKind::parse(value) {
+                        config.theme = kind;
+                    }
+                }
+                "sidebar" => {
+                    if let Some(on) = parse_bool01(value) {
+                        config.sidebar = on;
+                    }
+                }
+                "bottom_panel" => {
+                    if let Some(on) = parse_bool01(value) {
+                        config.bottom_panel = on;
+                    }
+                }
+                _ => {}
+            }
+        }
+        config
+    }
+
+    /// 写配置：自动建父目录；失败返回错误字符串（调用方写进状态栏，不 panic）。
+    pub(crate) fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("建目录 {} 失败：{e}", parent.display()))?;
+        }
+        std::fs::write(path, self.encode()).map_err(|e| format!("写 {} 失败：{e}", path.display()))
+    }
+
+    /// 默认配置路径：`$HOME/.config/matia/ui.conf`；设置了 `XDG_CONFIG_HOME` 时优先用它。
+    ///
+    /// 拿不到 HOME/XDG 环境变量 → `None`：调用方进入"不持久化"模式（不能 panic）。
+    pub(crate) fn default_path() -> Option<PathBuf> {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+            if !xdg.is_empty() {
+                return Some(PathBuf::from(xdg).join("matia").join("ui.conf"));
+            }
+        }
+        let home = std::env::var_os("HOME")?;
+        if home.is_empty() {
+            return None;
+        }
+        Some(
+            PathBuf::from(home)
+                .join(".config")
+                .join("matia")
+                .join("ui.conf"),
+        )
+    }
+}
+
+/// `0` / `1` → `Some(bool)`；其它值 → `None`（保留默认）。
+fn parse_bool01(raw: &str) -> Option<bool> {
+    match raw {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 临时文件路径（不碰 HOME；同一进程内用纳秒去重）。
+    fn temp_path(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!("matia-tv1-{tag}-{}-{nanos}", std::process::id()))
+    }
+
+    fn rgb(r: u8, g: u8, b: u8) -> egui::Color32 {
+        egui::Color32::from_rgb(r, g, b)
+    }
+
+    #[test]
+    fn test_theme_tokens_light_dark_differ() {
+        // 期望值来自 spec 表（docs/dev/shell-ui-spec.md §1.1），**逐 token 写死**：
+        // 不从 Theme 自己反推，避免"把实现抄成期望值"的同义反复。
+        let light = Theme::light();
+        let dark = Theme::dark();
+        let lt = light.tokens();
+        let dt = dark.tokens();
+        let want_light = [
+            ("ui.bg.window", lt.bg_window, rgb(0xF3, 0xF3, 0xF3)),
+            ("ui.bg.panel", lt.bg_panel, rgb(0xF8, 0xF8, 0xF8)),
+            ("ui.bg.canvas", lt.bg_canvas, rgb(0xE8, 0xE8, 0xE8)),
+            ("ui.fg.primary", lt.fg_primary, rgb(0x1F, 0x1F, 0x1F)),
+            ("ui.fg.secondary", lt.fg_secondary, rgb(0x6A, 0x6A, 0x6A)),
+            ("ui.fg.disabled", lt.fg_disabled, rgb(0xA0, 0xA0, 0xA0)),
+            ("ui.accent", lt.accent, rgb(0x0E, 0x63, 0x9C)),
+            (
+                "ui.selection",
+                lt.selection,
+                egui::Color32::from_rgba_unmultiplied(0x0E, 0x63, 0x9C, 0x26),
+            ),
+            ("ui.border", lt.border, rgb(0xD4, 0xD4, 0xD4)),
+            ("ui.focus", lt.focus, rgb(0x0E, 0x63, 0x9C)),
+            ("ui.caret", lt.caret, rgb(0x0E, 0x63, 0x9C)),
+            ("ui.status", lt.status, rgb(0x3C, 0x3C, 0x3C)),
+        ];
+        for (name, got, want) in want_light {
+            assert_eq!(got, want, "亮色 token {name} 与 spec 表不一致");
+        }
+        let want_dark = [
+            ("ui.bg.window", dt.bg_window, rgb(0x1E, 0x1E, 0x1E)),
+            ("ui.bg.panel", dt.bg_panel, rgb(0x25, 0x25, 0x26)),
+            ("ui.bg.canvas", dt.bg_canvas, rgb(0x2D, 0x2D, 0x30)),
+            ("ui.fg.primary", dt.fg_primary, rgb(0xCC, 0xCC, 0xCC)),
+            ("ui.fg.secondary", dt.fg_secondary, rgb(0x9D, 0x9D, 0x9D)),
+            ("ui.fg.disabled", dt.fg_disabled, rgb(0x5A, 0x5A, 0x5A)),
+            ("ui.accent", dt.accent, rgb(0x37, 0x94, 0xFF)),
+            (
+                "ui.selection",
+                dt.selection,
+                egui::Color32::from_rgba_unmultiplied(0x37, 0x94, 0xFF, 0x26),
+            ),
+            ("ui.border", dt.border, rgb(0x3C, 0x3C, 0x3C)),
+            ("ui.focus", dt.focus, rgb(0x37, 0x94, 0xFF)),
+            ("ui.caret", dt.caret, rgb(0x37, 0x94, 0xFF)),
+            ("ui.status", dt.status, rgb(0xCC, 0xCC, 0xCC)),
+        ];
+        for (name, got, want) in want_dark {
+            assert_eq!(got, want, "暗色 token {name} 与 spec 表不一致");
+        }
+
+        // 逐 token 亮/暗必须不同（12/12，不是"大部分不同"）。
+        let pairs = [
+            ("bg_window", lt.bg_window, dt.bg_window),
+            ("bg_panel", lt.bg_panel, dt.bg_panel),
+            ("bg_canvas", lt.bg_canvas, dt.bg_canvas),
+            ("fg_primary", lt.fg_primary, dt.fg_primary),
+            ("fg_secondary", lt.fg_secondary, dt.fg_secondary),
+            ("fg_disabled", lt.fg_disabled, dt.fg_disabled),
+            ("accent", lt.accent, dt.accent),
+            ("selection", lt.selection, dt.selection),
+            ("border", lt.border, dt.border),
+            ("focus", lt.focus, dt.focus),
+            ("caret", lt.caret, dt.caret),
+            ("status", lt.status, dt.status),
+        ];
+        for (name, l, d) in pairs {
+            assert_ne!(l, d, "token {name} 的亮/暗值必须不同");
+        }
+
+        // 默认配置成立的关系：caret == accent（spec §1.1 "默认 = accent"）。
+        let default_theme = Theme::for_kind(UiConfig::default().theme);
+        assert_eq!(
+            default_theme.tokens().caret,
+            default_theme.tokens().accent,
+            "默认主题的 ui.caret 必须等于 ui.accent"
+        );
+        assert_eq!(lt.caret, lt.accent, "亮色主题 ui.caret 必须等于 ui.accent");
+        assert_eq!(dt.caret, dt.accent, "暗色主题 ui.caret 必须等于 ui.accent");
+
+        // 选区 = 15% 量级强调色：alpha 0x26 ≈ 15%，且与 accent 同色相。
+        assert_eq!(lt.selection.a(), 0x26, "亮色选区 alpha 必须是 0x26（15%）");
+        assert_eq!(dt.selection.a(), 0x26, "暗色选区 alpha 必须是 0x26（15%）");
+        // 选区的**非 alpha 语义**必须来自 accent（预乘存储值由 ecolor 的 sRGB→linear
+        // 查表决定，不在这里手算），所以只钉"暗色选区透明、但确实由 accent 派生"。
+        assert!(
+            lt.selection != egui::Color32::TRANSPARENT
+                && dt.selection != egui::Color32::TRANSPARENT,
+            "选区色不得是透明（否则高亮不可见）"
+        );
+
+        // token 名字全集与 plugin-ui-extension §1.3 逐字一致（12 个，无增无减）。
+        assert_eq!(
+            ThemeTokens::TOKEN_NAMES,
+            [
+                "ui.bg.window",
+                "ui.bg.panel",
+                "ui.bg.canvas",
+                "ui.fg.primary",
+                "ui.fg.secondary",
+                "ui.fg.disabled",
+                "ui.accent",
+                "ui.selection",
+                "ui.border",
+                "ui.focus",
+                "ui.caret",
+                "ui.status",
+            ],
+            "12 个 token 名字必须与 plugin-ui-extension.md §1.3 逐字相同"
+        );
+
+        // 颜色解析：三种合法格式（大小写均可）+ 四种非法输入。
+        assert_eq!(parse_color("#FFF"), Some(rgb(0xFF, 0xFF, 0xFF)));
+        assert_eq!(parse_color("#0e639c"), Some(rgb(0x0E, 0x63, 0x9C)));
+        assert_eq!(
+            parse_color("#0E639C26"),
+            Some(egui::Color32::from_rgba_unmultiplied(
+                0x0E, 0x63, 0x9C, 0x26
+            ))
+        );
+        // 三个合法值都能从 spec 表的字面值解析出来（内置主题用的就是这条路径）。
+        for raw in ["#F3F3F3", "#E8E8E8", "#0E639C26"] {
+            assert!(
+                parse_color(raw).is_some(),
+                "spec 里的合法颜色 {raw} 必须能解析"
+            );
+        }
+        for bad in [
+            "",
+            "#",
+            "#12",
+            "#12345",
+            "#GGGGGG",
+            "F3F3F3",
+            "#1234567",
+            "#123456789",
+        ] {
+            assert_eq!(parse_color(bad), None, "非法颜色 {bad:?} 必须被拒绝");
+        }
+
+        // 主题视觉仍然是"两套主题形状一致、只有颜色不同"：布局相关字段逐项相同。
+        let lv = light.visuals();
+        let dv = dark.visuals();
+        assert_eq!(lv.button_frame, dv.button_frame, "主题不得改控件框架");
+        assert_eq!(
+            lv.window_corner_radius, dv.window_corner_radius,
+            "主题不得改圆角"
+        );
+        assert_eq!(
+            lv.text_cursor.stroke.width, dv.text_cursor.stroke.width,
+            "主题不得改光标宽度"
+        );
+        assert_eq!(lv.indent_has_left_vline, dv.indent_has_left_vline);
+        assert_ne!(lv.panel_fill, dv.panel_fill, "两套主题的面板底色必须不同");
+        assert_eq!(
+            lv.panel_fill, lt.bg_panel,
+            "ui.bg.panel 必须落到 panel_fill"
+        );
+        assert_eq!(
+            lv.text_cursor.stroke.color, lt.caret,
+            "ui.caret 必须落到 text_cursor.stroke.color"
+        );
+        assert_eq!(
+            lv.selection.bg_fill, lt.selection,
+            "ui.selection 必须落到 selection.bg_fill"
+        );
+        assert_eq!(
+            lv.window_fill, lt.bg_window,
+            "ui.bg.window 必须落到 window_fill"
+        );
+    }
+
+    #[test]
+    fn test_theme_persist_roundtrip() {
+        let dir = temp_path("ui-conf");
+        let path = dir.join("matia").join("ui.conf");
+
+        // ① 默认值：theme=light / sidebar=1 / bottom_panel=0。
+        assert_eq!(
+            UiConfig::default(),
+            UiConfig {
+                theme: ThemeKind::Light,
+                sidebar: true,
+                bottom_panel: false,
+            },
+            "默认配置必须是 theme=light sidebar=1 bottom_panel=0"
+        );
+        assert_eq!(
+            UiConfig::default().encode(),
+            "theme=light\nsidebar=1\nbottom_panel=0\n"
+        );
+
+        // ② 写 → 读：逐字段相等。
+        let want = UiConfig {
+            theme: ThemeKind::Dark,
+            sidebar: false,
+            bottom_panel: true,
+        };
+        let saved = want.save(&path);
+        assert!(saved.is_ok(), "写 ui.conf 失败：{saved:?}");
+        let got = UiConfig::load(&path);
+        assert_eq!(got.theme, want.theme, "theme 往返必须相等");
+        assert_eq!(got.sidebar, want.sidebar, "sidebar 往返必须相等");
+        assert_eq!(
+            got.bottom_panel, want.bottom_panel,
+            "bottom_panel 往返必须相等"
+        );
+
+        // ③ 损坏文件 → 全默认且不 panic（乱码、非法值、坏行、控制字符都算）。
+        let bad = dir.join("bad.conf");
+        let bad_text =
+            "theme=neon\nsidebar=2\nbottom_panel=maybe\n这不是 key=value\n\u{0}\u{1}=x\n# 注释行\n";
+        assert!(std::fs::write(&bad, bad_text).is_ok());
+        assert_eq!(
+            UiConfig::load(&bad),
+            UiConfig::default(),
+            "损坏文件必须回落到全默认"
+        );
+
+        // ④ 半合法文件：合法的项生效，非法项保留默认。
+        let mixed = dir.join("mixed.conf");
+        assert!(std::fs::write(&mixed, "theme=dark\nsidebar=???\nunknown=1\n").is_ok());
+        let mixed_cfg = UiConfig::load(&mixed);
+        assert_eq!(mixed_cfg.theme, ThemeKind::Dark, "合法项必须生效");
+        assert!(mixed_cfg.sidebar, "非法值必须保留默认（true）");
+        assert!(!mixed_cfg.bottom_panel, "缺失项必须保留默认（false）");
+
+        // ⑤ 文件不存在 → 默认（不是错误、不 panic）。
+        assert_eq!(
+            UiConfig::load(&dir.join("nope").join("missing.conf")),
+            UiConfig::default()
+        );
+
+        // ⑥ 写失败路径返回 Err（父目录是个文件），不 panic。
+        let blocker = dir.join("blocker");
+        assert!(std::fs::write(&blocker, b"x").is_ok());
+        let failed = want.save(&blocker.join("ui.conf"));
+        assert!(failed.is_err(), "父目录不可建时必须返回 Err");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

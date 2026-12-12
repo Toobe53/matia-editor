@@ -1,14 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Matia Authors
-//! 五个区域的最小可用界面（`docs/dev/product-boundary.md` §2.2 的 R1–R5）。
+//! 桌面壳界面：**6 区布局**（VS Code 式）+ 主题系统 + 命令面板。
+//!
+//! 布局契约：`docs/dev/shell-ui-spec.md` §2（活动栏/侧栏/画布/底部面板/状态栏 + 菜单栏）；
+//! 主题契约：同文档 §1（12 token，亮/暗两套，配置进 `~/.config/matia/ui.conf`）；
+//! 命令面板：同文档 §3（Ctrl/Cmd+Shift+P，Esc 关闭，12 条上限）。
 //!
 //! | 区域 | 内容 | 数据来源 |
 //! |---|---|---|
-//! | R1 顶栏 | 文件/编辑/插入 菜单 + 打开/导出/缩放 | `matia_presenter::commands::registry()` + `matia_i18n::t` |
-//! | R2 左栏 | 标题大纲，点击跳页 | `Tree.nodes`（`kind == "Heading"`）+ `LayoutResult.pages[].blocks[].id` |
-//! | R3 画布 | 分页版面、滚轮翻页、拖拽平移、缩放重光栅化 | `matia_core::raster::Renderer` → RGBA8 → egui 纹理 |
-//! | R4 右栏 | 纸张/页边距/字号/行距 | `PageSetup` + `LayoutEngine::validate_setup` |
-//! | R5 底栏 | 页码/字形数/排版耗时/预算判定/字体 | `LayoutResult` + `budget::check(PAGE_LAYOUT, ms)` |
+//! | 0 菜单栏 | 文件/编辑/插入/视图 菜单 + 打开/导出/缩放 | `matia_presenter::commands::registry()` + `matia_i18n::t` |
+//! | 1 活动栏 | 打开/导出/主题切换/命令面板 4 个按钮（`ctrl/cmd+B`、`ctrl/cmd+J` 折叠） | 本模块的 dispatch |
+//! | 2 侧栏 | 标题大纲（点击跳页）+ 页面参数 | `Tree.nodes` + `PageSetup` |
+//! | 3 画布 | 分页版面、滚轮翻页、中键平移、缩放重光栅化 | `matia_core::raster::Renderer` → RGBA8 → egui 纹理 |
+//! | 4 底部面板 | 一行状态/日志（**默认隐藏**，Ctrl/Cmd+J 展开） | `note` / `ShellEngine::status_text` |
+//! | 5 状态栏 | 页码/字形数/排版耗时/预算判定/字体 | `LayoutResult` + `budget::check(PAGE_LAYOUT, ms)` |
+//!
+//! 区域可见性：`sidebar` / `bottom_panel` 存在 `ui.conf` 里（[`crate::ui_theme::UiConfig`]），
+//! 切换后立即写回；写失败只进状态栏提示（不 panic）。6 区是否**处理**到记在
+//! `regions_drawn`（折叠态也算处理，冒烟断言靠它）；**可见性**是
+//! [`MatiaApp::regions_visible`]（`test_layout_regions_visibility` 靠它）。
+//!
+//! # 主题
+//!
+//! 主题只有颜色（12 个 token，`crate::ui_theme`）：字号/字体/圆角/间距/布局全部不动
+//! （ADR-0022 §3.4）。每帧 `draw()` 顶部把当前主题应用到 `egui::Context`（只在变化时
+//! `set_style`，避免每帧重建 style）；光标/选区叠层从 `Visuals` 取色（`edit_view`），
+//! 所以**主题切换不重排、不重光栅化**（负控制 `test_theme_switch_does_not_rerasterize_paper`）。
+//!
+//! # 命令面板
+//!
+//! 状态机与过滤在 `crate::palette`（纯逻辑），本模块负责快捷键（`handle_shortcuts`）、
+//! 顶部居中浮层绘制（`command_palette`）与执行（`execute_palette_selected`）。
+//! 已实现命令（`file.open` / `file.export.pdf`）真的执行；230 条占位命令**不静默失败**：
+//! 面板关闭 + 状态栏"未实现（占位命令）"。
 //!
 //! # 与窗口的关系
 //!
@@ -49,9 +73,42 @@ use matia_presenter::commands::{registry, GROUPS};
 use crate::edit_view::{next_blink_wait_ms, CanvasMap};
 use crate::editor::{draw_edit_overlay, Editor, InputInfo};
 use crate::engine::{length_from_pt, ShellEngine};
+use crate::palette::{self, CommandAction, CommandPalette, NOT_IMPLEMENTED_NOTICE};
+use crate::ui_theme::{Theme, ThemeKind, UiConfig};
 
 /// 窗口标题（`product-boundary.md` §2.1 只要求一个 `Matia`）。
 pub(crate) const APP_TITLE: &str = "Matia";
+
+/// 活动栏的 4 个按钮（spec §2.1：打开 / 导出 / 主题切换 / 命令面板）。
+///
+/// 抽成枚举是为了让「按钮 → 动作」的接线可测：`activity_bar` 调用
+/// [`MatiaApp::dispatch_activity`]，测试调用同一个入口（`test_activity_bar_buttons_dispatch`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActivityButton {
+    /// 打开文档（`file.open`）
+    Open,
+    /// 导出 PDF（`file.export.pdf`）
+    Export,
+    /// 亮/暗主题翻转
+    Theme,
+    /// 打开命令面板
+    Palette,
+}
+
+/// 活动栏/命令面板动作的调用计数（无头测试用：动作真的被调用了几次）。
+///
+/// 字段与 [`ActivityButton`] 一一对应；`palette_open` 是"命令面板被打开"的次数。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DispatchCounts {
+    /// 打开动作次数
+    pub(crate) open: u32,
+    /// 导出动作次数
+    pub(crate) export: u32,
+    /// 主题翻转次数
+    pub(crate) theme_toggle: u32,
+    /// 命令面板打开次数
+    pub(crate) palette_open: u32,
+}
 
 /// R4 面板的编辑态（浮点只存在于 UI 边界，落盘/排版一律回定点，ADR-0002）。
 struct DraftUi {
@@ -89,14 +146,26 @@ pub(crate) struct MatiaApp {
     last_ink: usize,
     /// 打开对话框里的路径（`Some` = 对话框显示中）
     open_dialog: Option<String>,
-    /// 命令面板是否展开
-    show_palette: bool,
     /// R4 编辑态
     draft_ui: DraftUi,
     /// 一行提示（导出成功/失败、MT 错误码都在这里）
     note: Option<String>,
-    /// 五个区域本轮是否都画到了
-    regions_drawn: [bool; 5],
+    /// 六个区域本轮是否都处理到了（折叠态也算"处理"；可见性见 `regions_visible`）
+    regions_drawn: [bool; 6],
+    /// 主题（12 token；窗口 chrome 与光标/选区叠层的唯一颜色来源）
+    theme: Theme,
+    /// 已经应用到 egui 的主题（`None` = 还没应用；变化时才 `set_style`）
+    applied_theme: Option<ThemeKind>,
+    /// 持久化 UI 配置（主题 + 侧栏/底部面板可见性）
+    ui_config: UiConfig,
+    /// `ui.conf` 路径（`None` = HOME 不可用 → 不持久化；测试注入临时路径）
+    ui_conf_path: Option<std::path::PathBuf>,
+    /// 活动栏 4 个按钮 / 命令面板打开的动作计数
+    dispatch: DispatchCounts,
+    /// 命令面板状态机（开/关 + 输入 + 高亮）
+    palette: CommandPalette,
+    /// 无头动作模式：只记账、不真的弹对话框/写 PDF（测试用；窗口/冒烟默认 `false`）
+    record_only_actions: bool,
     /// 字体路径（打开新文档时沿用）
     font_path: String,
     /// 窗口截图请求（只有窗口入口会设）
@@ -123,6 +192,12 @@ impl MatiaApp {
     /// 新建（不做 IO）。
     pub(crate) fn new(engine: ShellEngine, font_path: String) -> Self {
         let draft_ui = DraftUi::from_setup(engine.draft());
+        // 配置在创建时读一次；拿不到路径（无 HOME）就只用默认值，不报错。
+        let ui_conf_path = UiConfig::default_path();
+        let ui_config = ui_conf_path
+            .as_deref()
+            .map(UiConfig::load)
+            .unwrap_or_default();
         let mut app = Self {
             engine,
             lang: Lang::ZhHans,
@@ -133,10 +208,16 @@ impl MatiaApp {
             tex_key: (usize::MAX, 0, 0),
             last_ink: 0,
             open_dialog: None,
-            show_palette: false,
             draft_ui,
             note: None,
-            regions_drawn: [false; 5],
+            regions_drawn: [false; 6],
+            theme: Theme::for_kind(ui_config.theme),
+            applied_theme: None,
+            ui_config,
+            ui_conf_path,
+            dispatch: DispatchCounts::default(),
+            palette: CommandPalette::new(),
+            record_only_actions: false,
             font_path,
             shot: None,
             view_map: None,
@@ -245,9 +326,204 @@ impl MatiaApp {
         self.last_ink
     }
 
-    /// 五个区域是否都画到了（`[R1, R2, R3, R4, R5]`）。
-    pub(crate) fn regions_drawn(&self) -> [bool; 5] {
+    /// 六个区域本帧是否都**处理**到了：`[菜单, 活动栏, 侧栏, 画布, 底部面板, 状态栏]`。
+    ///
+    /// "处理"包括折叠态：侧栏 Ctrl/Cmd+B 收起时也算处理过（壳明确知道它当前不可见）。
+    /// 冒烟自检（`smoke.rs`）用 `[0]..=[4]` 的 old R1–R5 断言"界面起来了"；**可见性**
+    /// 要用 [`MatiaApp::regions_visible`]（`test_layout_regions_visibility`）。
+    pub(crate) fn regions_drawn(&self) -> [bool; 6] {
         self.regions_drawn
+    }
+
+    /// 六个区域的**可见性**（顺序与 `regions_drawn` 相同）。
+    ///
+    /// 菜单/活动栏/画布/状态栏 v1 不可隐藏；侧栏与底部面板由 `ui.conf` 决定
+    /// （默认：侧栏显示、底部面板隐藏，spec §2.1）。
+    pub(crate) fn regions_visible(&self) -> [bool; 6] {
+        [
+            true,
+            true,
+            self.ui_config.sidebar,
+            true,
+            self.ui_config.bottom_panel,
+            true,
+        ]
+    }
+
+    /// 把当前主题应用到 `egui::Context`（**只在主题变化时**真正写 style）。
+    ///
+    /// 两套主题共用同一个 `Visuals::light()` 基线、只换颜色（`Theme::visuals`），所以
+    /// 这里不会改动任何布局字段。`all_styles_mut` 覆盖亮/暗两份 style：系统主题偏好
+    /// 变化不会把界面切回 egui 自带配色；根 `Ui` 建于本方法之前，`ui.style_mut()`
+    /// 保证**同帧**创建的 panel 子 Ui 也用新配色（窗口入口下一帧走 `ctx` style）。
+    fn apply_theme(&mut self, ui: &mut egui::Ui) {
+        let kind = self.ui_config.theme;
+        if self.applied_theme == Some(kind) {
+            return;
+        }
+        let theme = Theme::for_kind(kind);
+        let visuals = theme.visuals();
+        let ctx = ui.ctx().clone();
+        ctx.all_styles_mut(|style| style.visuals = visuals.clone());
+        ctx.set_theme(kind.egui_theme());
+        ui.style_mut().visuals = visuals;
+        ctx.request_repaint();
+        self.applied_theme = Some(theme.kind());
+        self.theme = theme;
+    }
+
+    /// 活动栏 4 个按钮的统一入口（界面与测试走同一条路径）。
+    pub(crate) fn dispatch_activity(&mut self, button: ActivityButton) {
+        match button {
+            ActivityButton::Open => self.dispatch_open(),
+            ActivityButton::Export => self.dispatch_export(),
+            ActivityButton::Theme => self.dispatch_theme_toggle(),
+            ActivityButton::Palette => self.open_command_palette(),
+        }
+    }
+
+    /// `file.open` 动作：计数 + 打开对话框（无头记账模式只计数）。
+    fn dispatch_open(&mut self) {
+        self.dispatch.open = self.dispatch.open.saturating_add(1);
+        if !self.record_only_actions {
+            self.open_dialog = Some(self.engine.doc().path.clone());
+        }
+    }
+
+    /// `file.export.pdf` 动作：计数 + 导出到默认位置（无头记账模式只计数）。
+    fn dispatch_export(&mut self) {
+        self.dispatch.export = self.dispatch.export.saturating_add(1);
+        if !self.record_only_actions {
+            self.export_default();
+        }
+    }
+
+    /// 主题翻转：换 token 表 + 立即写回 `ui.conf`（写失败只进状态栏）。
+    fn dispatch_theme_toggle(&mut self) {
+        self.dispatch.theme_toggle = self.dispatch.theme_toggle.saturating_add(1);
+        self.ui_config.theme = self.ui_config.theme.toggled();
+        self.theme = Theme::for_kind(self.ui_config.theme);
+        self.persist_ui_config();
+    }
+
+    /// 打开命令面板（活动栏按钮 / Ctrl/Cmd+Shift+P 共用）。
+    pub(crate) fn open_command_palette(&mut self) {
+        if self.palette.is_open() {
+            return; // 已展开：不重复计数
+        }
+        self.palette.open();
+        self.dispatch.palette_open = self.dispatch.palette_open.saturating_add(1);
+    }
+
+    /// 关闭命令面板。
+    fn close_command_palette(&mut self) {
+        self.palette.close();
+    }
+
+    /// Ctrl/Cmd+B：侧栏折叠切换（立即写回 `ui.conf`）。
+    fn toggle_sidebar(&mut self) {
+        self.ui_config.sidebar = !self.ui_config.sidebar;
+        self.persist_ui_config();
+    }
+
+    /// Ctrl/Cmd+J：底部面板折叠切换（立即写回 `ui.conf`）。
+    fn toggle_bottom_panel(&mut self) {
+        self.ui_config.bottom_panel = !self.ui_config.bottom_panel;
+        self.persist_ui_config();
+    }
+
+    /// 把当前 UI 配置写回 `ui.conf`；失败只写状态栏，不 panic、不阻塞界面。
+    fn persist_ui_config(&mut self) {
+        let Some(path) = self.ui_conf_path.clone() else {
+            return; // 拿不到 HOME：本会话可用，不持久化
+        };
+        if let Err(e) = self.ui_config.save(&path) {
+            self.note = Some(format!("保存界面配置失败：{e}"));
+        }
+    }
+
+    /// 键盘快捷键（唯一判定点见 `crate::palette`）：
+    /// Ctrl/Cmd+Shift+P 开/关命令面板、Esc 关闭、↑/↓ 移动高亮、Enter 执行；
+    /// Ctrl/Cmd+B 侧栏、Ctrl/Cmd+J 底部面板。
+    fn handle_shortcuts(&mut self, ui: &egui::Ui) {
+        let (open_palette, close_palette, up, down, enter, sidebar, bottom) = ui.input(|i| {
+            let key = |k: egui::Key| i.key_pressed(k);
+            (
+                // 判定函数只认 `events` 里的 Key（修饰键语义完整），不另写一套组合键逻辑。
+                i.events.iter().any(|event| match event {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => palette::is_open_shortcut(*key, modifiers),
+                    _ => false,
+                }),
+                i.events.iter().any(|event| match event {
+                    egui::Event::Key {
+                        key, pressed: true, ..
+                    } => palette::is_close_shortcut(*key),
+                    _ => false,
+                }),
+                key(egui::Key::ArrowUp),
+                key(egui::Key::ArrowDown),
+                key(egui::Key::Enter),
+                // Ctrl/Cmd+B / Ctrl/Cmd+J：`command` 在 macOS 上是 ⌘、其它平台是 Ctrl；
+                // 再兼容显式 Ctrl（spec 写的是"Ctrl+B"，两类按键都接受，避免平台差异）。
+                key(egui::Key::B)
+                    && (i.modifiers.command || i.modifiers.ctrl)
+                    && !i.modifiers.shift
+                    && !i.modifiers.alt,
+                key(egui::Key::J)
+                    && (i.modifiers.command || i.modifiers.ctrl)
+                    && !i.modifiers.shift
+                    && !i.modifiers.alt,
+            )
+        });
+        if open_palette {
+            if self.palette.is_open() {
+                self.close_command_palette();
+            } else {
+                self.open_command_palette();
+            }
+        }
+        if sidebar {
+            self.toggle_sidebar();
+        }
+        if bottom {
+            self.toggle_bottom_panel();
+        }
+        if self.palette.is_open() {
+            let lang = self.lang;
+            let len = palette::filter_commands(self.palette.query(), lang).len();
+            if close_palette {
+                self.close_command_palette();
+            } else if up {
+                self.palette.move_selection(-1, len);
+            } else if down {
+                self.palette.move_selection(1, len);
+            } else if enter {
+                let _ = self.execute_palette_selected();
+            }
+        }
+    }
+
+    /// 执行命令面板当前高亮项（窗口 / 无头 / 测试共用的唯一执行入口）。
+    ///
+    /// 已实现命令（`file.open` / `file.export.pdf`）执行真实动作（`record_only_actions`
+    /// 时只记账）；占位命令**不执行**、关闭面板并给出 [`NOT_IMPLEMENTED_NOTICE`]。
+    pub(crate) fn execute_palette_selected(&mut self) -> Option<CommandAction> {
+        let cmd = self.palette.selected_command(self.lang)?;
+        let action = palette::action_for(cmd);
+        self.close_command_palette();
+        match action {
+            CommandAction::OpenDocument => self.dispatch_open(),
+            CommandAction::ExportPdf => self.dispatch_export(),
+            CommandAction::NotImplemented => {
+                self.note = Some(NOT_IMPLEMENTED_NOTICE.to_string());
+            }
+        }
+        Some(action)
     }
 
     /// R5 状态栏文本（与 `ShellEngine::status_text` 同源，另加当前页与缩放）。
@@ -334,23 +610,42 @@ impl MatiaApp {
     /// 入参是 `&mut Ui` 而不是 `&Context`：egui 0.34 起面板是「Ui 里的容器」，
     /// 顶层 Ui 由 `eframe::App::ui` / `Context::run_ui` 提供。
     pub(crate) fn draw(&mut self, ui: &mut egui::Ui) {
-        self.regions_drawn = [false; 5];
-        self.top_bar(ui);
-        self.outline_panel(ui);
-        self.props_panel(ui);
+        self.regions_drawn = [false; 6];
+        // 主题必须在任何控件创建之前生效：本帧的 panel 子 Ui 继承根 Ui 的 style。
+        self.apply_theme(ui);
+        self.handle_shortcuts(ui);
+        // 布局顺序 = 区域顺序：先占边缘（菜单/活动栏/状态栏），再画中央画布。
+        let visible = self.regions_visible();
+        self.menu_bar(ui);
+        self.activity_bar(ui);
+        if visible[2] {
+            self.sidebar(ui);
+        } else {
+            self.regions_drawn[2] = true; // 折叠态也算"处理过"
+        }
         self.status_bar(ui);
+        if visible[4] {
+            self.bottom_panel(ui);
+        } else {
+            self.regions_drawn[4] = true; // 默认隐藏：仍是一个被正确处理的区域
+        }
         self.canvas_panel(ui);
+        self.command_palette(ui);
         self.open_window(ui);
     }
 
-    // ---------------------------------------------------------------- R1
+    // ---------------------------------------------------------------- 区域 0：菜单栏
 
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("r1_toolbar").show_inside(ui, |ui| {
             self.regions_drawn[0] = true;
             ui.horizontal_wrapped(|ui| {
-                for (group, label) in [("file", "文件"), ("edit", "编辑"), ("insert", "插入")]
-                {
+                for (group, label) in [
+                    ("file", "文件"),
+                    ("edit", "编辑"),
+                    ("insert", "插入"),
+                    ("view", "视图"),
+                ] {
                     ui.menu_button(label, |ui| self.group_menu(ui, group));
                 }
                 ui.separator();
@@ -358,13 +653,13 @@ impl MatiaApp {
                     .button(format!("📂 {}", t(self.lang, "file.open")))
                     .clicked()
                 {
-                    self.open_dialog = Some(self.engine.doc().path.clone());
+                    self.dispatch_activity(ActivityButton::Open);
                 }
                 if ui
                     .button(format!("📄 {}", t(self.lang, "file.export.pdf")))
                     .clicked()
                 {
-                    self.export_default();
+                    self.dispatch_activity(ActivityButton::Export);
                 }
                 ui.separator();
                 if ui.button("◀").on_hover_text("上一页").clicked() {
@@ -387,30 +682,7 @@ impl MatiaApp {
                             ui.selectable_value(&mut self.lang, lang, label);
                         }
                     });
-                if ui
-                    .selectable_label(self.show_palette, "命令面板")
-                    .on_hover_text(t(self.lang, "view.command_palette"))
-                    .clicked()
-                {
-                    self.show_palette = !self.show_palette;
-                }
             });
-            if self.show_palette {
-                // 230 条命令的**证据**：标题全部来自 matia_i18n::t(lang, title_key)。
-                // id 仍是占位（file.cmd00），点击无效 —— 需求 S-01，不在这里假装能用。
-                ui.label(format!(
-                    "命令表 {} 条（id 为占位 {}，S-01 未补规格；标题来自 matia_i18n::t）",
-                    registry().len(),
-                    registry().first().map(|c| c.id).unwrap_or("-")
-                ));
-                egui::ScrollArea::vertical()
-                    .max_height(180.0)
-                    .show(ui, |ui| {
-                        for cmd in registry() {
-                            ui.label(format!("{}  ·  {}", cmd.id, t(self.lang, cmd.title_key)));
-                        }
-                    });
-            }
         });
     }
 
@@ -437,151 +709,230 @@ impl MatiaApp {
         ui.separator();
         if group == "file" {
             if ui.button(t(self.lang, "file.open")).clicked() {
-                self.open_dialog = Some(self.engine.doc().path.clone());
+                self.dispatch_activity(ActivityButton::Open);
             }
             if ui.button(t(self.lang, "file.export.pdf")).clicked() {
-                self.export_default();
+                self.dispatch_activity(ActivityButton::Export);
             }
         }
     }
 
-    // ---------------------------------------------------------------- R2
+    // ---------------------------------------------------------------- 区域 1：活动栏
 
-    fn outline_panel(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("r2_outline")
-            .resizable(true)
-            .default_size(220.0)
+    /// 活动栏（左侧窄条）：打开 / 导出 / 主题切换 / 命令面板 4 个按钮（spec §2.1）。
+    ///
+    /// 按钮只调 [`MatiaApp::dispatch_activity`]，所以按钮接线可被无头测试逐个调用
+    /// （`test_activity_bar_buttons_dispatch`）。
+    fn activity_bar(&mut self, ui: &mut egui::Ui) {
+        let tokens = *self.theme.tokens();
+        let frame = egui::Frame::new()
+            .fill(tokens.bg_panel)
+            .inner_margin(egui::Margin::symmetric(4, 8));
+        egui::Panel::left("r1_activity_bar")
+            .exact_size(48.0)
+            .frame(frame)
             .show_inside(ui, |ui| {
                 self.regions_drawn[1] = true;
-                ui.heading("大纲");
-                ui.separator();
-                let items = self.engine.outline();
-                if items.is_empty() {
-                    ui.label("（本文档没有标题节点）");
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let icon = |emoji: &str| egui::Button::new(emoji).min_size(egui::vec2(36.0, 34.0));
+                let open = ui.add(icon("📂")).on_hover_text(format!(
+                    "{}（{}）",
+                    t(self.lang, "file.open"),
+                    palette::OPEN_SHORTCUT_LABEL
+                ));
+                if open.clicked() {
+                    self.dispatch_activity(ActivityButton::Open);
                 }
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for item in &items {
-                        let selected = item.page == self.page;
-                        let label = format!("{}  ·  p{}", item.text, item.page + 1);
-                        if ui.selectable_label(selected, label).clicked() {
-                            self.goto_page(item.page);
-                        }
-                    }
-                });
-                ui.separator();
-                ui.label(format!("标题 {} 条", items.len()));
+                let export = ui.add(icon("📄")).on_hover_text(format!(
+                    "{}（导出到 out/i1/）",
+                    t(self.lang, "file.export.pdf")
+                ));
+                if export.clicked() {
+                    self.dispatch_activity(ActivityButton::Export);
+                }
+                let theme = ui
+                    .add(icon("◐"))
+                    .on_hover_text(format!("主题：{:?}（点击切换）", self.ui_config.theme));
+                if theme.clicked() {
+                    self.dispatch_activity(ActivityButton::Theme);
+                }
+                let commands = ui.add(icon("⌘")).on_hover_text(format!(
+                    "{}（{}）",
+                    t(self.lang, "view.command_palette"),
+                    palette::OPEN_SHORTCUT_LABEL
+                ));
+                if commands.clicked() {
+                    self.dispatch_activity(ActivityButton::Palette);
+                }
             });
     }
 
-    // ---------------------------------------------------------------- R4
+    // ---------------------------------------------------------------- 区域 2：侧栏
 
-    fn props_panel(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::right("r4_props")
+    /// 侧栏（默认显示，Ctrl/Cmd+B 折叠）：标题大纲 + 页面参数。
+    ///
+    /// 6 区布局（spec §2.1）没有右栏，原 R4 的页面参数并进侧栏的"页面参数"折叠段，
+    /// 功能不丢、区域数符合契约。
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let tokens = *self.theme.tokens();
+        egui::Panel::left("r2_sidebar")
             .resizable(true)
             .default_size(240.0)
+            .min_size(160.0)
             .show_inside(ui, |ui| {
-                self.regions_drawn[3] = true;
-                ui.heading("页面参数");
+                self.regions_drawn[2] = true;
+                ui.add_space(2.0);
+                ui.heading(egui::RichText::new("大纲").color(tokens.fg_primary));
                 ui.separator();
-                let (pw, ph) = paper_pt(&self.engine);
-                ui.label(format!(
-                    "纸张：A4 {:.1} × {:.1} mm",
-                    pw / 2.834_646,
-                    ph / 2.834_646
-                ));
-                ui.add(
-                    egui::DragValue::new(&mut self.draft_ui.margin_pt)
-                        .speed(0.5)
-                        .fixed_decimals(1)
-                        .range(0.0..=120.0)
-                        .suffix(" pt")
-                        .prefix("页边距 "),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut self.draft_ui.body_pt)
-                        .speed(0.1)
-                        .fixed_decimals(1)
-                        .range(4.0..=48.0)
-                        .suffix(" pt")
-                        .prefix("正文 "),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut self.draft_ui.heading_pt)
-                        .speed(0.1)
-                        .fixed_decimals(1)
-                        .range(6.0..=96.0)
-                        .suffix(" pt")
-                        .prefix("标题 "),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut self.draft_ui.line_height_permille)
-                        .speed(10)
-                        .range(1000..=2400)
-                        .suffix(" ‰")
-                        .prefix("行距 "),
-                );
-                ui.horizontal(|ui| {
-                    if ui.button("重新排版").clicked() {
-                        let draft = self.engine.draft_mut();
-                        draft.margin = length_from_pt(self.draft_ui.margin_pt);
-                        draft.body_size = length_from_pt(self.draft_ui.body_pt);
-                        draft.heading_size = length_from_pt(self.draft_ui.heading_pt);
-                        draft.line_height_permille = self.draft_ui.line_height_permille;
-                        match self.engine.relayout() {
-                            Ok(()) => {
-                                self.page = 0;
-                                self.tex = None;
-                                self.tex_key = (usize::MAX, 0, 0);
-                                self.note = Some("已按新参数重排".to_string());
-                            }
-                            Err(e) => {
-                                // 参数非法（MT-2002/5001）：保住旧版面，只报告
-                                self.engine.reset_draft();
-                                self.draft_ui = DraftUi::from_setup(self.engine.draft());
-                                self.note = Some(e);
+                egui::ScrollArea::vertical()
+                    .id_salt("sidebar_scroll")
+                    .show(ui, |ui| {
+                        let items = self.engine.outline();
+                        if items.is_empty() {
+                            ui.colored_label(tokens.fg_secondary, "（本文档没有标题节点）");
+                        }
+                        for item in &items {
+                            let selected = item.page == self.page;
+                            let label = format!("{}  ·  p{}", item.text, item.page + 1);
+                            if ui.selectable_label(selected, label).clicked() {
+                                self.goto_page(item.page);
                             }
                         }
-                    }
-                    if ui.button("重置").clicked() {
-                        self.draft_ui = DraftUi::from_setup(self.engine.setup());
-                    }
-                });
-                ui.separator();
-                // 口径警告（product-boundary.md §0）：PAGE_LAYOUT 是**每页**预算。
-                // 用整份文档的耗时去比 30 ms 会得出「2 页 55 ms = 超预算」的假结论。
-                let pages = self.engine.res().pages.len().max(1) as u64;
-                let per_page = self.engine.layout_ms() / pages;
-                ui.label(format!(
-                    "引擎排版：{} ms（{per_page} ms/页）",
-                    self.engine.layout_ms()
-                ));
-                ui.label(match budget::check(budget::PAGE_LAYOUT, per_page) {
-                    budget::BudgetVerdict::Pass => "预算：通过（每页 ≤ 30 ms）",
-                    budget::BudgetVerdict::Exceeded => "预算：超（每页 > 30 ms）",
-                });
+                        ui.separator();
+                        ui.colored_label(tokens.fg_secondary, format!("标题 {} 条", items.len()));
+                        ui.separator();
+                        egui::CollapsingHeader::new("页面参数")
+                            .default_open(true)
+                            .show(ui, |ui| self.page_settings(ui));
+                    });
             });
     }
 
-    // ---------------------------------------------------------------- R5
+    /// 页面参数编辑（原 R4 右栏的内容，现放在侧栏折叠段里）。
+    fn page_settings(&mut self, ui: &mut egui::Ui) {
+        let (pw, ph) = paper_pt(&self.engine);
+        ui.label(format!(
+            "纸张：A4 {:.1} × {:.1} mm",
+            pw / 2.834_646,
+            ph / 2.834_646
+        ));
+        ui.add(
+            egui::DragValue::new(&mut self.draft_ui.margin_pt)
+                .speed(0.5)
+                .fixed_decimals(1)
+                .range(0.0..=120.0)
+                .suffix(" pt")
+                .prefix("页边距 "),
+        );
+        ui.add(
+            egui::DragValue::new(&mut self.draft_ui.body_pt)
+                .speed(0.1)
+                .fixed_decimals(1)
+                .range(4.0..=48.0)
+                .suffix(" pt")
+                .prefix("正文 "),
+        );
+        ui.add(
+            egui::DragValue::new(&mut self.draft_ui.heading_pt)
+                .speed(0.1)
+                .fixed_decimals(1)
+                .range(6.0..=96.0)
+                .suffix(" pt")
+                .prefix("标题 "),
+        );
+        ui.add(
+            egui::DragValue::new(&mut self.draft_ui.line_height_permille)
+                .speed(10)
+                .range(1000..=2400)
+                .suffix(" ‰")
+                .prefix("行距 "),
+        );
+        ui.horizontal(|ui| {
+            if ui.button("重新排版").clicked() {
+                let draft = self.engine.draft_mut();
+                draft.margin = length_from_pt(self.draft_ui.margin_pt);
+                draft.body_size = length_from_pt(self.draft_ui.body_pt);
+                draft.heading_size = length_from_pt(self.draft_ui.heading_pt);
+                draft.line_height_permille = self.draft_ui.line_height_permille;
+                match self.engine.relayout() {
+                    Ok(()) => {
+                        self.page = 0;
+                        self.tex = None;
+                        self.tex_key = (usize::MAX, 0, 0);
+                        self.note = Some("已按新参数重排".to_string());
+                    }
+                    Err(e) => {
+                        // 参数非法（MT-2002/5001）：保住旧版面，只报告
+                        self.engine.reset_draft();
+                        self.draft_ui = DraftUi::from_setup(self.engine.draft());
+                        self.note = Some(e);
+                    }
+                }
+            }
+            if ui.button("重置").clicked() {
+                self.draft_ui = DraftUi::from_setup(self.engine.setup());
+            }
+        });
+        ui.separator();
+        // 口径警告（product-boundary.md §0）：PAGE_LAYOUT 是**每页**预算。
+        // 用整份文档的耗时去比 30 ms 会得出「2 页 55 ms = 超预算」的假结论。
+        let pages = self.engine.res().pages.len().max(1) as u64;
+        let per_page = self.engine.layout_ms() / pages;
+        ui.label(format!(
+            "引擎排版：{} ms（{per_page} ms/页）",
+            self.engine.layout_ms()
+        ));
+        ui.label(match budget::check(budget::PAGE_LAYOUT, per_page) {
+            budget::BudgetVerdict::Pass => "预算：通过（每页 ≤ 30 ms）",
+            budget::BudgetVerdict::Exceeded => "预算：超（每页 > 30 ms）",
+        });
+    }
+
+    // ---------------------------------------------------------------- 区域 5：状态栏
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let tokens = *self.theme.tokens();
         egui::Panel::bottom("r5_status").show_inside(ui, |ui| {
-            self.regions_drawn[4] = true;
+            self.regions_drawn[5] = true;
             ui.horizontal_wrapped(|ui| {
-                ui.label(self.status_text());
+                ui.label(egui::RichText::new(self.status_text()).color(tokens.status));
                 if let Some(note) = self.note.clone() {
                     ui.separator();
-                    ui.label(format!("· {note}"));
+                    ui.colored_label(tokens.fg_secondary, format!("· {note}"));
                 }
             });
         });
     }
 
-    // ---------------------------------------------------------------- R3
+    // ---------------------------------------------------------------- 区域 4：底部面板
+
+    /// 底部面板（**默认隐藏**，Ctrl/Cmd+J 展开）：一行状态/日志；v1 不可拖高（spec §2.1）。
+    fn bottom_panel(&mut self, ui: &mut egui::Ui) {
+        let tokens = *self.theme.tokens();
+        egui::Panel::bottom("r4_bottom_panel")
+            .resizable(false)
+            .default_size(96.0)
+            .show_inside(ui, |ui| {
+                self.regions_drawn[4] = true;
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.colored_label(tokens.fg_primary, "输出");
+                    ui.colored_label(tokens.fg_secondary, "Ctrl/Cmd+J 收起");
+                });
+                ui.separator();
+                let line = match self.note.clone() {
+                    Some(note) => note,
+                    None => self.engine.status_text(),
+                };
+                ui.colored_label(tokens.fg_secondary, line);
+            });
+    }
+
+    // ---------------------------------------------------------------- 区域 3：画布
 
     fn canvas_panel(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            self.regions_drawn[2] = true;
+            self.regions_drawn[3] = true;
             let avail = ui.available_size();
             if avail.x < 8.0 || avail.y < 8.0 {
                 return; // 窗口缩到几乎没有：跳过本帧，不重光栅化
@@ -610,7 +961,8 @@ impl MatiaApp {
             }
 
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, egui::Color32::from_gray(96));
+            // 纸张周围底色取主题 `ui.bg.canvas`（纸张本身仍是引擎纹理，主题不改纸色）。
+            painter.rect_filled(rect, 0.0, self.theme.tokens().bg_canvas);
             if let Some(tex) = self.tex.clone() {
                 painter.rect_filled(
                     page_rect.translate(egui::vec2(4.0, 4.0)),
@@ -849,6 +1201,94 @@ impl MatiaApp {
         }
     }
 
+    // ---------------------------------------------------------------- 命令面板浮层
+
+    /// 命令面板（spec §3）：顶部居中浮层，底色/文字/高亮/边框全部取主题 token。
+    ///
+    /// 只画不跑逻辑：过滤/高亮/执行都在 `crate::palette` 与
+    /// [`MatiaApp::execute_palette_selected`]；点击行 = 高亮该行并执行。
+    fn command_palette(&mut self, ui: &mut egui::Ui) {
+        if !self.palette.is_open() {
+            return;
+        }
+        let lang = self.lang;
+        let tokens = *self.theme.tokens();
+        // TextEdit 要 `&mut String`；与状态机比对后再回写，保证"输入变 → 高亮归零"。
+        let mut query = self.palette.query().to_string();
+        let mut clicked: Option<usize> = None;
+        let mut hovered: Option<usize> = None;
+        let area = egui::Area::new(egui::Id::new("command_palette"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 64.0));
+        area.show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(tokens.bg_panel)
+                .stroke(egui::Stroke::new(1.0, tokens.border))
+                .corner_radius(egui::CornerRadius::same(4))
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_min_width(560.0);
+                    let edit = ui.add(egui::TextEdit::singleline(&mut query).hint_text(format!(
+                        "过滤命令…（{} 开/关，Esc 关闭）",
+                        palette::OPEN_SHORTCUT_LABEL
+                    )));
+                    if !edit.has_focus() {
+                        edit.request_focus();
+                    }
+                    ui.separator();
+                    let results = palette::filter_commands(&query, lang);
+                    let selected = self.palette.selected().min(results.len().saturating_sub(1));
+                    if results.is_empty() {
+                        ui.colored_label(tokens.fg_secondary, "没有匹配的命令");
+                    }
+                    for (index, cmd) in results.iter().enumerate() {
+                        let implemented = palette::action_for(cmd) != CommandAction::NotImplemented;
+                        let color = if index == selected {
+                            tokens.accent
+                        } else if implemented {
+                            tokens.fg_primary
+                        } else {
+                            tokens.fg_disabled
+                        };
+                        let title = t(lang, cmd.title_key);
+                        let label = egui::RichText::new(format!("{title}    {}", cmd.id))
+                            .color(color)
+                            .size(14.0);
+                        // 高亮行底色 = `ui.selection`（15% accent）；面板底色 = `ui.bg.panel`。
+                        let row = egui::Button::new(label)
+                            .fill(if index == selected {
+                                tokens.selection
+                            } else {
+                                tokens.bg_panel
+                            })
+                            .stroke(egui::Stroke::NONE)
+                            .min_size(egui::vec2(ui.available_width(), 0.0));
+                        let response = ui.add(row);
+                        if response.hovered() {
+                            hovered = Some(index);
+                        }
+                        if response.clicked() {
+                            clicked = Some(index);
+                        }
+                    }
+                    ui.separator();
+                    ui.colored_label(
+                        tokens.fg_secondary,
+                        "Enter 执行高亮项 · ↑/↓ 移动 · 灰色为占位命令（未实现）",
+                    );
+                });
+        });
+        // 鼠标悬停与键盘高亮是同一个状态（悬停过的行，键盘从它继续移动）。
+        if let Some(index) = clicked.or(hovered) {
+            self.palette.set_selected(index);
+        }
+        if clicked.is_some() {
+            let _ = self.execute_palette_selected();
+        } else {
+            self.palette.set_query(&query);
+        }
+    }
+
     // ---------------------------------------------------------------- 打开对话框
 
     fn open_window(&mut self, ui: &mut egui::Ui) {
@@ -997,6 +1437,16 @@ mod tests {
             max_texture_side: Some(8192),
             ..Default::default()
         };
+        // 键盘事件的修饰键**同时**写进 `RawInput.modifiers`：真实 winit 路径两者一致，
+        // 而壳层的 Ctrl/Cmd+B、Ctrl/Cmd+J 读的是 `i.modifiers`（事件级判定用于 P/Esc）。
+        input.modifiers = events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                egui::Event::Key { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or_default();
         input.events = events;
         let mut out = ctx.run_ui(input, |ui| app.draw(ui));
         painter.paint(ctx, &mut out, 1280, 800);
@@ -1023,7 +1473,8 @@ mod tests {
         assert!(app.last_ink() > 0, "首帧画布必须落墨");
 
         // 第二、三帧：点一下画布拿键盘焦点（焦点 = IME 的隐式开关，§4.3）。
-        let pos = egui::pos2(500.0, 400.0);
+        // 坐标在纸张版心内（6 区布局后画布左界 = 活动栏 48 + 侧栏 240，纸张随可用宽度居中）。
+        let pos = egui::pos2(640.0, 400.0);
         run_frame(
             &ctx,
             &mut app,
@@ -1145,11 +1596,50 @@ mod tests {
         }
         let engine = crate::open_document(&doc.to_string_lossy(), Some(&font.to_string_lossy()))
             .expect("A-10 样张必须能打开");
-        let app = MatiaApp::new(engine, font.to_string_lossy().to_string());
+        let mut app = MatiaApp::new(engine, font.to_string_lossy().to_string());
+        // 测试不读真实 `~/.config/matia/ui.conf`（否则本机配置会让布局/主题断言变环境函数）。
+        app.ui_config = UiConfig::default();
+        app.theme = Theme::for_kind(app.ui_config.theme);
+        app.applied_theme = None;
+        app.ui_conf_path = None;
         let ctx = egui::Context::default();
         MatiaApp::install_context(&ctx, app.engine().font_bytes());
         let painter = crate::headless::FramePainter::new();
         Some((app, ctx, painter))
+    }
+
+    /// 测试用独立 `ui.conf` 路径（临时目录，不碰 HOME；同一进程内用纳秒去重）。
+    fn test_conf_path(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "matia-tv1-app-{tag}-{}-{nanos}.conf",
+            std::process::id()
+        ))
+    }
+
+    /// 把 UI 配置重置成默认值、注入临时 `ui.conf`、进入无头记账模式（动作只计数不落盘）。
+    fn reset_ui(app: &mut MatiaApp, conf: &std::path::Path) {
+        app.ui_config = UiConfig::default();
+        app.theme = Theme::for_kind(app.ui_config.theme);
+        app.applied_theme = None;
+        app.ui_conf_path = Some(conf.to_path_buf());
+        app.dispatch = DispatchCounts::default();
+        app.palette.close();
+        app.record_only_actions = true;
+    }
+
+    /// 一个"按下"的键盘事件（修饰键随事件走，与 winit 一致）。
+    fn key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
     }
 
     /// 拖选是**纯叠层变化**：文档不变 → 不重排、不重光栅化（`tex_key` 与墨像素数都不变），
@@ -1288,5 +1778,409 @@ mod tests {
             last_len,
             "Ctrl/Cmd+End 必须把插入点放到文档最后一个可编辑节点的末尾"
         );
+    }
+
+    /// 6 区布局（S-17）：默认可见性 + Ctrl/Cmd+B / Ctrl/Cmd+J 翻转 + 立即写回 `ui.conf`。
+    #[test]
+    fn test_layout_regions_visibility() {
+        let Some((mut app, ctx, mut painter)) = open_sample() else {
+            return;
+        };
+        let conf = test_conf_path("layout");
+        reset_ui(&mut app, &conf);
+        let res_before = app.engine().res().clone();
+        let layout_ms_before = app.engine().layout_ms();
+
+        // 默认：菜单/活动栏/侧栏/画布/状态栏显示，底部面板**隐藏**（spec §2.1）。
+        assert_eq!(
+            app.regions_visible(),
+            [true, true, true, true, false, true],
+            "默认 6 区可见性必须逐项等于 spec §2.1"
+        );
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        assert_eq!(
+            app.regions_drawn(),
+            [true; 6],
+            "默认布局下 6 个区域都必须被处理（冒烟断言依赖它）"
+        );
+
+        // Ctrl/Cmd+B：折叠侧栏（画布变宽；区域仍被"处理"）。
+        run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![key_event(egui::Key::B, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(
+            app.regions_visible(),
+            [true, true, false, true, false, true],
+            "Ctrl/Cmd+B 之后侧栏必须不可见"
+        );
+        assert_eq!(
+            app.regions_drawn(),
+            [true; 6],
+            "折叠侧栏后其余区域仍必须被处理"
+        );
+        // 布局切换**不重排**：折叠只改可用宽度（页是派生量，spec §2.1 尾注）。
+        assert_eq!(
+            *app.engine().res(),
+            res_before,
+            "Ctrl/Cmd+B 折叠侧栏不得重排（LayoutResult 逐字段不变）"
+        );
+        assert_eq!(
+            app.engine().layout_ms(),
+            layout_ms_before,
+            "Ctrl/Cmd+B 折叠侧栏不得触发排版"
+        );
+
+        // Ctrl/Cmd+J：展开底部面板。
+        run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![key_event(egui::Key::J, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(
+            app.regions_visible(),
+            [true, true, false, true, true, true],
+            "Ctrl/Cmd+J 之后底部面板必须可见"
+        );
+
+        // 折叠状态必须**立即**写回 ui.conf（不是退出时写）。
+        let saved = UiConfig::load(&conf);
+        assert!(!saved.sidebar, "侧栏折叠必须写回 ui.conf");
+        assert!(saved.bottom_panel, "底部面板展开必须写回 ui.conf");
+
+        // 两个开关互相独立：同帧再翻一次必须回到默认可见性。
+        run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![
+                key_event(egui::Key::B, egui::Modifiers::COMMAND),
+                key_event(egui::Key::J, egui::Modifiers::COMMAND),
+            ],
+        );
+        assert_eq!(
+            app.regions_visible(),
+            [true, true, true, true, false, true],
+            "再次 Ctrl/Cmd+B / Ctrl/Cmd+J 必须逐项恢复默认可见性"
+        );
+        assert_eq!(
+            *app.engine().res(),
+            res_before,
+            "Ctrl/Cmd+J 展开底部面板不得重排（LayoutResult 逐字段不变）"
+        );
+        assert_eq!(
+            app.engine().layout_ms(),
+            layout_ms_before,
+            "Ctrl/Cmd+J 展开底部面板不得触发排版"
+        );
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    /// 活动栏 4 个按钮：每个动作都必须被调用一次（打开/导出计数、主题翻转、面板打开）。
+    #[test]
+    fn test_activity_bar_buttons_dispatch() {
+        let Some((mut app, _ctx, _painter)) = open_sample() else {
+            return;
+        };
+        let conf = test_conf_path("activity");
+        reset_ui(&mut app, &conf);
+        assert_eq!(
+            app.dispatch,
+            DispatchCounts::default(),
+            "夹具前提：计数从 0 开始"
+        );
+        assert_eq!(app.ui_config.theme, ThemeKind::Light);
+
+        // 四个按钮各点一次（活动栏按钮 → dispatch_activity 的**同一入口**）。
+        for button in [
+            ActivityButton::Open,
+            ActivityButton::Export,
+            ActivityButton::Theme,
+            ActivityButton::Palette,
+        ] {
+            app.dispatch_activity(button);
+        }
+        assert_eq!(
+            app.dispatch,
+            DispatchCounts {
+                open: 1,
+                export: 1,
+                theme_toggle: 1,
+                palette_open: 1,
+            },
+            "4 个活动栏按钮的动作必须各被调用一次"
+        );
+
+        // 打开/导出动作在无头记账模式下不产生 IO（测试不弹对话框、不写 PDF）。
+        assert!(
+            app.open_dialog.is_none(),
+            "无头记账模式不得真的弹打开对话框"
+        );
+        // 主题按钮：亮 → 暗，token 表整体换成暗色，并立即写回 ui.conf。
+        assert_eq!(
+            app.ui_config.theme,
+            ThemeKind::Dark,
+            "主题按钮必须把亮色翻成暗色"
+        );
+        assert_eq!(
+            app.theme.tokens(),
+            Theme::dark().tokens(),
+            "主题 token 必须整体换成暗色表"
+        );
+        let saved = UiConfig::load(&conf);
+        assert_eq!(saved.theme, ThemeKind::Dark, "主题切换必须立即写回 ui.conf");
+        // 命令面板按钮：面板必须打开。
+        assert!(app.palette.is_open(), "命令面板按钮必须把面板打开");
+
+        // 幂等性：主题再点一次翻回亮色；面板已开时再点不得重复计数。
+        app.dispatch_activity(ActivityButton::Theme);
+        app.dispatch_activity(ActivityButton::Palette);
+        assert_eq!(app.ui_config.theme, ThemeKind::Light);
+        assert_eq!(app.dispatch.theme_toggle, 2, "第二次主题点击必须再计一次");
+        assert_eq!(
+            app.dispatch.palette_open, 1,
+            "面板已展开时再次点按钮不得重复计数"
+        );
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    /// 命令面板：过滤结果内容等式 + Esc 关闭（快捷键走真实事件路径）。
+    #[test]
+    fn test_command_palette_filter_and_escape() {
+        let Some((mut app, ctx, mut painter)) = open_sample() else {
+            return;
+        };
+        let conf = test_conf_path("palette-filter");
+        reset_ui(&mut app, &conf);
+
+        // Ctrl/Cmd+Shift+P 打开（事件级判定：修饰键语义完整）。
+        let open_mods = egui::Modifiers {
+            command: true,
+            shift: true,
+            ..egui::Modifiers::NONE
+        };
+        run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![key_event(egui::Key::P, open_mods)],
+        );
+        assert!(app.palette.is_open(), "Ctrl/Cmd+Shift+P 必须打开命令面板");
+        assert_eq!(app.dispatch.palette_open, 1, "快捷键打开也要计数");
+
+        // 过滤"导出"：结果内容**逐项**等于 [file.export.pdf]（不是"数量 > 0"）。
+        app.palette.set_query("导出");
+        let got: Vec<&str> = app.palette.results(app.lang).iter().map(|c| c.id).collect();
+        assert_eq!(
+            got,
+            vec!["file.export.pdf"],
+            "过滤\"导出\"的结果内容必须逐项等于 [file.export.pdf]"
+        );
+
+        // 大小写不敏感的 id/标题过滤："PDF" 与 "pdf" 结果相同。
+        app.palette.set_query("PDF");
+        let upper: Vec<&str> = app.palette.results(app.lang).iter().map(|c| c.id).collect();
+        app.palette.set_query("pdf");
+        let lower: Vec<&str> = app.palette.results(app.lang).iter().map(|c| c.id).collect();
+        assert_eq!(upper, lower, "过滤必须大小写不敏感");
+        assert_eq!(upper, vec!["file.export.pdf"]);
+
+        // 空输入 = 前 12 条（已实现 2 条 + registry 前 10 条，顺序确定）。
+        app.palette.set_query("");
+        let first12: Vec<&str> = app.palette.results(app.lang).iter().map(|c| c.id).collect();
+        assert_eq!(first12.len(), 12, "空输入必须正好 12 条");
+        assert_eq!(
+            &first12[..3],
+            &["file.open", "file.export.pdf", "file.cmd00"],
+            "前 3 条必须是已实现 2 条 + registry 首条"
+        );
+
+        // Esc 关闭（真实键盘事件路径，不是直接调 close）。
+        run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![key_event(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert!(!app.palette.is_open(), "Esc 必须关闭命令面板");
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    /// 命令面板执行：只有已实现命令真的执行；占位命令不执行、给出逐字提示。
+    #[test]
+    fn test_command_palette_execute_implemented_only() {
+        use crate::palette::{CommandAction, NOT_IMPLEMENTED_NOTICE};
+
+        let Some((mut app, _ctx, _painter)) = open_sample() else {
+            return;
+        };
+        let conf = test_conf_path("palette-exec");
+        reset_ui(&mut app, &conf);
+
+        // file.export.pdf → ExportPdf 动作计数 +1。
+        app.open_command_palette();
+        app.palette.set_query("导出");
+        app.palette.set_selected(0);
+        let action = app.execute_palette_selected();
+        assert_eq!(
+            action,
+            Some(CommandAction::ExportPdf),
+            "高亮 file.export.pdf 必须解析成 ExportPdf"
+        );
+        assert_eq!(
+            app.dispatch.export, 1,
+            "file.export.pdf 的导出动作计数必须 +1"
+        );
+        assert!(!app.palette.is_open(), "执行后面板必须关闭");
+
+        // file.open → OpenDocument 动作计数 +1。
+        app.open_command_palette();
+        app.palette.set_query("file.open");
+        let open_cmd = app
+            .palette
+            .selected_command(app.lang)
+            .expect("file.open 必须在候选里");
+        assert_eq!(open_cmd.id, "file.open");
+        assert_eq!(
+            app.execute_palette_selected(),
+            Some(CommandAction::OpenDocument)
+        );
+        assert_eq!(app.dispatch.open, 1, "file.open 的打开动作计数必须 +1");
+
+        // 占位命令（file.cmd00）→ 不执行任何已实现动作，提示逐字相等。
+        app.open_command_palette();
+        app.palette.set_query("file.cmd00");
+        let placeholder = app
+            .palette
+            .selected_command(app.lang)
+            .expect("file.cmd00 必须在候选里");
+        assert_eq!(placeholder.id, "file.cmd00");
+        let action = app.execute_palette_selected();
+        assert_eq!(
+            action,
+            Some(CommandAction::NotImplemented),
+            "占位命令必须解析成 NotImplemented"
+        );
+        assert_eq!(app.dispatch.export, 1, "占位命令不得执行导出动作");
+        assert_eq!(app.dispatch.open, 1, "占位命令不得执行打开动作");
+        assert_eq!(
+            app.note.as_deref(),
+            Some(NOT_IMPLEMENTED_NOTICE),
+            "占位命令的提示必须逐字等于常量"
+        );
+        assert_eq!(
+            app.note.as_deref(),
+            Some("未实现（占位命令）"),
+            "占位命令的提示必须逐字等于\"未实现（占位命令）\""
+        );
+        assert!(
+            !app.palette.is_open(),
+            "占位命令也必须关闭面板（不静默失败）"
+        );
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    /// **负控制**（spec §4）：亮/暗切换只改界面 chrome，**不重排、不重光栅化纸面**。
+    ///
+    /// 判据：引擎纹理键 `tex_key`、画布墨像素数、`LayoutResult`（逐字段 `PartialEq`）、
+    /// 排版耗时四项在切换前后全部不变；同时断言 chrome 颜色**真的**换了
+    /// （否则"不变"可能只是主题没生效）。
+    #[test]
+    fn test_theme_switch_does_not_rerasterize_paper() {
+        let Some((mut app, ctx, mut painter)) = open_sample() else {
+            return;
+        };
+        let conf = test_conf_path("theme-negative");
+        reset_ui(&mut app, &conf);
+
+        // 预热三帧：egui 的可调面板尺寸在首帧后才稳定（与拖选测试同口径），
+        // 并且让亮色主题完成第一次 apply。
+        for _ in 0..3 {
+            run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        }
+        assert!(app.last_ink() > 0, "预热帧画布必须落墨");
+        assert_eq!(app.applied_theme, Some(ThemeKind::Light));
+        let tex_key_before = app.tex_key;
+        let ink_before = app.last_ink();
+        let res_before = app.engine().res().clone();
+        let setup_before = *app.engine().setup();
+        let layout_ms_before = app.engine().layout_ms();
+
+        // 同一条件下先量一帧"不换主题"的基线帧，再量切换后的首帧（公平对比）。
+        let t_base = std::time::Instant::now();
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        let baseline_frame_ms = t_base.elapsed().as_secs_f64() * 1000.0;
+
+        // 亮 → 暗：只换 token 表，不该碰引擎。
+        let t_apply = std::time::Instant::now();
+        app.dispatch_activity(ActivityButton::Theme);
+        let apply_ms = t_apply.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(app.ui_config.theme, ThemeKind::Dark);
+        let t0 = std::time::Instant::now();
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        let switch_frame_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        eprintln!(
+            "主题切换实测：dispatch/apply {apply_ms:.3} ms；切换后首帧 {switch_frame_ms:.1} ms vs 基线帧 {baseline_frame_ms:.1} ms（同为整帧 chrome 重绘；不重排/不重光栅化纸面）"
+        );
+
+        // 纸面：纹理键、墨像素数、LayoutResult、页面设置、排版耗时逐项不变。
+        assert_eq!(
+            app.tex_key, tex_key_before,
+            "主题切换不得换纸纹理（tex_key 不变）"
+        );
+        assert_eq!(
+            app.last_ink(),
+            ink_before,
+            "主题切换不得重光栅化纸面（墨像素数不变）"
+        );
+        assert_eq!(
+            *app.engine().res(),
+            res_before,
+            "主题切换不得重排（LayoutResult 逐字段不变）"
+        );
+        assert_eq!(
+            *app.engine().setup(),
+            setup_before,
+            "主题切换不得改页面设置"
+        );
+        assert_eq!(
+            app.engine().layout_ms(),
+            layout_ms_before,
+            "主题切换不得触发排版（layout_ms 不变）"
+        );
+        // chrome：确实换成暗色（不是"主题没生效所以没变化"）。
+        assert_eq!(app.applied_theme, Some(ThemeKind::Dark));
+        assert_eq!(
+            ctx.global_style().visuals.panel_fill,
+            Theme::dark().tokens().bg_panel,
+            "暗色主题必须真的落到 egui chrome（panel_fill = ui.bg.panel）"
+        );
+        assert_eq!(
+            ctx.global_style().visuals.window_fill,
+            Theme::dark().tokens().bg_window,
+            "暗色主题必须真的落到 egui chrome（window_fill = ui.bg.window）"
+        );
+
+        // 暗 → 亮：再验一次（不是"第一次切换恰好没触发"）。
+        app.dispatch_activity(ActivityButton::Theme);
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        assert_eq!(app.tex_key, tex_key_before, "切回亮色也不得换纸纹理");
+        assert_eq!(app.last_ink(), ink_before, "切回亮色也不得重光栅化纸面");
+        assert_eq!(
+            *app.engine().res(),
+            res_before,
+            "切回亮色也不得重排（LayoutResult 逐字段不变）"
+        );
+        assert_eq!(app.applied_theme, Some(ThemeKind::Light));
+        assert_eq!(
+            ctx.global_style().visuals.panel_fill,
+            Theme::light().tokens().bg_panel
+        );
+        let _ = std::fs::remove_file(&conf);
     }
 }
