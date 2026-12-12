@@ -68,14 +68,28 @@ integrate_one() {
   say "候选 $br"
   note "基线 $MAIN = $(g rev-parse --short "$MAIN")"
 
-  if ! git -C "$tmp/wt" merge --no-ff --no-edit "$br" >"$tmp/merge.log" 2>&1; then
-    bad "合并冲突，退回候选（main 未动）"
-    sed -n '1,8p' "$tmp/merge.log" | sed 's/^/     /'
-    git -C "$tmp/wt" merge --abort >/dev/null 2>&1
-    g worktree remove --force "$tmp/wt" >/dev/null 2>&1; rm -rf "$tmp"
-    return 1
+  # 能快进就快进（保持线性历史）；有分叉才造合并提交，且消息写清来源。
+  # 本仓历史一直是线性的，队列不该只为了"记录"而引入分叉。
+  local cand_subj cand_sha
+  cand_subj="$(g log -1 --format='%s' "$br")"
+  cand_sha="$(g rev-parse --short "$br")"
+  if g merge-base --is-ancestor "$MAIN" "$br"; then
+    if ! git -C "$tmp/wt" merge --ff-only "$br" >"$tmp/merge.log" 2>&1; then
+      bad "快进失败，退回候选（main 未动）"; tail -5 "$tmp/merge.log" | sed 's/^/     /'
+      g worktree remove --force "$tmp/wt" >/dev/null 2>&1; rm -rf "$tmp"; return 1
+    fi
+    ok "快进（无分叉）：$(git -C "$tmp/wt" log -1 --format='%h %s')"
+  else
+    if ! git -C "$tmp/wt" merge --no-ff -m "Merge $br ($cand_sha): $cand_subj" "$br" \
+         >"$tmp/merge.log" 2>&1; then
+      bad "合并冲突，退回候选（main 未动）"
+      sed -n '1,8p' "$tmp/merge.log" | sed 's/^/     /'
+      git -C "$tmp/wt" merge --abort >/dev/null 2>&1
+      g worktree remove --force "$tmp/wt" >/dev/null 2>&1; rm -rf "$tmp"
+      return 1
+    fi
+    ok "合并干净（有分叉，造合并提交）：$(git -C "$tmp/wt" log -1 --format='%h %s')"
   fi
-  ok "合并干净：$(git -C "$tmp/wt" log -1 --format='%h %s')"
   merge_sha="$(git -C "$tmp/wt" rev-parse HEAD)"
 
   note "在集成树跑全门：${GATES}（target=${TGT}）"
@@ -100,7 +114,8 @@ integrate_one() {
     if g merge --ff-only "$merge_sha" >/dev/null 2>&1; then
       ok "已落地 $MAIN → $(g rev-parse --short "$MAIN")"
     else
-      bad "快进失败（main 在集成期间被改动？）。用 git merge --ff-only $merge_sha 手工收口"
+      bad "快进失败：main 在集成期间被改动，或工作树有冲突的未提交改动"
+      note "候选已通过全门，合并结果 sha=$merge_sha；清理干净后 git merge --ff-only $merge_sha 收口"
       g worktree remove --force "$tmp/wt" >/dev/null 2>&1; rm -rf "$tmp"
       return 1
     fi
@@ -116,6 +131,17 @@ integrate_one() {
 }
 
 cmd_land() {
+  # preflight：队列的前提是「主干树是干净的」。脏树会让 --ff-only 在最后一步才失败，
+  # 白跑一整轮全门（实测 19–32s），且错误信息会误指向"main 被并发改动"。
+  local dirty_n
+  dirty_n="$(g status --porcelain | wc -l | tr -d ' ')"
+  if [ "${dirty_n:-0}" -ne 0 ] && [ "${MATIA_ALLOW_DIRTY:-0}" != "1" ]; then
+    bad "主干树有 $dirty_n 个未提交改动，队列拒绝运行（green main 的前提是干净树）"
+    g status --porcelain | head -8 | sed 's/^/     /'
+    note "处置：git stash / 提交到候选分支 / 或明确知道后果时 MATIA_ALLOW_DIRTY=1"
+    return 2
+  fi
+
   local dry=0 brs=""
   for a in "$@"; do
     case "$a" in
@@ -152,7 +178,7 @@ cmd_land() {
 # 门禁脚本必须有负控制（AGENTS.md）：证明它真的能挡，也真的能落。
 cmd_selftest() {
   local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/matia-integ-selftest.XXXXXX")"
-  say "selftest 1/2：门绿 → 必须落地"
+  say "selftest 1/4：门绿 → 必须落地"
   local A="$tmp/green"; mkdir -p "$A"
   (
     cd "$A" || exit 1
@@ -179,7 +205,7 @@ cmd_selftest() {
     bad "门绿却没落地（false negative）"; sed 's/^/     /' "$tmp/a.log"; exit 1
   fi
 
-  say "selftest 2/2：门红 → 必须挡住，且 main 不动"
+  say "selftest 2/4：门红 → 必须挡住，且 main 不动"
   local B="$tmp/red"; mkdir -p "$B"
   (
     cd "$B" || exit 1
@@ -205,7 +231,7 @@ cmd_selftest() {
     bad "挡了但 main 还是动了"; exit 1
   fi
 
-  say "selftest 3/3：合并冲突 → 必须退回"
+  say "selftest 3/4：合并冲突 → 必须退回"
   local C="$tmp/conflict"; mkdir -p "$C"
   (
     cd "$C" || exit 1
@@ -229,6 +255,33 @@ cmd_selftest() {
     ok "冲突 → 已退回，main 未动"
   else
     bad "冲突后 main 被改动"; exit 1
+  fi
+
+  say "selftest 4/4：有分叉但干净合并 → 必须落地，且历史仍是两条父提交"
+  local D="$tmp/diverge"; mkdir -p "$D"
+  (
+    cd "$D" || exit 1
+    git init -q -b main .
+    git config user.email t@t; git config user.name t
+    printf '#!/usr/bin/env bash\nexit 0\n' > gate.sh
+    printf 'base\n' > a.txt; printf 'base\n' > b.txt
+    git add -A; git commit -qm "init"
+    git worktree add -q -b w4/work wt-w4 main
+    ( cd wt-w4 && printf 'branch\n' > b.txt && git add -A && git commit -qm "分支改 b" )
+    git worktree remove --force wt-w4
+    printf 'main\n' > a.txt; git add -A; git commit -qm "主干改 a"
+  ) || die "selftest 构造失败（分叉例）"
+  if MATIA_REPO="$D" MATIA_GATES_CMD="bash gate.sh" MATIA_INTEG_TARGET="$tmp/tD" \
+     bash "$0" land w4/work >"$tmp/d.log" 2>&1; then
+    local parents
+    parents="$(git -C "$D" rev-list --parents -n1 main | wc -w | tr -d ' ')"
+    if [ "$parents" = "3" ]; then
+      ok "分叉 → 已落地为合并提交（2 个父）"
+    else
+      bad "落地了但没产生合并提交（父数=$((parents - 1))）"; exit 1
+    fi
+  else
+    bad "干净分叉却没能落地"; sed 's/^/     /' "$tmp/d.log"; exit 1
   fi
 
   rm -rf "$tmp"
