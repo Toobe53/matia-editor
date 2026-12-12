@@ -284,6 +284,24 @@ pub struct GlyphBox {
     pub advance: Length,
     /// 字号
     pub size: Length,
+    /// 本字形所属**簇**在**块文本**中的字节起点（含）。
+    ///
+    /// 块文本 = `paragraphs_indexed` 的第 3 项（聚合块是"子节点 text 用空格拼接"后的串），
+    /// **不是** `Node.text`：两者在聚合块上不同（编辑层规格 §3.4——直接按节点写回会把
+    /// 子节点文本整段吃掉）。来源是 `line::Token::cluster_start`，在
+    /// `layout::build::place_line` 的落点处一并带走。
+    ///
+    /// 为什么必须落在 `GlyphBox` 上（而不是事后用 `ch` 反查）：一个簇可以是一个字形覆盖
+    /// 多个码点（连字）、也可以是多个字形同一簇（阿语 `لا`），还可以在字体缺字处**没有**
+    /// 对应字形——`ch` 反查三种情况都会错位（编辑层规格 §2.1 的三条理由）。
+    ///
+    /// 用 `u32` 而不是 `usize`：单块文本 > 4 GiB 不在排版设计范围内，`usize` 在这里没有
+    /// 语义收益，只会让每字形的排版元数据变宽。
+    pub cluster_start: u32,
+    /// 簇的字节终点（**不含**）。**不变量**：`cluster_start < cluster_end`，两端都是块文本
+    /// 的 UTF-8 字符边界；多字形簇（阿语 lam-alef）的每个字形共享同一对区间，
+    /// 同一簇内任意字形对编辑层的答案必须相同（编辑层规格 §2.4-c）。
+    pub cluster_end: u32,
 }
 
 /// 一行：字形序列（已定位）。
@@ -342,6 +360,24 @@ pub struct Block {
     /// 渲染器**不读**本字段（PDF/HTML/SVG 只按 `Line::baseline` 落笔），
     /// 所以修正语义不改变任何产物字节；浮动体/表格居中/跨页续接才是它的消费者。
     pub top: Length,
+    /// 该块字号的 hhea ascent（1/1000 pt，向上为正）。来源是 pass 1 的 `KindMetrics`
+    /// （`layout/build.rs`），pass 2 只把它穿到 `Block` 上，零额外计算。
+    ///
+    /// 消费者是编辑层：`hit_test` 的输入签名里**没有字体**（编辑层规格 §2.2），没有
+    /// `ascent`/`descent` 就无法把"点击的 y"归到某一行（只能用相邻 baseline 中点凑，
+    /// 块首/块尾与段后距处必然猜错）。渲染器同样不读它（与 `top` 同）。
+    pub ascent: Length,
+    /// 该块字号的 hhea descent（**正数**，1/1000 pt）。与 [`Block::ascent`] 同源。
+    ///
+    /// 行带的下半边界 = `行基线 + descent`；与 `ascent` 一起把一行在纵向上的可点击区间
+    /// 与分页判据（`stack.rs::line_bottom`）钉成同一个口径。
+    pub descent: Length,
+    /// 该块的行距（1/1000 pt）= `max(line_height_permille × 字号, ascent + descent)`
+    /// （STD-T16，唯一实现在 `layout::line_pitch_at`）。来源 `KindMetrics::pitch`。
+    ///
+    /// 消费者是编辑层：Up/Down 键的"视觉行"移动按 `baseline ± pitch` 推（编辑层规格 §3.7），
+    /// 没有它就只能从行序列里反推，跨片段时必然差一行。
+    pub pitch: Length,
 }
 
 /// 演示版排版：**一块一屏**（`docs/dev/dual-layout.md` §3）。

@@ -622,6 +622,12 @@ fn place_line(
                         baseline: Length::ZERO - tok.y_offset,
                         advance: tok.adv,
                         size: tok.size,
+                        // T-E1：簇区间从 Token 原样带到 GlyphBox（编辑层 hit_test 的唯一依据）。
+                        // `Token` 用 usize 是 `str` 切片的自然单位；这里按规格收窄成 u32。
+                        // 收窄是**设计内**的：块文本 > 4 GiB 时排版早就撞上其它预算，
+                        // 且 `LayoutResult` 的每字形元数据要跨端逐字节稳定，不用 usize。
+                        cluster_start: tok.cluster_start as u32,
+                        cluster_end: tok.cluster_end as u32,
                     });
                     // 只有 advance 推进笔位：行宽因此与 offset 无关
                     x += tok.adv;

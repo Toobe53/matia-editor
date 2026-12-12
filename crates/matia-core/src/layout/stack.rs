@@ -72,6 +72,12 @@ struct Placement {
     /// 决定，孤寡行回退把片段前几行摘掉时，顶自然跟着走，不需要额外回滚逻辑。
     /// 语义与取值理由见 [`Block::top`]。
     top: Length,
+    /// 该块字号的 hhea ascent（来自 pass 1 的 `KindMetrics`，本 pass 只是穿）
+    ascent: Length,
+    /// 该块字号的 hhea descent（正数；同上）
+    descent: Length,
+    /// 该块的行距（`line_pitch`；同上）
+    pitch: Length,
     /// 该行基线（已贴网格）
     baseline: Length,
     /// 该行是新页的第一行
@@ -205,6 +211,10 @@ fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Resu
                 // 行框顶 = 基线 − ascent：**页内绝对坐标**，与游标、页号、片段号无关。
                 // 这就是 `Block::top` 的唯一来源（旧实现存的是 `frag_top`=游标值）。
                 top: baseline - m.ascent,
+                // 编辑层要的三项纵向度量（T-E1）：pass 1 已算好，pass 2 只跟着行走。
+                ascent: m.ascent,
+                descent: m.descent,
+                pitch: m.pitch,
                 baseline,
                 page_break: at_page_start,
             });
@@ -285,6 +295,11 @@ fn materialize(blocks: Vec<BuiltBlock>, plan: Vec<Placement>, grid: Grid) -> (Ve
                 // `p` 是落进本片段的**第一行**（孤寡行回退已把被撤的行从计划里摘掉），
                 // 所以它的 `top` 天然就是片段顶，不会残留"被撤回那行"的顶。
                 top: p.top,
+                // 片段内所有行的度量同属一个块（计划里每一行都从同一个 `KindMetrics` 来），
+                // 取首行的三份即可；片段分页不改变块字号/行距。
+                ascent: p.ascent,
+                descent: p.descent,
+                pitch: p.pitch,
                 lines: Vec::new(),
             });
         }
@@ -324,6 +339,12 @@ struct Fragment {
     fragment: u16,
     /// 片段顶（= 片段首行的行框顶，页内绝对坐标；语义见 [`Block::top`]）
     top: Length,
+    /// 该块字号的 hhea ascent（页面块的纵向度量来源，T-E1）
+    ascent: Length,
+    /// 该块字号的 hhea descent（正数；同上）
+    descent: Length,
+    /// 该块的行距（同上）
+    pitch: Length,
     /// 已收进来的行
     lines: Vec<Line>,
 }
@@ -338,6 +359,9 @@ fn close_fragment(page: &mut Page, frag: &mut Option<Fragment>) {
                 kind: f.kind,
                 lines: f.lines,
                 top: f.top,
+                ascent: f.ascent,
+                descent: f.descent,
+                pitch: f.pitch,
             });
         }
     }
