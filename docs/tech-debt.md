@@ -112,3 +112,18 @@
 
 **验收**：`matia build bench/b1-stress-book/book.mta` 现在必须报 `MT-1003`（因为含 table/math），
 而不是输出一个 798 字节的骨架 PDF。
+
+
+## TD-13（开放，2026-12-12 由 A-02 接线暴露）
+
+**`matia verify --check rules` 只读 canonical 的文本与 id，读不到 `content.json` 的风格属性。**
+
+| 项 | 现状 |
+|---|---|
+| `rule_heading_style` | 输入（实际/期望字号）在语义树里**不存在**：字号是排版层的 `PageSetup.heading_size`，`content.json` 的 Heading props 只有 `level` |
+| 现在的处理 | 由调用方给 `--heading-size` / `--template-heading-size`；缺任一个就打印「跳过（字号在排版层，语义树不带）」**而不是假装通过** |
+| `rule_ref_order` | 已可从 id 约定（`ref-0007`）推导，无缺口 |
+
+**待规格落地后再加读取路径**：`content.json` 的风格属性（字号/行距/缩进）一旦定稿，
+`verify` 就该直接从 props 取 `rule_heading_style` 的两个输入，不再需要 CLI 参数。
+模板表（`jiaofu-a4-math` → 16pt）同属 U-01..U-05 那类"需先补规格"，不在此处发明。
