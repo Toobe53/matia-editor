@@ -2,6 +2,8 @@
 
 - [ ] 章标题字号不符时报 error（test_verify_rule_heading_style）
 - [ ] 参考文献顺序错误时报 error（test_verify_rule_ref_order）
+- [ ] 引用编号按首次出现去重保序，倒序序列报 error（test_verify_citation_ids_keep_first_occurrence_order）
+- [ ] 引用顺序递增通过，且无 `ref-` 节点时不误报（test_verify_citation_ids_ascending_passes）
 - [ ] 错误码编号稳定且唯一（test_error_codes_are_stable_and_unique）
 - [ ] 错误展示含编号与类别（test_error_display_contains_code）
 - [ ] 错误分类分组正确（test_error_category_keys）
