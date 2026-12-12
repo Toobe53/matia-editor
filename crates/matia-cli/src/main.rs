@@ -5,7 +5,6 @@
 //! 子命令：`build` / `dump-doc` / `verify` / `bench-check` / `gates`
 
 #![deny(unsafe_code)] // 开发规范 §8：默认禁止 unsafe（FFI 层除外）
-mod pdfwrite;
 mod zipread;
 
 use std::process::ExitCode;
@@ -50,10 +49,29 @@ fn cmd_build(args: &[String]) -> ExitCode {
     let (input, output) = match parse_io(args) {
         Some(v) => v,
         None => {
-            eprintln!("用法：matia build <book.mta> -o <out.pdf>");
+            eprintln!("用法：matia build <book.mta> -o <out.pdf> [--font <otf>] [--size 10.5]");
             return ExitCode::from(2);
         }
     };
+    let mut font_path = None;
+    let mut size_pt = 10.5f64;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--font" => {
+                font_path = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--size" => {
+                size_pt = args
+                    .get(i + 1)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(size_pt);
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
     let bytes = match std::fs::read(&input) {
         Ok(b) => b,
         Err(e) => {
@@ -85,14 +103,75 @@ fn cmd_build(args: &[String]) -> ExitCode {
         eprintln!("这是规范要求的行为：拒绝打开，而不是丢掉排不出来的内容。");
         return ExitCode::FAILURE;
     }
-    let body = [
-        "skeleton build：真实排版在 M1 实现".to_string(),
-        format!("input: {}", short(&input)),
-        format!("bytes: {}", bytes.len()),
-        format!("engine: {}", matia_core::ENGINE_VERSION),
-    ];
-    let body_refs: Vec<&str> = body.iter().map(|s| s.as_str()).collect();
-    let pdf = pdfwrite::one_page_pdf(&title, &body_refs);
+    // ---------- 真实排版主路径（A-10）：语义树 → layout → 导出器注册表 ----------
+    let canonical = match zipread::read_entry(&bytes, "content.canonical") {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("MT-1001 无法读取 content.canonical：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let canonical = String::from_utf8_lossy(&canonical).into_owned();
+    let tree = match matia_core::doc::Tree::from_canonical(&canonical) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let font_path = font_path.unwrap_or_else(|| "assets/fonts/SourceHanSerifSC-Regular.otf".into());
+    let font_bytes = match std::fs::read(&font_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("MT-3001 读不到字体 {font_path}：{e}");
+            eprintln!("  用 --font <otf> 指定；默认路径相对当前目录（仓根 assets/fonts/）");
+            return ExitCode::FAILURE;
+        }
+    };
+    let font = match skrifa::FontRef::new(&font_bytes) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("MT-3001 字体解析失败：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut setup = matia_core::layout::PageSetup::a4_default();
+    setup.body_size = matia_core::geom::Length::from_milli((size_pt * 1000.0) as i32);
+    let res = matia_core::layout::layout(&tree, &font, &setup);
+    if res.pages.is_empty() {
+        eprintln!("MT-2002 排版结果为空：文档没有任何可排入页面的内容");
+        return ExitCode::FAILURE;
+    }
+
+    let stem = std::path::Path::new(&output)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "doc".into());
+    let registry = matia_core::render::registry::Registry::with_builtin();
+    let opts = matia_core::render::registry::ExportOpts::new(stem);
+    let need = matia_core::render::registry::Capabilities {
+        tables: false,
+        columns: false,
+        math: false,
+        floats: false,
+        text_layer: false,
+        animation: false,
+    };
+    let pdf = match registry.export(
+        matia_core::render::registry::ExporterId::Pdf,
+        &res,
+        &font,
+        &opts,
+        &need,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("MT-4001 导出 PDF 失败：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
     if let Some(dir) = std::path::Path::new(&output).parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -100,7 +179,16 @@ fn cmd_build(args: &[String]) -> ExitCode {
         eprintln!("MT-4001 写出 PDF 失败：{e}");
         return ExitCode::FAILURE;
     }
-    println!("已导出 {}（{} 字节）", output, pdf.len());
+    let blocks: usize = res.pages.iter().map(|p| p.blocks.len()).sum();
+    println!(
+        "已导出 {}（{} 页 / {} 块 / {} 字形 / {} 字节）",
+        output,
+        res.pages.len(),
+        blocks,
+        res.glyph_count,
+        pdf.len()
+    );
+    println!("  title: {title}");
     ExitCode::SUCCESS
 }
 
@@ -816,9 +904,4 @@ fn extract_json_str(json: &[u8], key: &str) -> Option<String> {
     let rest = &rest[start..];
     let end = rest.find('"')?;
     Some(rest[..end].to_string())
-}
-
-fn short(p: &str) -> String {
-    let b = p.rsplit('/').next().unwrap_or(p);
-    b.to_string()
 }
