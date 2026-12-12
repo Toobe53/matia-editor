@@ -16,6 +16,7 @@
 
 pub(crate) mod build;
 pub(crate) mod stack;
+pub(crate) mod table;
 
 use crate::doc::{NodeProps, Tree};
 use crate::geom::Length;
@@ -735,6 +736,12 @@ pub(crate) enum BuiltItem {
     /// 定高盒：**不产行**，只占 `height`
     Fixed(FixedBox),
     /// 表盒
+    ///
+    /// T-015 采用**行块策略**（一张表 = 一个多行行盒，一行 = 一个表行，见
+    /// `layout/table.rs::to_built_block`），因此 pass 1 不构造本变体：`Flow::Table`
+    /// 在 `build_flows_inner` 里直接转成 `BuiltItem::Lines`。变体本身保留为
+    /// `PageItem::TableSlice` 通道的将来入口（框线/合并在行盒策略下画不出来）。
+    #[allow(dead_code)]
     Table(TableBox),
     /// 浮动体（**不进正文流**，由 pass 2 放到页边）
     Float(FloatBox),
@@ -791,27 +798,33 @@ pub(crate) struct FloatBox {
 /// 表格的一行（spec §6.1）：行高 = max(该行单元格高)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TableRowBox {
-    /// 本行单元格
+    /// 本行单元格（列数 == [`TableBox::widths`] 的长度；缺列补空单元格）
     pub(crate) cells: Vec<TableCellBox>,
-    /// 行高
+    /// 行高 = max(单元格行高, 表格最小行高)
     pub(crate) height: Length,
 }
 
-/// 表格的一个单元格（spec §6.1）：内容可多段（行盒/定高盒；嵌套表 M2 前禁止）。
+/// 表格的一个单元格（T-015 v1）：**单行文本 + 已定位字形**。
+///
+/// v1 的明确范围：单元格不换行、不支持 `colspan`/`rowspan`（跨页表也不允许 rowspan，
+/// 见 `engine-capability-spec.md` §1.3 的 TableCell 行），因此结构里没有 span 字段——
+/// 那是后续任务的行为变更，不是遗漏。单元格内多段（行内样式）与嵌套表 M2 前不做。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TableCellBox {
-    /// 单元格内容（可多段）
-    pub(crate) content: Vec<BuiltItem>,
-    /// 跨列数（≥ 1）
-    pub(crate) colspan: u16,
-    /// 跨行数（≥ 1）
-    pub(crate) rowspan: u16,
+    /// 单元格左边缘（版心内绝对 x，1/1000pt）
+    pub(crate) x: Length,
+    /// 列宽（含右侧留白；`Σ width == setup.content_width()` 由列宽算法保证）
+    pub(crate) width: Length,
+    /// 单元格文本（单行；空单元格为空串）
+    pub(crate) text: String,
+    /// 已定位字形（x 已含单元格的 `x` 偏移；baseline 由 pass 2 统一覆写）
+    pub(crate) glyphs: Vec<GlyphBox>,
 }
 
-/// 表盒（spec §6.1）：行盒的二维数组 + 列宽 + 表头行数 + 表题。
+/// 表盒（spec §6.1 / T-015）：行盒的二维数组 + 列宽 + 表头行数。
 ///
-/// **本轮只给最小可用形状**：列宽算法、切片与渲染属 T-015。`caption` 是首片前
-/// 独立成盒的表题（`BuiltBlock`），`header_rows` 供跨页重印。
+/// **v1 形状**：`caption`/`TableCaption`/`TableNote` 明确不做（范围外，见 T-015 任务书）。
+/// 列宽算法在 [`table::column_widths`]，跨页切片在 [`stack`] 的分页循环里（行块策略）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TableBox {
     /// 稳定 id
@@ -820,10 +833,8 @@ pub(crate) struct TableBox {
     pub(crate) rows: Vec<TableRowBox>,
     /// 每列宽（已按版心归一；`sum(widths) == setup.content_width()` 由 T-015 保证）
     pub(crate) widths: Vec<Length>,
-    /// 表头行数（跨页重印用）
+    /// 表头行数（跨页重印用；v1 只有 0 或 1：≥2 行时第一行是表头）
     pub(crate) header_rows: u16,
-    /// 表题（首片前独立成盒）
-    pub(crate) caption: Option<Box<crate::layout::build::BuiltBlock>>,
 }
 
 /// pass 2 需要的**全部**盒信息（spec §6.2）：加任何新盒类型都必须实现它。
@@ -908,29 +919,41 @@ pub(crate) fn paragraphs(tree: &Tree) -> Vec<(BlockKind, String)> {
 /// 两处会一起变 —— 这正是 R-02 想要的效果（壳不会再静默错位）。
 pub(crate) fn paragraphs_indexed(tree: &Tree) -> Vec<(usize, BlockKind, String)> {
     let mut out = Vec::new();
-    for (i, n) in tree.nodes.iter().enumerate() {
-        if !is_layout_candidate(&n.kind) {
-            continue;
+    for i in 0..tree.nodes.len() {
+        if let Some((kind, text)) = node_block(tree, i) {
+            out.push((i, kind, text));
         }
-        let kind = BlockKind::from_props(n.props.heading_level, n.kind == "Heading");
-        // 直接文本，或聚合子节点的 text（v3 起节点自带 text）
-        let mut text = n.text.clone();
-        if text.is_empty() {
-            for c in &tree.nodes {
-                if c.parent == Some(i) && !c.text.is_empty() {
-                    if !text.is_empty() {
-                        text.push(' ');
-                    }
-                    text.push_str(&c.text);
-                }
-            }
-        }
-        if text.is_empty() {
-            continue; // 空节点不入排版（PRD §7.1：空章节不产生空行）
-        }
-        out.push((i, kind, text));
     }
     out
+}
+
+/// 单个节点 → 一个排版块 `(BlockKind, 文本)`；不参与排版返回 `None`。
+///
+/// 这是 [`paragraphs_indexed`] 四条规则的**唯一实现**（候选类型 / 子节点文本聚合 /
+/// 空文本不入排版 / 标题层级），抽出来给 [`flows_styled`] 复用——文本块与表格混排时
+/// 两边的过滤规则不能各写一份（否则表格文档与纯文本文档会对同一节点给出不同答案）。
+pub(crate) fn node_block(tree: &Tree, i: usize) -> Option<(BlockKind, String)> {
+    let n = tree.nodes.get(i)?;
+    if !is_layout_candidate(&n.kind) {
+        return None;
+    }
+    let kind = BlockKind::from_props(n.props.heading_level, n.kind == "Heading");
+    // 直接文本，或聚合子节点的 text（v3 起节点自带 text）
+    let mut text = n.text.clone();
+    if text.is_empty() {
+        for c in &tree.nodes {
+            if c.parent == Some(i) && !c.text.is_empty() {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&c.text);
+            }
+        }
+    }
+    if text.is_empty() {
+        return None; // 空节点不入排版（PRD §7.1：空章节不产生空行）
+    }
+    Some((kind, text))
 }
 
 /// 节点 `kind` 是否入排版（四类之一）。
@@ -967,19 +990,90 @@ pub(crate) fn paragraphs_styled(
 
 /// 执行布局。
 ///
-/// **props 通道的消费点**：走 [`paragraphs_styled`]，每个块带自己的字号/行距/段距；
+/// **props 通道的消费点**：走 [`flows_styled`]，每个块带自己的字号/行距/段距；
 /// 块没有属性时解析结果与 `PageSetup` 逐位相同（见 [`BlockStyle`]）。
+///
+/// **表格（T-015）**：`Table` 节点不再被丢弃，而是转成 [`build::Flow::Table`]
+/// （行块策略：一行表 = 一个可跨页切片的行）。单元格文本进入 `Block.lines[].glyphs`，
+/// 所以 PDF/SVG/HTML 三个渲染器**一行都不用改**就能画出表格、文本层也自动含单元格文本。
+///
+/// **零行为变化**：没有 `Table` 节点时，本函数产出的流序列与改前的
+/// `paragraphs_styled` 逐项相同（过滤规则同源：[`node_block`]），进而走同一条
+/// `build_flows` + `stack_items` 链——由 `tests/two_pass_identity.rs` 与
+/// `bash scripts/sample.sh` 的三形态 sha256 兜底。
 pub fn layout(tree: &Tree, font: &FontRef<'_>, setup: &PageSetup) -> LayoutResult {
-    let items = paragraphs_styled(tree, setup);
-    let blocks: Vec<(BlockKind, String)> = items
-        .iter()
-        .map(|(_, st, text)| (st.kind, text.clone()))
-        .collect();
-    let styles: Vec<BlockStyle> = items.iter().map(|(_, st, _)| *st).collect();
-    match layout_blocks_styled_at(&blocks, &styles, font, setup, 0) {
+    match layout_tree_flows_at(tree, font, setup) {
         Ok(res) => res,
         Err(_) => empty_result(setup),
     }
+}
+
+/// 语义树 → pass 1 的输入流（文本 + 表格，按**文档顺序**）。
+///
+/// 与 [`paragraphs_styled`] 的差别只有一条：`Table` 节点不再被跳过，而是转成
+/// [`build::Flow::Table`]（[`table::build_table`] 在这里完成列宽/行高/单元格字形）。
+/// 过滤规则复用 [`node_block`]，所以**无表格文档的流序列与旧路径逐项相同**。
+pub(crate) fn flows_styled(
+    tree: &Tree,
+    setup: &PageSetup,
+    font: &FontRef<'_>,
+) -> (Vec<build::Flow>, Vec<BlockStyle>) {
+    let table_opts = table::TableOptions::for_setup(setup, font);
+    let body_style = style_from_kind(BlockKind::Paragraph, setup);
+    // 单节点 → 块文本先算一遍：文本块总数决定表格 BlockId 的起点。
+    let blocks: Vec<Option<(BlockKind, String)>> =
+        (0..tree.nodes.len()).map(|i| node_block(tree, i)).collect();
+    // **BlockId 契约（T-015 与 T-E7 共同钉住）**：文本流的 id == `paragraphs_indexed`
+    // 下标（与改前逐位相同）；表格是新增盒种，id 排在所有文本块之后
+    // （`text_total + k`），**不许**插进文本 id 空间——否则含表格文档里后续段落的
+    // `BlockId` 会整体漂移，desktop 编辑映射（`BlockId.0 == paragraphs_indexed 下标`）
+    // 当场错位（`tests/incremental_relayout.rs` 与 `tests/table_split.rs` 的
+    // `test_incremental_equals_full_with_tables` 钉着）。
+    let text_total = blocks.iter().filter(|b| b.is_some()).count() as u32;
+    let mut flows: Vec<build::Flow> = Vec::with_capacity(tree.nodes.len());
+    let mut styles: Vec<BlockStyle> = Vec::with_capacity(tree.nodes.len());
+    let mut text_id = 0u32;
+    let mut table_id = text_total;
+    for (i, block) in blocks.into_iter().enumerate() {
+        if let Some((kind, text)) = block {
+            let props = tree.nodes.get(i).map(|n| n.props).unwrap_or_default();
+            flows.push(build::Flow::Text {
+                id: BlockId(text_id),
+                kind,
+                text,
+            });
+            styles.push(style_for(&props, kind, setup));
+            text_id += 1;
+        } else if tree.nodes.get(i).map(|n| n.kind.as_str()) == Some("Table") {
+            // v1：表格样式固定取正文（Table 节点自身的 props 不参与，见任务书范围）
+            if let Some(tb) = table::build_table(tree, i, BlockId(table_id), font, &table_opts) {
+                flows.push(build::Flow::Table(tb));
+                styles.push(body_style);
+                table_id += 1;
+            }
+        }
+    }
+    (flows, styles)
+}
+
+/// [`layout`] 的可失败实现：非法 `PageSetup` 退回空结果（与旧路径同处置）。
+fn layout_tree_flows_at(
+    tree: &Tree,
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+) -> crate::error::Result<LayoutResult> {
+    if let Err(e) = setup.validate() {
+        debug_assert!(false, "PageSetup 非法：{e}");
+        return Ok(empty_result(setup));
+    }
+    let (flows, styles) = flows_styled(tree, setup, font);
+    let built = build::build_flows(&flows, &styles, font, setup);
+    let (pages, glyph_count) = stack::stack_items(built.items, setup, built.grid)?;
+    Ok(LayoutResult {
+        setup: *setup,
+        pages,
+        glyph_count,
+    })
 }
 
 /// 直接对"段落序列"布局（typeset 命令走这条）。

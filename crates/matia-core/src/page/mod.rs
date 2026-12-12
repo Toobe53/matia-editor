@@ -149,9 +149,37 @@ mod tests {
 
     #[test]
     fn test_table_span_min_rows() {
-        assert!(!table_split_allowed(10, 1, 2));
-        assert!(table_split_allowed(10, 2, 2));
-        assert!(!table_split_allowed(10, 9, 2));
+        // T-015：逐项内容等式（不是抽样）。合法 ⟺
+        //   1 <= at < total  且  at >= min_side  且  total - at >= min_side
+        // 覆盖 at=0 / at>=total 的边界、total < 2*min_side 的"无合法切点"整表下移区，
+        // 以及两侧分别不足 min_side 的行数。
+        for total in 0..=8usize {
+            for min_side in 0..=3usize {
+                for at in 0..=9usize {
+                    let expected =
+                        at != 0 && at < total && at >= min_side && total - at >= min_side;
+                    assert_eq!(
+                        table_split_allowed(total, at, min_side),
+                        expected,
+                        "table_split_allowed(total={total}, at={at}, min_side={min_side})"
+                    );
+                }
+            }
+        }
+        // 规格实例钉值（原断言保留）：10 行表、断点两侧各至少 2 行。
+        assert!(
+            !table_split_allowed(10, 1, 2),
+            "断点前只有 1 行 → 孤行，禁止"
+        );
+        assert!(table_split_allowed(10, 2, 2), "两侧各 2 行 → 合法");
+        assert!(
+            !table_split_allowed(10, 9, 2),
+            "断点后只有 1 行 → 孤行，禁止"
+        );
+        assert!(
+            !table_split_allowed(3, 1, 2),
+            "total=3 < 2*min_side 时不存在合法切点（整表下移/硬切）"
+        );
     }
 
     #[test]

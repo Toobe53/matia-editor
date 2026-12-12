@@ -117,6 +117,7 @@ matia-core/layout.rs	content_height	契约
 matia-core/layout.rs	content_width	契约
 matia-core/layout.rs	exhausted	非契约
 matia-core/layout.rs	first_baseline	非契约
+matia-core/layout.rs	flows_styled	非契约
 matia-core/layout.rs	from_props	非契约
 matia-core/layout.rs	has_fragment_lines	非契约
 matia-core/layout.rs	heading_level	非契约
@@ -133,6 +134,7 @@ matia-core/layout.rs	line_pitch_at	非契约
 matia-core/layout.rs	new	非契约
 matia-core/layout.rs	new	非契约
 matia-core/layout.rs	new	非契约
+matia-core/layout.rs	node_block	非契约
 matia-core/layout.rs	open_page	非契约
 matia-core/layout.rs	overflows	非契约
 matia-core/layout.rs	page_empty	非契约
@@ -164,6 +166,11 @@ matia-core/layout/stack.rs	materialize_shared	非契约
 matia-core/layout/stack.rs	plan_placements	非契约
 matia-core/layout/stack.rs	plan_placements_from	非契约
 matia-core/layout/stack.rs	same_state	非契约
+matia-core/layout/table.rs	build_table	非契约
+matia-core/layout/table.rs	cell_text	非契约
+matia-core/layout/table.rs	column_widths	非契约
+matia-core/layout/table.rs	for_setup	非契约
+matia-core/layout/table.rs	to_built_block	非契约
 matia-core/line/kp.rs	adjust	非契约
 matia-core/line/kp.rs	break_items	非契约
 matia-core/line/kp.rs	break_items_converged	非契约
