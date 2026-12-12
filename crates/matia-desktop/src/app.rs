@@ -8,7 +8,7 @@
 //!
 //! | 区域 | 内容 | 数据来源 |
 //! |---|---|---|
-//! | 0 菜单栏 | 文件/编辑/插入/视图 菜单 + 打开/导出/缩放 | `matia_presenter::commands::registry()` + `matia_i18n::t` |
+//! | 0 菜单栏 | 文件/编辑/插入/视图/**插件** 菜单 + 打开/导出/缩放 | `matia_presenter::commands::registry()` + `matia_i18n::t` + 插件 `[ui] menus` |
 //! | 1 活动栏 | 打开/导出/主题切换/命令面板 4 个按钮（`ctrl/cmd+B`、`ctrl/cmd+J` 折叠） | 本模块的 dispatch |
 //! | 2 侧栏 | 标题大纲（点击跳页）+ 页面参数 | `Tree.nodes` + `PageSetup` |
 //! | 3 画布 | 分页版面、滚轮翻页、中键平移、缩放重光栅化 | `matia_core::raster::Renderer` → RGBA8 → egui 纹理 |
@@ -66,17 +66,28 @@
 //! 否则（翻页/缩放/改版式/块集合或页数变化/表格通道非空）退回整页重光栅化。判据与
 //! 执行分别在 [`MatiaApp::plan_after_edit`] 与 [`MatiaApp::apply_repaint`]。
 //!
-//! # 插件 UI 贡献（T-V2 第一阶段）
+//! # 插件 UI 贡献（T-V2）
 //!
 //! 启动时从插件目录（[`crate::plugins::Plugins::discover`]）加载 `PluginBundle` 的
 //! **纯数据**，不启动任何运行时（真实 Python/wasm 后端见 S-20）：
 //!
+//! - **菜单**（第二阶段）：顶层「插件」菜单（在"视图"之后）列出**所有启用插件**贡献的
+//!   `menus[]`，顺序 = 插件发现顺序（目录名字典序）→ 同一插件内描述符顺序；标签按
+//!   `ui_desc` 的 i18n 形状回落（当前语言 → 语言主标签 → `en` → `"*"` → id）。点击 →
+//!   交给**命令面板同一个执行分类**：插件命令 → 状态栏"插件运行时未接入（S-20）"；
+//!   内置命令 id → 既有执行入口（`file.open`/`file.export.pdf` 真的执行，其余占位提示）。
+//!   没有启用插件贡献菜单时，菜单里有一个禁用项"（未发现插件）"。
 //! - **主题**：视图菜单 →「插件主题」子菜单列出内置亮/暗 + 每个插件主题；选中后
 //!   `Theme = 内置 base + 插件 tokens 覆盖`（`ui_theme::Theme::for_plugin`），并立即写回
 //!   `ui.conf` 的 `theme=plugin:<plugin_id>:<theme_id>`；再次启动按 id 恢复，找不到 →
 //!   回退亮色并在状态栏说明。
 //! - **命令面板**：插件命令追加在内置候选之后（可搜索）；执行它们**不静默**——
 //!   面板关闭 + 状态栏"插件运行时未接入（S-20）"，不假装成功。
+//! - **启用/禁用热更新**（第二阶段）：「插件」菜单 →「已安装插件」子菜单每个插件一行勾选；
+//!   切换立即生效（菜单/命令面板按新状态重算），若当前插件主题属于被禁用插件 → 立即回退
+//!   内置亮色并写回 `ui.conf`；禁用名单持久化成 `plugins_disabled=id1,id2`（空则不写）。
+//! - **重新加载**：菜单项「重新加载插件」重新 `discover`（开发期放入新插件后不重启），
+//!   随后应用启用状态与主题回退规则。
 //! - **坏插件包**：加载失败只进 `Plugins::errors`，启动不崩；状态栏显示
 //!   `插件加载失败：<目录名>（<码>）`。
 
@@ -86,6 +97,7 @@ use matia_core::edit::ViewMap;
 use matia_core::geom::Length;
 use matia_core::raster::{CanvasGeometry, RasterImage, RasterRect};
 use matia_i18n::{t, Lang};
+use matia_plugin::PluginBundle;
 use matia_presenter::commands::{registry, GROUPS};
 use matia_presenter::plugin_cmds::PluginCommand;
 use matia_presenter::ui_desc::ThemeContribution;
@@ -96,7 +108,7 @@ use crate::engine::{length_from_pt, ShellEngine};
 use crate::palette::{
     self, CommandAction, CommandPalette, NOT_IMPLEMENTED_NOTICE, PLUGIN_RUNTIME_UNAVAILABLE_NOTICE,
 };
-use crate::plugins::{theme_title, Plugins};
+use crate::plugins::{menu_title, theme_title, Plugins};
 use crate::ui_theme::{PluginThemeRef, Theme, ThemeKind, UiConfig};
 
 /// 窗口标题（`product-boundary.md` §2.1 只要求一个 `Matia`）。
@@ -179,6 +191,32 @@ struct PluginThemeMenuEntry {
     theme_id: String,
     /// 主题本地化显示名
     theme_label: String,
+}
+
+/// 顶层「插件」菜单的一行（own 数据：菜单闭包里不借用 `Plugins`）。
+///
+/// 顺序口径（任务书）：插件发现顺序（目录名字典序）→ 同一插件内描述符顺序。
+/// `plugin_id`/`plugin_name` 只用于悬停提示（开发期定位是哪家插件的哪条命令），
+/// 不进入可见文案——可见文案就是本地化 `label`。
+struct PluginMenuEntry {
+    /// 归属插件 id
+    plugin_id: String,
+    /// 归属插件展示名
+    plugin_name: String,
+    /// 本地化标签（`locale → 语言主标签 → en → "*" → id`）
+    label: String,
+    /// 点击要执行的命令 id（插件命令或内置命令）
+    command: String,
+}
+
+/// 「已安装插件」子菜单的一行：每个插件一个勾选框（启用/禁用热更新的唯一 UI 入口）。
+struct InstalledPluginEntry {
+    /// 插件 id（写进 `plugins_disabled` 的键）
+    plugin_id: String,
+    /// 插件展示名（勾选框文案）
+    plugin_name: String,
+    /// 当前是否启用（= 不在 `plugins_disabled` 里）
+    enabled: bool,
 }
 
 /// 活动栏的 4 个按钮（spec §2.1：打开 / 导出 / 主题切换 / 命令面板）。
@@ -267,6 +305,8 @@ pub(crate) struct MatiaApp {
     applied_theme: Option<AppliedTheme>,
     /// 从插件目录发现的插件（主题 / 命令）；加载失败记录在 `errors` 里，不阻塞启动
     plugins: Plugins,
+    /// 插件发现目录（`None` = 按环境变量/默认用户目录；「重新加载插件」用它重新 discover）
+    plugin_dir: Option<std::path::PathBuf>,
     /// 持久化 UI 配置（主题 + 侧栏/底部面板可见性）
     ui_config: UiConfig,
     /// `ui.conf` 路径（`None` = HOME 不可用 → 不持久化；测试注入临时路径）
@@ -319,7 +359,8 @@ impl MatiaApp {
         let draft_ui = DraftUi::from_setup(engine.draft());
         // 配置在创建时读一次；拿不到路径（无 HOME）就只用默认值，不报错。
         let ui_config = conf_path.as_deref().map(UiConfig::load).unwrap_or_default();
-        let plugins = Plugins::discover(plugin_dir);
+        let plugin_dir: Option<std::path::PathBuf> = plugin_dir.map(std::path::Path::to_path_buf);
+        let plugins = Plugins::discover(plugin_dir.as_deref());
         let mut app = Self {
             engine,
             lang: Lang::ZhHans,
@@ -338,6 +379,7 @@ impl MatiaApp {
             theme: Theme::for_kind(ui_config.theme),
             applied_theme: None,
             plugins,
+            plugin_dir,
             ui_config,
             ui_conf_path: conf_path,
             dispatch: DispatchCounts::default(),
@@ -577,10 +619,16 @@ impl MatiaApp {
     }
 
     /// 在已加载插件里按 id 找主题描述符（找不到 → `None`，调用方回退）。
+    ///
+    /// **禁用插件的主题按"找不到"处理**（§3.3/§3.4：禁用即从列表移除、正在用的回退），
+    /// 这样禁用一个插件后 `refresh_theme` 会立刻走回退分支，不需要第二套回退逻辑。
     fn find_plugin_theme(&self, reference: &PluginThemeRef) -> Option<(&str, &ThemeContribution)> {
         for bundle in self.plugins.bundles() {
             if bundle.manifest.id.as_str() != reference.plugin_id {
                 continue;
+            }
+            if self.ui_config.plugin_disabled(bundle.manifest.id.as_str()) {
+                continue; // 插件被禁用：它的主题视为不可用（回退由调用方做）
             }
             if let Some(theme) = bundle
                 .ui
@@ -673,10 +721,13 @@ impl MatiaApp {
     }
 
     /// 视图菜单「插件主题」的行数据（own；菜单闭包只读这份快照）。
+    ///
+    /// 只列**启用**插件的主题：禁用插件 → 它的主题从菜单消失（§3.4 的"禁用/卸载即消失"）。
     fn plugin_theme_menu_entries(&self) -> Vec<PluginThemeMenuEntry> {
         self.plugins
             .plugin_themes()
             .into_iter()
+            .filter(|(plugin_id, _, _)| !self.ui_config.plugin_disabled(plugin_id))
             .map(|(plugin_id, plugin_name, theme)| PluginThemeMenuEntry {
                 plugin_id: plugin_id.to_string(),
                 plugin_name: plugin_name.to_string(),
@@ -689,12 +740,126 @@ impl MatiaApp {
     /// 命令面板/快捷键过滤要用的插件命令表（按加载顺序摊平；空表 = 只有内置命令）。
     ///
     /// 返回借用（`&PluginCommand`），由调用方在本帧内用掉；不 clone 命令数据。
+    /// **只用启用插件**：禁用即从命令面板候选里移除（§3.4，热更新第二阶段的验收点）。
     fn palette_commands(&self) -> Vec<&PluginCommand> {
         let mut commands = Vec::new();
-        for bundle in self.plugins.bundles() {
+        for bundle in self.enabled_bundles() {
             commands.extend(bundle.commands.commands().iter());
         }
         commands
+    }
+
+    // --------------------------------------------------- 插件菜单 / 启用禁用（T-V2 第二阶段）
+
+    /// 当前**启用**（未被用户禁用）的插件包，顺序 = 发现顺序（目录名字典序）。
+    fn enabled_bundles(&self) -> Vec<&PluginBundle> {
+        self.plugins
+            .bundles()
+            .iter()
+            .filter(|bundle| !self.ui_config.plugin_disabled(bundle.manifest.id.as_str()))
+            .collect()
+    }
+
+    /// 顶层「插件」菜单的行数据（own；菜单闭包只读这份快照）。
+    ///
+    /// 顺序 = 插件发现顺序 → 同一插件内描述符顺序（任务书口径；**不**按 `order` 排序）。
+    /// 只含启用插件：禁用 → 该插件的菜单条目立即消失。
+    fn plugin_menu_entries(&self) -> Vec<PluginMenuEntry> {
+        let mut entries = Vec::new();
+        for bundle in self.enabled_bundles() {
+            for menu in &bundle.ui.menus {
+                entries.push(PluginMenuEntry {
+                    plugin_id: bundle.manifest.id.as_str().to_string(),
+                    plugin_name: bundle.manifest.name.clone(),
+                    label: menu_title(menu, self.lang).to_string(),
+                    command: menu.command.clone(),
+                });
+            }
+        }
+        entries
+    }
+
+    /// 「已安装插件」子菜单的行数据（**含被禁用的**：勾选状态就是启用/禁用开关）。
+    fn installed_plugin_entries(&self) -> Vec<InstalledPluginEntry> {
+        self.plugins
+            .bundles()
+            .iter()
+            .map(|bundle| {
+                let plugin_id = bundle.manifest.id.as_str().to_string();
+                let enabled = !self.ui_config.plugin_disabled(&plugin_id);
+                InstalledPluginEntry {
+                    plugin_id,
+                    plugin_name: bundle.manifest.name.clone(),
+                    enabled,
+                }
+            })
+            .collect()
+    }
+
+    /// 插件菜单点击的命令类别：插件命令（任一启用插件）→ 运行时未接入；否则走内置命令分类。
+    ///
+    /// 内置 id 先回 [`palette::IMPLEMENTED_COMMANDS`] / [`registry`] 找到同一条
+    /// `&'static Command`，再交给 [`palette::action_for`]——与命令面板是**同一套**分类
+    /// 实现，插件菜单**不重复实现动作**（任务书"交给既有命令执行入口"的落点）。
+    fn plugin_menu_command_action(&self, command: &str) -> CommandAction {
+        let is_plugin_command = self
+            .enabled_bundles()
+            .iter()
+            .any(|bundle| bundle.commands.get(command).is_some());
+        if is_plugin_command {
+            return CommandAction::PluginRuntimeUnavailable;
+        }
+        palette::IMPLEMENTED_COMMANDS
+            .iter()
+            .chain(registry().iter())
+            .find(|cmd| cmd.id == command)
+            .map(palette::action_for)
+            .unwrap_or(CommandAction::NotImplemented)
+    }
+
+    /// 插件菜单点击的统一入口（测试也走它）：分类 → 既有执行落点（不重复实现动作）。
+    fn dispatch_plugin_menu_command(&mut self, command: &str) -> Option<CommandAction> {
+        let action = self.plugin_menu_command_action(command);
+        self.execute_command_action(action);
+        Some(action)
+    }
+
+    /// 启用/禁用插件（「已安装插件」子菜单）：**立即生效**并写回 `ui.conf`。
+    ///
+    /// 生效范围：① 插件菜单/「插件主题」子菜单按新状态重算；② 命令面板候选同步；
+    /// ③ 若当前插件主题属于被禁用插件 → `refresh_theme` 立即回退内置亮色并给出状态栏
+    /// 说明；④ 禁用名单持久化成 `plugins_disabled=id1,id2`。
+    fn set_plugin_enabled(&mut self, plugin_id: &str, enabled: bool) {
+        if !self.ui_config.set_plugin_disabled(plugin_id, !enabled) {
+            return; // 状态没变：不重算主题、不写盘（幂等）
+        }
+        self.refresh_theme();
+        self.persist_ui_config();
+    }
+
+    /// 「重新加载插件」：重新发现目录 + 应用启用状态 + 主题回退规则（开发期免重启）。
+    ///
+    /// 找不到/坏插件不 panic：失败只进 `Plugins::errors` 并写状态栏（与启动同口径）。
+    /// 耗时只用于交付报告（不设阈值：CI 机器噪声会让阈值门假红）。
+    fn reload_plugins(&mut self) {
+        self.plugins = Plugins::discover(self.plugin_dir.as_deref());
+        let (theme, theme_note) = self.resolve_effective_theme();
+        self.theme = theme;
+        self.applied_theme = None;
+        let count = self.plugins.bundles().len();
+        let load_note = self
+            .plugins
+            .errors()
+            .first()
+            .map(|error| format!("插件加载失败：{}（{}）", error.dir_name, error.code));
+        self.note = match (load_note, theme_note) {
+            (Some(load), Some(theme)) => Some(format!("{load}；{theme}")),
+            (Some(load), None) => Some(load),
+            (None, Some(theme)) => Some(theme),
+            (None, None) => Some(format!("插件已重新加载（{count} 个插件）")),
+        };
+        // 主题回退可能改了 `ui.conf` 的内容（插件主题已不可用）：与禁用同一口径立即写回。
+        self.persist_ui_config();
     }
 
     /// 打开命令面板（活动栏按钮 / Ctrl/Cmd+Shift+P 共用）。
@@ -817,6 +982,16 @@ impl MatiaApp {
                 .action()
         };
         self.close_command_palette();
+        self.execute_command_action(action);
+        Some(action)
+    }
+
+    /// 执行一个命令类别的**唯一落点**：命令面板与「插件」菜单共用，避免两套动作实现。
+    ///
+    /// 已实现命令执行真实动作（`record_only_actions` 时只记账）；占位命令/插件命令
+    /// **不静默失败**——只写状态栏对应提示（`NOT_IMPLEMENTED_NOTICE` /
+    /// `PLUGIN_RUNTIME_UNAVAILABLE_NOTICE`），不假装执行成功。
+    fn execute_command_action(&mut self, action: CommandAction) {
         match action {
             CommandAction::OpenDocument => self.dispatch_open(),
             CommandAction::ExportPdf => self.dispatch_export(),
@@ -827,7 +1002,6 @@ impl MatiaApp {
                 self.note = Some(PLUGIN_RUNTIME_UNAVAILABLE_NOTICE.to_string());
             }
         }
-        Some(action)
     }
 
     /// R5 状态栏文本（与 `ShellEngine::status_text` 同源，另加当前页与缩放）。
@@ -974,6 +1148,7 @@ impl MatiaApp {
                 ] {
                     ui.menu_button(label, |ui| self.group_menu(ui, group));
                 }
+                self.plugin_menu(ui);
                 ui.separator();
                 if ui
                     .button(format!("📂 {}", t(self.lang, "file.open")))
@@ -1095,6 +1270,72 @@ impl MatiaApp {
             self.select_plugin_theme(reference);
         } else if let Some(kind) = chosen_builtin {
             self.select_builtin_theme(kind);
+        }
+    }
+
+    /// 顶层「插件」菜单（T-V2 第二阶段）：插件贡献的菜单项 + 「已安装插件」勾选 + 重新加载。
+    ///
+    /// 与 `view_theme_menu` 同一手法：闭包里只**收集**点击/切换（own 数据），关掉闭包
+    /// 再改状态——避免同时持有 `self.plugins` 的借用与 `&mut self`。
+    /// 没有启用插件贡献菜单时仍显示菜单，里面是一个禁用项"（未发现插件）"。
+    fn plugin_menu(&mut self, ui: &mut egui::Ui) {
+        let entries = self.plugin_menu_entries();
+        let installed = self.installed_plugin_entries();
+        let mut clicked: Option<String> = None;
+        let mut toggled: Option<(String, bool)> = None;
+        let mut reload = false;
+        ui.menu_button("插件", |ui| {
+            if entries.is_empty() {
+                ui.add_enabled(false, egui::Button::new("（未发现插件）"));
+            }
+            let mut previous_plugin: Option<&str> = None;
+            for entry in &entries {
+                // 同一插件内的条目连在一起，不同插件之间强制一条分隔线（分组可读）。
+                if previous_plugin.is_some_and(|plugin_id| plugin_id != entry.plugin_id) {
+                    ui.separator();
+                }
+                previous_plugin = Some(entry.plugin_id.as_str());
+                let response = ui.button(entry.label.as_str()).on_hover_text(format!(
+                    "{}（{}）· {}",
+                    entry.plugin_name, entry.plugin_id, entry.command
+                ));
+                if response.clicked() {
+                    clicked = Some(entry.command.clone());
+                    ui.close();
+                }
+            }
+            ui.separator();
+            ui.menu_button("已安装插件", |ui| {
+                if installed.is_empty() {
+                    ui.add_enabled(false, egui::Button::new("（未发现插件）"));
+                }
+                for plugin in &installed {
+                    let mut checked = plugin.enabled;
+                    let response = ui
+                        .checkbox(&mut checked, plugin.plugin_name.as_str())
+                        .on_hover_text(format!(
+                            "{}（{}）：勾选 = 启用，取消 = 禁用（立即生效）",
+                            plugin.plugin_name, plugin.plugin_id
+                        ));
+                    if response.changed() {
+                        toggled = Some((plugin.plugin_id.clone(), checked));
+                    }
+                }
+            });
+            if ui.button("重新加载插件").clicked() {
+                reload = true;
+                ui.close();
+            }
+        });
+        // 闭包结束后再改状态：点击菜单项 = 走命令执行入口；勾选 = 启用/禁用热更新。
+        if let Some(command) = clicked {
+            let _ = self.dispatch_plugin_menu_command(&command);
+        }
+        if let Some((plugin_id, enabled)) = toggled {
+            self.set_plugin_enabled(&plugin_id, enabled);
+        }
+        if reload {
+            self.reload_plugins();
         }
     }
 
@@ -3693,5 +3934,337 @@ mod tests {
             plugin_commands.iter().any(|c| c.id == good_command),
             "好插件的命令必须仍能被命令面板搜到"
         );
+    }
+
+    // ───────────────────────── T-V2 第二阶段：插件菜单 + 启用/禁用热更新 ─────────────────────────
+
+    /// 12 个 token 与内置 light 主题逐 token 相等（"回退 light"的内容等式，不是只比个数）。
+    fn assert_tokens_are_builtin_light(token: &crate::ui_theme::ThemeTokens) {
+        let light = Theme::light();
+        let want = light.tokens();
+        for (name, got, want) in [
+            ("ui.bg.window", token.bg_window, want.bg_window),
+            ("ui.bg.panel", token.bg_panel, want.bg_panel),
+            ("ui.bg.canvas", token.bg_canvas, want.bg_canvas),
+            ("ui.fg.primary", token.fg_primary, want.fg_primary),
+            ("ui.fg.secondary", token.fg_secondary, want.fg_secondary),
+            ("ui.fg.disabled", token.fg_disabled, want.fg_disabled),
+            ("ui.accent", token.accent, want.accent),
+            ("ui.selection", token.selection, want.selection),
+            ("ui.border", token.border, want.border),
+            ("ui.focus", token.focus, want.focus),
+            ("ui.caret", token.caret, want.caret),
+            ("ui.status", token.status, want.status),
+        ] {
+            assert_eq!(got, want, "回退后 token {name} 必须逐字节等于内置 light");
+        }
+    }
+
+    /// 「插件」菜单渲染（任务书交付物 1）：夹具插件含 2 条菜单项 → 菜单条目内容等式
+    /// （label 顺序 / 命令 id / i18n 回落）；点击第一条 → 既有执行入口给出逐字 S-20 提示。
+    #[test]
+    fn test_plugin_menus_rendered() {
+        use crate::plugins::test_fixtures::PluginFixture;
+
+        let fixture = PluginFixture::new("plugin-menus");
+        let commands = fixture.add_menu_plugin(
+            "jiaofu",
+            "com.example.jiaofu",
+            "教辅排版助手",
+            &[
+                (
+                    "renumber",
+                    "renumber",
+                    &[("zh-Hans", "重编号题目"), ("en", "Renumber exercises")],
+                ),
+                (
+                    "check",
+                    "check",
+                    &[("zh-Hans", "检查格式"), ("en", "Check format")],
+                ),
+            ],
+        );
+        let Some((mut app, _ctx, _painter)) = open_sample_at(Some(fixture.root())) else {
+            return;
+        };
+        let conf = test_conf_path("plugin-menus-rendered");
+        reset_ui(&mut app, &conf);
+
+        // ① 内容等式：顺序 = 描述符顺序（夹具故意给**降序** `order`，证明不是 order 排序）、
+        //    label 按当前语言（zh-Hans）解析、command 逐条等于插件命令 id。
+        let entries = app.plugin_menu_entries();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["重编号题目", "检查格式"],
+            "插件菜单 label 必须是描述符顺序 + zh-Hans 文案"
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.command.as_str())
+                .collect::<Vec<_>>(),
+            vec![commands[0].as_str(), commands[1].as_str()],
+            "插件菜单命令 id 必须逐条等于夹具里的命令 id（描述符顺序）"
+        );
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry.plugin_id == "com.example.jiaofu"
+                    && entry.plugin_name == "教辅排版助手"),
+            "每条菜单项必须带归属插件 id/名（悬停提示的数据来源）"
+        );
+
+        // ② i18n 回落：切到英文 → 取 `en` 文案；切回中文不影响后面断言。
+        app.lang = Lang::En;
+        assert_eq!(
+            app.plugin_menu_entries()
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Renumber exercises", "Check format"],
+            "英文界面必须回落到菜单 title 的 en 文案"
+        );
+        app.lang = Lang::ZhHans;
+
+        // ③ 点击第一条 = 调菜单的点击落点 → 插件命令走既有执行分类，提示逐字 S-20。
+        let action = app.dispatch_plugin_menu_command(&commands[0]);
+        assert_eq!(
+            action,
+            Some(CommandAction::PluginRuntimeUnavailable),
+            "插件命令必须解析成 PluginRuntimeUnavailable（不假装执行成功）"
+        );
+        assert_eq!(
+            app.note.as_deref(),
+            Some("插件运行时未接入（S-20）"),
+            "点击插件菜单项的提示必须逐字等于任务书文案"
+        );
+        assert_eq!(
+            app.dispatch,
+            DispatchCounts::default(),
+            "插件菜单命令不得执行打开/导出等已实现动作"
+        );
+
+        // ④ 内置命令 id → 交给既有执行入口（不在插件菜单里重复实现动作）。
+        assert_eq!(
+            app.dispatch_plugin_menu_command("file.open"),
+            Some(CommandAction::OpenDocument),
+            "内置 file.open 必须解析成 OpenDocument"
+        );
+        assert_eq!(
+            app.dispatch.open, 1,
+            "内置 file.open 必须真的走 dispatch_open（既有命令执行入口）"
+        );
+        assert_eq!(
+            app.dispatch_plugin_menu_command("file.cmd00"),
+            Some(CommandAction::NotImplemented),
+            "占位内置命令必须解析成 NotImplemented"
+        );
+        assert_eq!(
+            app.note.as_deref(),
+            Some(NOT_IMPLEMENTED_NOTICE),
+            "占位内置命令必须给既有占位提示（不静默）"
+        );
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    /// 启用/禁用热更新（任务书交付物 2）：先启用并选中该插件主题 → 禁用 → 菜单条目消失、
+    /// 命令面板候选同步、theme token 逐项 == 内置 light、ui.conf 写 plugins_disabled 且
+    /// theme 不再是插件主题；再启用 → 菜单/命令立即回来。
+    #[test]
+    fn test_plugin_disable_hides_menus_and_falls_back_theme() {
+        use crate::plugins::test_fixtures::PluginFixture;
+
+        let fixture = PluginFixture::new("plugin-disable");
+        let (commands, theme_id) = fixture.add_menu_and_theme_plugin(
+            "jiaofu",
+            "com.example.jiaofu",
+            "教辅排版助手",
+            &[
+                (
+                    "renumber",
+                    "renumber",
+                    &[("zh-Hans", "重编号题目"), ("en", "Renumber exercises")],
+                ),
+                (
+                    "check",
+                    "check",
+                    &[("zh-Hans", "检查格式"), ("en", "Check format")],
+                ),
+            ],
+            "light",
+            r##"{ "ui.accent": "#0969DA", "ui.bg.panel": "#ECECE8" }"##,
+        );
+        let Some((mut app, _ctx, _painter)) = open_sample_at(Some(fixture.root())) else {
+            return;
+        };
+        let conf = test_conf_path("plugin-disable-hot");
+        reset_ui(&mut app, &conf);
+
+        // 前置：启用状态下菜单 2 条、命令面板有该插件的命令、插件主题已选中并生效。
+        assert_eq!(
+            app.plugin_menu_entries().len(),
+            2,
+            "启用插件的 2 条菜单必须出现在「插件」菜单里"
+        );
+        assert_eq!(
+            app.palette_commands().len(),
+            2,
+            "启用插件的 2 条命令必须进命令面板候选"
+        );
+        let reference = PluginThemeRef {
+            plugin_id: "com.example.jiaofu".to_string(),
+            theme_id: theme_id.clone(),
+        };
+        app.select_plugin_theme(reference.clone());
+        assert_eq!(
+            app.theme.tokens().accent,
+            egui::Color32::from_rgb(0x09, 0x69, 0xDA),
+            "前置：插件主题的 ui.accent 必须已生效"
+        );
+        assert_eq!(app.ui_config.plugin_theme, Some(reference.clone()));
+
+        // 禁用：立即生效（不重启、不等待下一帧）。
+        app.set_plugin_enabled("com.example.jiaofu", false);
+
+        // ① 菜单条目消失（内容等式：空清单）。
+        assert!(
+            app.plugin_menu_entries().is_empty(),
+            "禁用后该插件的菜单条目必须立即消失，实得 {:?}",
+            app.plugin_menu_entries()
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>()
+        );
+        // ② 命令面板候选同步：该插件命令一条不剩（过滤也搜不到）。
+        assert!(
+            app.palette_commands().is_empty(),
+            "禁用后该插件的命令必须从命令面板候选里移除"
+        );
+        // ③ 主题逐 token 回退内置 light。
+        assert_tokens_are_builtin_light(app.theme.tokens());
+        assert_eq!(
+            app.ui_config.plugin_theme, None,
+            "禁用后必须清掉插件主题选择（否则每帧重试回退）"
+        );
+        assert_eq!(
+            app.ui_config.theme,
+            ThemeKind::Light,
+            "回退后的生效基线必须是内置亮色"
+        );
+        // ④ ui.conf：禁用名单含该 id；theme 行不再是 plugin: 形式。
+        let saved = std::fs::read_to_string(&conf).expect("禁用插件后必须立即写 ui.conf");
+        assert!(
+            saved
+                .lines()
+                .any(|line| line == "plugins_disabled=com.example.jiaofu"),
+            "ui.conf 必须写 `plugins_disabled=com.example.jiaofu`：{saved}"
+        );
+        let theme_line = saved
+            .lines()
+            .find(|line| line.starts_with("theme="))
+            .expect("ui.conf 必须有 theme 行");
+        assert_eq!(
+            theme_line, "theme=light",
+            "回退亮色后 ui.conf 的 theme 必须是 light（不得残留 plugin: 引用）"
+        );
+
+        // ⑤ 重新启用 → 菜单/命令立即回来（热更新双向），ui.conf 不再写禁用名单。
+        app.set_plugin_enabled("com.example.jiaofu", true);
+        assert_eq!(
+            app.plugin_menu_entries()
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["重编号题目", "检查格式"],
+            "重新启用后菜单条目必须立即恢复（同顺序同文案）"
+        );
+        assert_eq!(
+            app.palette_commands()
+                .iter()
+                .map(|command| command.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![commands[0].as_str(), commands[1].as_str()],
+            "重新启用后插件命令必须回到命令面板候选"
+        );
+        let saved = std::fs::read_to_string(&conf).expect("重新启用后必须立即写 ui.conf");
+        assert!(
+            !saved.contains("plugins_disabled="),
+            "启用后禁用名单清空、ui.conf 不得再写 plugins_disabled 行：{saved}"
+        );
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    /// 「重新加载插件」（任务书交付物 3）：启动时目录为空 → 写入新插件目录 → reload →
+    /// 菜单/命令出现且内容等式（开发期免重启）。
+    #[test]
+    fn test_plugin_reload_discovers_new_plugin() {
+        use crate::plugins::test_fixtures::PluginFixture;
+
+        let fixture = PluginFixture::new("plugin-reload");
+        let Some((mut app, _ctx, _painter)) = open_sample_at(Some(fixture.root())) else {
+            return;
+        };
+        let conf = test_conf_path("plugin-reload");
+        reset_ui(&mut app, &conf);
+
+        // 启动时目录为空：没有菜单条目、没有已安装插件、命令面板里没有插件命令。
+        assert!(
+            app.plugin_menu_entries().is_empty(),
+            "启动时插件目录为空必须没有插件菜单条目"
+        );
+        assert!(app.installed_plugin_entries().is_empty());
+        assert!(app.palette_commands().is_empty());
+
+        // 开发期把新插件放进目录（不重启应用），然后点「重新加载插件」。
+        let commands = fixture.add_menu_plugin(
+            "xin",
+            "com.example.xin",
+            "新插件",
+            &[(
+                "insert",
+                "insert",
+                &[("zh-Hans", "插入习题"), ("en", "Insert exercise")],
+            )],
+        );
+        let started = std::time::Instant::now();
+        app.reload_plugins();
+        let elapsed = started.elapsed();
+
+        // 内容等式：菜单条目 / 已安装插件清单 / 命令面板候选。
+        let entries = app.plugin_menu_entries();
+        assert_eq!(entries.len(), 1, "reload 后新插件的菜单条目必须出现");
+        assert_eq!(
+            entries[0].label, "插入习题",
+            "菜单 label 必须按 zh-Hans 解析"
+        );
+        assert_eq!(
+            entries[0].command, commands[0],
+            "菜单命令 id 必须等于新插件声明的命令 id"
+        );
+        assert_eq!(entries[0].plugin_id, "com.example.xin");
+        assert_eq!(entries[0].plugin_name, "新插件");
+        let installed = app.installed_plugin_entries();
+        assert_eq!(installed.len(), 1, "reload 后必须发现 1 个插件");
+        assert_eq!(installed[0].plugin_id, "com.example.xin");
+        assert!(installed[0].enabled, "新发现的插件默认启用");
+        assert_eq!(
+            app.palette_commands()
+                .iter()
+                .map(|command| command.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![commands[0].as_str()],
+            "reload 后新插件的命令必须进命令面板候选"
+        );
+        assert_eq!(
+            app.note.as_deref(),
+            Some("插件已重新加载（1 个插件）"),
+            "reload 成功后状态栏必须给出重新加载提示"
+        );
+        // 性能：耗时只打印（不设阈值断言，避免机器噪声假红；交付报告引用实测值）。
+        println!("插件重新加载耗时：{elapsed:?}（1 个插件包，含 manifest + menus JSON 全量校验）");
+        let _ = std::fs::remove_file(&conf);
     }
 }

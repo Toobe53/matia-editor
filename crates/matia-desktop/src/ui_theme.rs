@@ -17,8 +17,9 @@
 //! # 为什么手写 key=value
 //!
 //! 不引新依赖（不引 serde/ron/egui 的 persistence feature）。文件小、格式固定，
-//! `theme=light|dark`、`sidebar=0|1`、`bottom_panel=0|1` 三行，非法值忽略（保留默认），
-//! 文件不存在/读失败 → 全默认，**不 panic**（H1 精神）。
+//! `theme=light|dark`、`sidebar=0|1`、`bottom_panel=0|1` 三行（插件被禁用时追加
+//! `plugins_disabled=id1,id2` 一行；空则不写——**没有禁用插件时文件字节与旧版逐字节相同**），
+//! 非法值忽略（保留默认），文件不存在/读失败 → 全默认，**不 panic**（H1 精神）。
 //!
 //! # token → egui `Visuals` 的映射
 //!
@@ -409,6 +410,13 @@ pub(crate) struct UiConfig {
     pub(crate) theme: ThemeKind,
     /// 叠加的插件主题引用（`None` = 只用内置主题）
     pub(crate) plugin_theme: Option<PluginThemeRef>,
+    /// 被用户显式禁用的插件 id（**字典序、去重**；空 = 全部启用）。
+    ///
+    /// 口径（`plugin-ui-extension.md` §3.3/§3.4）：禁用即移除该插件的全部 UI 贡献
+    /// （菜单/命令/主题）；被禁用插件正在生效的主题在禁用那一刻自动回退内置亮色。
+    /// 持久化成 `plugins_disabled=id1,id2` 一行；空集合**不写这一行**，
+    /// 所以没有禁用插件时 `ui.conf` 与旧版逐字节相同（向后兼容）。
+    pub(crate) plugins_disabled: Vec<String>,
     /// 侧栏（大纲）是否显示
     pub(crate) sidebar: bool,
     /// 底部面板是否显示（默认隐藏）
@@ -420,6 +428,7 @@ impl Default for UiConfig {
         Self {
             theme: ThemeKind::Light,
             plugin_theme: None,
+            plugins_disabled: Vec::new(),
             sidebar: true,
             bottom_panel: false,
         }
@@ -427,18 +436,48 @@ impl Default for UiConfig {
 }
 
 impl UiConfig {
+    /// 插件 id 是否在禁用名单里（空名单 = 全部启用）。
+    pub(crate) fn plugin_disabled(&self, plugin_id: &str) -> bool {
+        self.plugins_disabled
+            .iter()
+            .any(|disabled| disabled == plugin_id)
+    }
+
+    /// 设置插件启用状态：禁用 → 插入并保持**字典序、去重**（确定性写盘）；
+    /// 启用 → 从名单里删除。返回名单是否真的变了（调用方据此决定是否重算主题/写盘）。
+    pub(crate) fn set_plugin_disabled(&mut self, plugin_id: &str, disabled: bool) -> bool {
+        let before = self.plugins_disabled.len();
+        if disabled {
+            if !self.plugin_disabled(plugin_id) {
+                self.plugins_disabled.push(plugin_id.to_string());
+                self.plugins_disabled.sort();
+            }
+        } else {
+            self.plugins_disabled.retain(|id| id != plugin_id);
+        }
+        self.plugins_disabled.len() != before
+    }
+
     /// 序列化成 `key=value` 文本（写盘格式；`load` 与它互逆）。
     pub(crate) fn encode(&self) -> String {
         let theme = match &self.plugin_theme {
             Some(reference) => reference.encode(),
             None => self.theme.name().to_string(),
         };
-        format!(
+        let mut text = format!(
             "theme={}\nsidebar={}\nbottom_panel={}\n",
             theme,
             u8::from(self.sidebar),
             u8::from(self.bottom_panel)
-        )
+        );
+        // 空集合不写行：没有禁用插件时文件字节与旧版逐字节相同（向后兼容）。
+        if !self.plugins_disabled.is_empty() {
+            text.push_str(&format!(
+                "plugins_disabled={}\n",
+                self.plugins_disabled.join(",")
+            ));
+        }
+        text
     }
 
     /// 读配置：文件不存在/读失败/坏行 → 对应项保留默认值，**不 panic**。
@@ -476,6 +515,20 @@ impl UiConfig {
                     if let Some(on) = parse_bool01(value) {
                         config.bottom_panel = on;
                     }
+                }
+                "plugins_disabled" => {
+                    // 逗号分隔的插件 id；空片段忽略（`plugins_disabled=` 等价于空名单）。
+                    // 读回后排序去重 = 与写盘时同一个不变量（手改乱序文件也不破坏确定性），
+                    // 不 panic、不校验 id 形状
+                    // （形状非法只影响"这个 id 永不匹配任何插件"，看不到插件所以无副作用）。
+                    config.plugins_disabled = value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    config.plugins_disabled.sort();
+                    config.plugins_disabled.dedup();
                 }
                 _ => {}
             }
@@ -723,6 +776,7 @@ mod tests {
             UiConfig {
                 theme: ThemeKind::Light,
                 plugin_theme: None,
+                plugins_disabled: Vec::new(),
                 sidebar: true,
                 bottom_panel: false,
             },
@@ -737,6 +791,7 @@ mod tests {
         let want = UiConfig {
             theme: ThemeKind::Dark,
             plugin_theme: None,
+            plugins_disabled: Vec::new(),
             sidebar: false,
             bottom_panel: true,
         };
@@ -758,6 +813,7 @@ mod tests {
                 plugin_id: "com.example.jiaofu".to_string(),
                 theme_id: "plugin.com.example.jiaofu.theme.slate".to_string(),
             }),
+            plugins_disabled: Vec::new(),
             sidebar: true,
             bottom_panel: false,
         };
@@ -791,6 +847,57 @@ mod tests {
                 plugin_id: "a".to_string(),
                 theme_id: "b".to_string(),
             })
+        );
+
+        // ②c 插件启用/禁用名单（T-V2 第二阶段）：空集合**不写行**（向后兼容），
+        // 非空写成 `plugins_disabled=id1,id2`（字典序）且写→读逐字段相等。
+        let mut disabled_cfg = UiConfig::default();
+        assert_eq!(
+            disabled_cfg.encode(),
+            "theme=light\nsidebar=1\nbottom_panel=0\n",
+            "没有禁用插件时 ui.conf 必须**不出现** plugins_disabled 行（字节级向后兼容）"
+        );
+        assert!(!disabled_cfg.plugin_disabled("com.example.a"));
+        // 乱序插入 → 字典序；重复插入是幂等的且返回"没变"。
+        assert!(disabled_cfg.set_plugin_disabled("com.example.b", true));
+        assert!(disabled_cfg.set_plugin_disabled("com.example.a", true));
+        assert!(
+            !disabled_cfg.set_plugin_disabled("com.example.b", true),
+            "重复禁用同一个插件必须返回 false（不重复写、名单不变）"
+        );
+        assert_eq!(
+            disabled_cfg.plugins_disabled,
+            vec!["com.example.a".to_string(), "com.example.b".to_string()],
+            "禁用名单必须按字典序保存（确定性写盘，STD-T02）"
+        );
+        assert_eq!(
+            disabled_cfg.encode(),
+            "theme=light\nsidebar=1\nbottom_panel=0\n\
+             plugins_disabled=com.example.a,com.example.b\n",
+            "禁用名单必须写在一行、逗号分隔、排在末尾"
+        );
+        assert!(disabled_cfg.save(&path).is_ok());
+        assert_eq!(
+            UiConfig::load(&path),
+            disabled_cfg,
+            "plugins_disabled 写→读必须逐字段相等"
+        );
+        // 重新启用 → 从名单删除并恢复"不写行"。
+        assert!(disabled_cfg.set_plugin_disabled("com.example.a", false));
+        assert!(!disabled_cfg.plugin_disabled("com.example.a"));
+        assert_eq!(
+            disabled_cfg.encode(),
+            "theme=light\nsidebar=1\nbottom_panel=0\n\
+             plugins_disabled=com.example.b\n",
+            "启用后只删除对应 id，其它 id 保持"
+        );
+        // 逗号列表里的空片段/空白必须被忽略（`plugins_disabled=` 等价于空名单）。
+        let blank = dir.join("blank-disabled.conf");
+        assert!(std::fs::write(&blank, "plugins_disabled= , ,\n").is_ok());
+        assert_eq!(
+            UiConfig::load(&blank).plugins_disabled,
+            Vec::<String>::new(),
+            "空片段不得进禁用名单"
         );
 
         // ③ 损坏文件 → 全默认且不 panic（乱码、非法值、坏行、控制字符都算）。

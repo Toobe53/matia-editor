@@ -399,6 +399,7 @@ matia-desktop/palette.rs	title	非契约
 matia-desktop/plugins.rs	bundles	非契约
 matia-desktop/plugins.rs	discover	非契约
 matia-desktop/plugins.rs	errors	非契约
+matia-desktop/plugins.rs	menu_title	非契约
 matia-desktop/plugins.rs	plugin_themes	非契约
 matia-desktop/plugins.rs	theme_title	非契约
 matia-desktop/pngout.rs	non_white_pixels	非契约
@@ -419,7 +420,9 @@ matia-desktop/ui_theme.rs	name	非契约
 matia-desktop/ui_theme.rs	parse	非契约
 matia-desktop/ui_theme.rs	parse	非契约
 matia-desktop/ui_theme.rs	parse_color	非契约
+matia-desktop/ui_theme.rs	plugin_disabled	非契约
 matia-desktop/ui_theme.rs	save	非契约
+matia-desktop/ui_theme.rs	set_plugin_disabled	非契约
 matia-desktop/ui_theme.rs	toggled	非契约
 matia-desktop/ui_theme.rs	tokens	非契约
 matia-desktop/ui_theme.rs	visuals	非契约
