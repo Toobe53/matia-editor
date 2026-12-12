@@ -122,8 +122,15 @@ pub struct LineSpan {
 /// 5. **簇是不可分割的排版单位**（T-23，KI1）：同一簇的多个字形之间**不得有断点**
 ///    （连字不许劈、基字与附标不许分家）。`items_from_atoms` 在簇内放的是
 ///    `Penalty{cost: INF_PENALTY}`，不是胶。
-/// 6. `gid == 0` 表示字形号还没回填（cmap 回退路径），**不是** `.notdef`：
-///    整形路径产出的 token 一定带真实 gid。
+/// 6. `gid == 0` 有**两段**含义，以 `layout/build.rs` 的回填为分界：
+///    - 回填**前**（`line/` 的输出）：字形号还没解析。cmap 路径的 token 全是 0，
+///      整形路径只有 `.notdef` 是 0。
+///    - 回填**后**（`layout` 的 `GlyphBox`）：`0` = 字体里没有这个字（缺字），
+///      渲染层按 `.notdef` 画方框（D-13）。正常字符回填成真 gid。
+///
+///    因此 `line/` 不需要 `missing: bool` 字段：`Token` 的体积（40 字节）由
+///    `tests/cluster_kinsoku.rs::test_token_layout_is_pinned` 钉着，而这个判据
+///    在 `layout/` 侧由"回填后仍为 0"唯一确定（`tests/notdef_box.rs` 钉着）。
 ///
 /// 不变量 4/5 的方向前提写在 [`items_from_atoms`] 的文档里：token 流序 = 整形输出序
 /// = **视觉序**；RTL run 的视觉序是逻辑逆序，禁则方向要反判——那是 T-41（段落级
@@ -211,8 +218,9 @@ enum Atom {
 /// 而 cmap 路径给的是"逐字符 cmap 步进"。所以"改前改后逐字节相同"这条门在 D-04 之后
 /// 不成立（见 `docs/dev/visual-baseline.md`）。
 ///
-/// `measure` 返回 `None` 表示该字缺字（cmap 未覆盖）：整字跳过、不产盒子，
-/// 也不影响前后字符的断点关系（M1 由字体回退链处理，PRD §9.4）。
+/// `measure` 返回 `None` 表示该字缺字（cmap 未覆盖）。**D-13：缺字不再跳过**——
+/// 产一个 `gid = 0` 的 `.notdef` token、照常产盒子，步进取 1em（见循环里的注释）。
+/// 字形号回填在 `layout/build.rs`：cmap 里没有就留在 0，渲染层据此画方框。
 /// `available` 是断行带宽；超宽词的预切由 `kp::emergency_breaks` 兜底。
 pub fn tokenize_items(
     text: &str,
@@ -229,9 +237,16 @@ pub fn tokenize_items(
             atoms.push(Atom::Space);
             continue;
         }
-        let Some(adv) = measure(c) else {
-            continue; // 缺字：跳过，且不改 prev（断点关系仍按可见字符算）
-        };
+        // D-13（老板拍板）：缺字**不得静默跳过**——用户看到空位会以为软件漏字。
+        // 缺字产一个 `.notdef` token（`gid = 0`）：
+        // - 步进取 **1em**。`line/` 不认识字体，拿不到 gid 0 的真实 advance；
+        //   CJK 字体的 `.notdef` 通例是 1000/1000 em（思源宋体实测 = 1em，
+        //   `tests/notdef_box.rs::test_source_han_notdef_outline_is_a_visible_box` 钉着），
+        //   而渲染层画出的方框正是按这个步进落位的。
+        // - `gid` 留给 `layout/build.rs` 回填：缺字的 `glyph_for(ch)` 返回 `None`，
+        //   所以它**留在 0**，PDF/光栅化按 `.notdef` 取轮廓（外框 + 叉，一定看得见）。
+        //   正常字符照旧被回填成真 gid，行为不变（不含缺字时逐字段相同）。
+        let adv = measure(c).unwrap_or(em);
         let idx = tokens.len();
         tokens.push(Token {
             ch: c,
@@ -304,15 +319,33 @@ fn shaped_atoms(text: &str, em: Length, runs: &[ShapedRun]) -> (Vec<Atom>, Vec<T
                 }
                 continue;
             }
-            if glyph.gid == 0 {
-                // `.notdef` = 该字缺字。与 cmap 路径 `measure() == None` 等价：跳过、
-                // 不产盒子、不改断点关系。（"缺字必须硬报 MT-3003"是 spec §3.3.7 第 7 项，
-                // 属于 line/ 之外的错误通道，不在 T-22 的范围。）
-                continue;
-            }
             let Some(first) = slice.chars().next() else {
                 continue;
             };
+            if glyph.gid == 0 {
+                // `.notdef` = 该字缺字。**D-13：不再跳过**——照 cmap 路径产一个
+                // `gid = 0` 的方框 token。步进用 HarfBuzz 给出的 `.notdef` advance
+                // （hmtx 里 gid 0 的宽度；思源宋体实测 1em）。个别字体把 `.notdef`
+                // 宽度写成 0，那就兜底 1em：0 宽的方框会叠在前一个字上，比留空更糟。
+                let adv = if glyph.x_advance.milli() > 0 {
+                    glyph.x_advance
+                } else {
+                    em
+                };
+                let idx = tokens.len();
+                tokens.push(Token {
+                    ch: first,
+                    gid: 0,
+                    adv,
+                    size: em,
+                    x_offset: glyph.x_offset,
+                    y_offset: glyph.y_offset,
+                    cluster_start: span.byte_start,
+                    cluster_end: span.byte_end,
+                });
+                atoms.push(Atom::Glyph(idx));
+                continue;
+            }
             let idx = tokens.len();
             tokens.push(Token {
                 ch: first,
