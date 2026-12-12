@@ -6,7 +6,8 @@
 
 | worker | 文件 | 开始 (ISO8601) | 预计完成 | 任务号 | 状态 |
 |---|---|---|---|---|---|
-| （空） | 当前无活跃租约，14 个 W-EX 全部可开工 | — | — | — | — |
+| te1 | `crates/matia-core/src/layout.rs` · `layout/build.rs` · `layout/stack.rs` | 2026-12-13T01:28+08:00 | 2026-12-13T04:00+08:00 | T-E1 | **open** |
+| te3 | `crates/matia-core/src/lib.rs`（+1 行 `pub mod edit;`） | 2026-12-13T01:28+08:00 | 2026-12-13T04:00+08:00 | T-E3 | **open** |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |
