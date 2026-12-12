@@ -45,33 +45,49 @@
 //! 3. 候选窗锚点**每帧在事件消费之前**写（`app.rs` 的调用顺序；写 `output.ime` 本身就
 //!    是开 IME，`egui-winit/src/lib.rs:1105`）。
 //!
-//! # 本轮没做的（诚实清单，见最终报告）
+//! # 键盘/鼠标交互的完整清单（本轮补齐 T-E6 的"未做"）
 //!
-//! - **Up/Down（视觉行移动）**：规格 §3.7 要 `Block.pitch` 推 `baseline ± pitch`；
-//!   本轮只交付 Left/Right/Home/End（Home/End 已按**视觉行**实现，见
-//!   [`Editor::line_edge_caret`]）。缺口写进报告，不塞半截代码。
-//! - **双击选词/三击选段**：T-E4 的 `word_span_at` 已就绪，但交互归壳；本轮未接。
-//! - **Backspace/Delete**：本轮只做"能打字"闭环（IME/Text 输入 + 撤销重做）。
-//! - **选区高亮绘制**：T-E4 的 `selection_rects` 明确留给下一波（T-E5 任务卡边界），
-//!   本轮**选区状态**完整（拖拽/Shift+方向/Ctrl+A 都改 `Selection`），但没有矢量高亮。
+//! | 操作 | 语义 | 实现 |
+//! |---|---|---|
+//! | 单击 | 插入点（Shift = 扩展选区） | [`Editor::click`] |
+//! | 双击 | 选中 §3.6 的"可选单元"（中文 = 一个字） | [`Editor::word_selection`] |
+//! | 三击 | 选中整个块（聚合块 = 首个子节点起点 → 末个子节点末尾） | [`Editor::block_selection`] |
+//! | 左键拖选 | `anchor` 按下时定死，拖动只动 `focus` | [`Editor::drag_to`] |
+//! | Left/Right/Up/Down/Home/End | §3.7 的视觉行移动（Up/Down 保列） | `edit::caret::move_caret` |
+//! | Ctrl/Cmd+Left/Right | §3.6 的单元级移动 | `edit::caret::move_caret` |
+//! | Ctrl/Cmd+Home/End | 文档首/尾 | `edit::caret::move_caret` |
+//! | Backspace / Delete | 有选区删选区；无选区删前/后一个可删单元 | [`Editor::delete_step`] |
+//! | Ctrl/Cmd+A | 全选 | [`Editor::select_all`] |
+//! | Ctrl/Cmd+Z / Shift+Z | 撤销 / 重做 | [`Editor::undo`] / [`Editor::redo`] |
+//!
+//! 删除与输入走**同一条** Patch/undo 通道（[`Editor::commit_tree`]）：`Patch::from_diff`
+//! 是唯一入口，连续击键仍按 500 ms 同节点合并（D-20/N-7）。
+//!
+//! # 还是没做的（写进报告，不硬塞半截代码）
+//!
 //! - **单页重绘**：规格 §4.4 的 `EditorOutcome.repaint_page` 未落地——当前是"改了就全量
-//!   重排 + 重光栅化"（正确性优先）；T-E7 的 `LayoutCache` 落地后一起加。
+//!   重排 + 重光栅化"（正确性优先）；T-E7 的 `LayoutCache` 落地后一起加。选区/光标/
+//!   预编辑串是矢量叠层，**不**触发重光栅化（§4.2）。
+//! - **跨块的节点合并删除**：Backspace 在块首删除前一块的最后一个单元，但**不合并**
+//!   两个节点/块（设计上 `delete_selection` 不改节点结构，§3.2/§4.6）；主流编辑器
+//!   会合并段落，那是"改结构"的功能，不在本任务。
 
 use std::time::Instant;
 
 use eframe::egui;
 use matia_core::doc::Tree;
-use matia_core::edit::caret::{caret_rect, RectPx};
+use matia_core::edit::caret::{caret_rect, move_caret, CaretMove, RectPx};
 use matia_core::edit::doc_map::DocMap;
 use matia_core::edit::hit::hit_test_mapped;
 use matia_core::edit::preedit::{preedit_layout, Preedit, PreeditMetrics};
 use matia_core::edit::selection::{delete_selection, Selection};
+use matia_core::edit::word::word_span_at;
 use matia_core::edit::{layout_to_px, px_to_layout, Caret, NodeId, Point2, Px, ViewMap};
 use matia_core::geom::Length;
 use matia_core::layout::{Block, BlockId, LayoutResult};
 use matia_presenter::undo::{apply_patch, Direction, Patch, PatchSource, UndoStack};
 
-use crate::edit_view::{draw_caret, CanvasMap, CaretFrame};
+use crate::edit_view::{draw_caret, draw_selection, CanvasMap, CaretFrame};
 
 /// 一帧的编辑输入：**纯数据**（没有 `Ui`/`Context`，可无头注入）。
 ///
@@ -121,6 +137,11 @@ pub(crate) struct Editor {
     redo: Vec<Patch>,
     /// 本次拖拽是否处于按下状态（`PointerMoved` 只有按下时才扩展选区）
     pointer_down: bool,
+    /// 上一次主键按下的时间与位置：**双击/三击检测**（egui 的 `Event` 里没有
+    /// click count，`Response::double_clicked` 也只覆盖"按下后同帧释放"的路径）。
+    last_press: Option<(Instant, egui::Pos2)>,
+    /// 连续点击计数：1 = 单击、2 = 双击选词、3 = 三击选段（`0` = 还没点过）。
+    click_count: u8,
     /// 光标闪烁相位起点：`None` = 用户还没交互过（光标常亮，与 T-E5 的口径一致）
     blink_started: Option<Instant>,
 }
@@ -142,6 +163,8 @@ impl Editor {
             undo: UndoStack::new(),
             redo: Vec::new(),
             pointer_down: false,
+            last_press: None,
+            click_count: 0,
             blink_started: None,
         })
     }
@@ -159,6 +182,14 @@ impl Editor {
     /// 当前插入点（`sel.focus`）：光标叠层的输入。
     pub(crate) fn caret(&self) -> &Caret {
         &self.sel.focus
+    }
+
+    /// 当前选区（`anchor`/`focus`）：**选区高亮叠层**的输入（§3.3/§4.2）。
+    ///
+    /// 壳层每帧拿它调 `edit::selection::selection_rects` 画矢量高亮；选区变化**不**
+    /// 触发重排/重光栅化（§4.2）。
+    pub(crate) fn selection(&self) -> &Selection {
+        &self.sel
     }
 
     /// 当前插入点的画布矩形（IME 候选窗锚点用；不在 `input.page` 这页 → `None`）。
@@ -264,7 +295,8 @@ impl Editor {
                 } => {
                     if *pressed {
                         self.pointer_down = true;
-                        self.click(*pos, modifiers.shift, input);
+                        let count = self.bump_click_count(*pos);
+                        self.click(*pos, modifiers.shift, count, input);
                     } else {
                         self.pointer_down = false;
                     }
@@ -476,19 +508,92 @@ impl Editor {
         (width_px as f32 * (px1.x - px0.x)).max(0.0)
     }
 
-    /// 单击：命中 → 插入点；`Shift` → 扩展现有选区（`anchor` 不动）。
+    /// 双击判定窗口（毫秒）：两次按下间隔超过它 → 重新从单击计数。
+    ///
+    /// 500 ms 是主流编辑器的双击窗口量级（egui 自己的 `double_click` 默认也是 300 ms，
+    /// 这里放宽到 500 ms 让无头测试的两次 `handle_events` 调用不会因调度抖动而失效）。
+    const DOUBLE_CLICK_MS: u64 = 500;
+    /// 双击判定的位置容差（逻辑点）：两次按下相距超过它 → 不算同一次连击。
+    const DOUBLE_CLICK_DIST: f32 = 6.0;
+
+    /// 连续点击计数：同位置、短间隔内按 1 → 2 → 3，第 4 次回到 1。
+    ///
+    /// 为什么自己数：`egui::Event::PointerButton` 只有 `pressed`，没有 click count；
+    /// `Response::double_clicked()` 依赖 egui 自己维护的 click 状态，而本模块的事件入口
+    /// 是**纯数据**（`handle_events(&[Event])`，可无头注入），不能依赖 `Response`。
+    fn bump_click_count(&mut self, pos: egui::Pos2) -> u8 {
+        let repeated = match self.last_press {
+            Some((at, previous)) => {
+                at.elapsed().as_millis() as u64 <= Self::DOUBLE_CLICK_MS
+                    && (pos - previous).length() <= Self::DOUBLE_CLICK_DIST
+            }
+            None => false,
+        };
+        self.click_count = if repeated {
+            (self.click_count % 3) + 1
+        } else {
+            1
+        };
+        self.last_press = Some((Instant::now(), pos));
+        self.click_count
+    }
+
+    /// 单击/双击/三击：命中 → 插入点（`Shift` → 扩展 focus）。
     ///
     /// 未命中（点在版心外/页外）→ **不改选区**（规格 §3.5 的"空白区"裁定；
     /// D-15 的"点版心内空白 → 最近段落末尾"由 `hit_test` 的"最近行"规则承担）。
-    fn click(&mut self, screen_pos: egui::Pos2, shift: bool, input: &InputInfo<'_>) {
+    ///
+    /// `count` 来自 [`Editor::bump_click_count`]：
+    /// - 1 = 单击（折叠到最后命中的插入点）；
+    /// - 2 = 双击选词（[`Editor::word_selection`]，§3.6 的单元）；
+    /// - 3 = 三击选段（[`Editor::block_selection`]，整个块）。
+    ///
+    /// `Shift` 优先于连击计数：Shift+点击的语义是"扩展 focus"（§3.5），不因连击改变。
+    fn click(&mut self, screen_pos: egui::Pos2, shift: bool, count: u8, input: &InputInfo<'_>) {
         let Some(caret) = self.caret_at_screen(screen_pos, input) else {
             return;
         };
         if shift {
             self.sel.focus = caret;
-        } else {
-            self.sel = Selection::collapsed(caret);
+            return;
         }
+        match count {
+            1 => self.sel = Selection::collapsed(caret),
+            2 => match self.word_selection(&caret) {
+                Some((anchor, focus)) => self.sel = Selection { anchor, focus },
+                None => self.sel = Selection::collapsed(caret),
+            },
+            _ => match self.block_selection(&caret) {
+                Some((anchor, focus)) => self.sel = Selection { anchor, focus },
+                None => self.sel = Selection::collapsed(caret),
+            },
+        }
+    }
+
+    /// 双击选词：命中 caret 所在的 §3.6 "可选单元"（中文按**字**，拉丁/数字按连续段）。
+    fn word_selection(&self, caret: &Caret) -> Option<(Caret, Caret)> {
+        let (block_id, byte) = self.map.block_byte(caret)?;
+        let entry = self.map.block(block_id)?;
+        let span = word_span_at(&entry.text, byte as usize)?;
+        let start = u32::try_from(span.start).ok()?;
+        let end = u32::try_from(span.end).ok()?;
+        Some((
+            self.map.caret_at(block_id, start)?,
+            self.map.caret_at(block_id, end)?,
+        ))
+    }
+
+    /// 三击选段：整个块（聚合块 → 首个子节点起点 → 末个子节点末尾，§3.5）。
+    ///
+    /// 用块文本的 `0` / `text.len()` 经 `DocMap::caret_at` 换算，所以聚合块天然落在
+    /// **子节点边界**（首段起点 / 末段末尾），不会包含那个不属于任何节点的分隔符。
+    fn block_selection(&self, caret: &Caret) -> Option<(Caret, Caret)> {
+        let (block_id, _) = self.map.block_byte(caret)?;
+        let text_len = u32::try_from(self.map.block(block_id)?.text.len()).ok()?;
+        Some((
+            self.map.caret_at(block_id, 0)?,
+            self.map.caret_at(block_id, text_len)?,
+        ))
     }
 
     /// 拖拽：`anchor` 在按下时已定死，这里只动 `focus`；命中失败保持上一个有效 `focus`。
@@ -505,7 +610,10 @@ impl Editor {
         self.map.caret_at(hit.block, hit.byte_offset)
     }
 
-    /// 键盘命令。返回 `true` = 文档被改动（撤销/重做），壳要重排。
+    /// 键盘命令。返回 `true` = 文档被改动（输入/删除/撤销/重做），壳要重排。
+    ///
+    /// 移动类按键一律走 core 的 [`move_caret`]（§3.7 的 10 个变体的唯一实现），
+    /// 壳只决定"用哪个变体、要不要扩展选区"。
     fn key_command(
         &mut self,
         key: egui::Key,
@@ -521,95 +629,53 @@ impl Editor {
                     self.select_all();
                     false
                 }
+                // §3.7 的单元级 / 文档级移动（Ctrl/Cmd 修饰）
+                egui::Key::ArrowLeft => {
+                    self.apply_move(CaretMove::WordLeft, modifiers.shift, input);
+                    false
+                }
+                egui::Key::ArrowRight => {
+                    self.apply_move(CaretMove::WordRight, modifiers.shift, input);
+                    false
+                }
+                egui::Key::Home => {
+                    self.apply_move(CaretMove::DocStart, modifiers.shift, input);
+                    false
+                }
+                egui::Key::End => {
+                    self.apply_move(CaretMove::DocEnd, modifiers.shift, input);
+                    false
+                }
                 _ => false,
             };
         }
-        let extend = modifiers.shift;
-        let target = match key {
-            egui::Key::ArrowLeft => self.caret_left(),
-            egui::Key::ArrowRight => self.caret_right(),
-            egui::Key::Home => self.line_edge_caret(input, false),
-            egui::Key::End => self.line_edge_caret(input, true),
-            _ => None,
-        };
-        if let Some(caret) = target {
-            if extend {
-                self.sel.focus = caret;
-            } else {
-                self.sel = Selection::collapsed(caret);
-            }
+        // 删除：有选区删选区；无选区删前/后一个"可删单元"（Backspace/Delete）。
+        match key {
+            egui::Key::Backspace => return self.delete_step(false),
+            egui::Key::Delete => return self.delete_step(true),
+            _ => {}
         }
+        let mv = match key {
+            egui::Key::ArrowLeft => CaretMove::Left,
+            egui::Key::ArrowRight => CaretMove::Right,
+            egui::Key::ArrowUp => CaretMove::LineUp,
+            egui::Key::ArrowDown => CaretMove::LineDown,
+            egui::Key::Home => CaretMove::LineStart,
+            egui::Key::End => CaretMove::LineEnd,
+            _ => return false,
+        };
+        self.apply_move(mv, modifiers.shift, input);
         false
     }
 
-    /// `Left`：在**块文本**上退一个字符边界；块首 → 前一个块的块尾（规格 §3.7）。
-    ///
-    /// 走块文本而不是节点文本：聚合块的子节点之间有分隔符，块文本上退一格正好跨过它
-    /// （分隔符不可落光标，`caret_at` 会把位置吸附回前一段末尾）。
-    fn caret_left(&self) -> Option<Caret> {
-        let (block_id, byte) = self.map.block_byte(&self.sel.focus)?;
-        let entry = self.map.block(block_id)?;
-        if byte > 0 {
-            let prev = prev_char_boundary(&entry.text, byte as usize);
-            return self.map.caret_at(block_id, u32::try_from(prev).ok()?);
-        }
-        let previous = block_id.0.checked_sub(1)?;
-        let previous = BlockId(previous);
-        let len = u32::try_from(self.map.block(previous)?.text.len()).ok()?;
-        self.map.caret_at(previous, len)
-    }
-
-    /// `Right`：在**块文本**上前进一个字符边界；块尾 → 后一个块的首个可落字节。
-    fn caret_right(&self) -> Option<Caret> {
-        let (block_id, byte) = self.map.block_byte(&self.sel.focus)?;
-        let entry = self.map.block(block_id)?;
-        let text_len = entry.text.len();
-        if (byte as usize) < text_len {
-            let next = next_char_boundary(&entry.text, byte as usize);
-            return self.map.caret_at(block_id, u32::try_from(next).ok()?);
-        }
-        let next = block_id.0.checked_add(1)?;
-        self.map.caret_at(BlockId(next), 0)
-    }
-
-    /// `Home`/`End`：**视觉行**首/尾（规格 §3.7："Home/End（视觉行）"）。
-    ///
-    /// 实现方式：先用 `caret_rect` 拿到插入点的行带与纵向中线，再用
-    /// `hit_test_mapped` 在同一 y 上分别点版心左边缘 / 右边缘——命中的就是该行首簇
-    /// 的 `start` / 末簇的 `end`。这样不复制 `caret.rs` 的私有 `locate` 逻辑。
-    fn line_edge_caret(&self, input: &InputInfo<'_>, at_end: bool) -> Option<Caret> {
-        let rect = self.caret_rect(input)?;
-        let y = rect.y.0.saturating_add(rect.h.0 / 2);
-        let content = input.res.setup.content_width();
-        let zero = Point2 {
-            x: Length::ZERO,
-            y: Length::ZERO,
-        };
-        let left_px = layout_to_px(input.res, zero, input.vm).x.0;
-        let right_px = layout_to_px(
-            input.res,
-            Point2 {
-                x: content,
-                y: Length::ZERO,
-            },
-            input.vm,
-        )
-        .x
-        .0;
-        // 版心右边缘本身是合法坐标（`hit_test` 判据是 `x > content_w`）；但整数换算
-        // 可能在右边缘上取整到外侧，退 1 像素保证落回版心内。
-        let x = if at_end {
-            right_px.saturating_sub(1).max(left_px)
+    /// 应用一次移动：`extend` = Shift 按下 → 只动 `focus`（§3.5），否则折叠选区。
+    fn apply_move(&mut self, mv: CaretMove, extend: bool, input: &InputInfo<'_>) {
+        let caret = move_caret(&self.map, input.res, &self.sel.focus, mv, input.vm);
+        if extend {
+            self.sel.focus = caret;
         } else {
-            left_px
-        };
-        let hit = hit_test_mapped(
-            input.res,
-            input.page,
-            Point2 { x: Px(x), y: Px(y) },
-            input.vm,
-        )?;
-        self.map.caret_at(hit.block, hit.byte_offset)
+            self.sel = Selection::collapsed(caret);
+        }
     }
 
     /// `Ctrl/Cmd+A`：全选 = 第一个块的块首 → 最后一个块的块尾（规格 §3.5）。
@@ -670,24 +736,151 @@ impl Editor {
         }
         node.text.insert_str(caret.byte_offset, text);
         let new_offset = caret.byte_offset.saturating_add(text.len());
-        // 3) Patch：`from_diff` 是唯一入口（规格 §4.6 第 5 步）
-        let patch = Patch::from_diff(&before, &tree, PatchSource::Human, now_ms());
+        // 3) 统一写回：Patch/undo/映射/光标（`from_diff` 是唯一入口，规格 §4.6 第 5 步）
+        self.commit_tree(
+            &before,
+            tree,
+            Caret {
+                node_id: caret.node_id,
+                byte_offset: new_offset,
+            },
+        )
+    }
+
+    /// 删除一步：有选区删选区；无选区按 `forward` 删前/后一个"可删单元"。
+    ///
+    /// 返回 `true` = 文档变了（壳据此重排 + 重光栅化）。无选区时的删除范围由
+    /// [`Editor::deletion_selection`] 在**块文本**上求，聚合块的分隔符（不属于任何
+    /// 节点）被跳过：退格删前一个子节点的末字，Delete 删后一个子节点的首字。
+    fn delete_step(&mut self, forward: bool) -> bool {
+        let selection = if self.sel.is_collapsed() {
+            self.deletion_selection(forward)
+        } else {
+            Some(self.sel.clone())
+        };
+        let Some(selection) = selection else {
+            return false;
+        };
+        self.apply_deletion(&selection)
+    }
+
+    /// 无选区删除的**待删区间**（`Selection` 形态，走同一条 `delete_selection`）。
+    ///
+    /// 规则：区间两端都落在块文本的字符边界上，且区间内**至少有一个属于节点的字节**
+    /// （`DocMap::node_ranges` 非空）——这样聚合分隔符既不产生"删了但没变"的空操作，
+    /// 也能被一次退格跨过。块首退格 / 块尾 Delete 跨到相邻块，删相邻块的末/首单元。
+    fn deletion_selection(&self, forward: bool) -> Option<Selection> {
+        let (block_id, byte) = self.map.block_byte(&self.sel.focus)?;
+        let entry = self.map.block(block_id)?;
+        let text_len = u32::try_from(entry.text.len()).ok()?;
+        if !forward {
+            if let Some((from_block, from_byte)) = self.previous_deletable(block_id, byte) {
+                return Some(Selection {
+                    anchor: self.map.caret_at(from_block, from_byte)?,
+                    focus: self.map.caret_at(block_id, byte)?,
+                });
+            }
+            if byte != 0 {
+                return None;
+            }
+            // 块首：删前一个块最后一个可删单元（前一块是聚合块 → 末个子节点的末字）。
+            let previous = BlockId(block_id.0.checked_sub(1)?);
+            let len = u32::try_from(self.map.block(previous)?.text.len()).ok()?;
+            let (from_block, from_byte) = self.previous_deletable(previous, len)?;
+            Some(Selection {
+                anchor: self.map.caret_at(from_block, from_byte)?,
+                focus: self.map.caret_at(block_id, 0)?,
+            })
+        } else {
+            if let Some((to_block, to_byte)) = self.next_deletable(block_id, byte) {
+                return Some(Selection {
+                    anchor: self.map.caret_at(block_id, byte)?,
+                    focus: self.map.caret_at(to_block, to_byte)?,
+                });
+            }
+            if byte < text_len {
+                return None;
+            }
+            // 块尾：删后一个块第一个可删单元（后一块是聚合块 → 首个子节点的首字）。
+            let next = BlockId(block_id.0.checked_add(1)?);
+            let (to_block, to_byte) = self.next_deletable(next, 0)?;
+            Some(Selection {
+                anchor: self.map.caret_at(block_id, text_len)?,
+                focus: self.map.caret_at(to_block, to_byte)?,
+            })
+        }
+    }
+
+    /// 从 `byte` 往前找**可删**区间 `[from, byte)` 的起点：跳过聚合分隔符，直到区间里
+    /// 至少有一个属于节点的字节；`byte == 0` → `None`。
+    fn previous_deletable(&self, block_id: BlockId, byte: u32) -> Option<(BlockId, u32)> {
+        let entry = self.map.block(block_id)?;
+        let mut from = byte as usize;
+        loop {
+            if from == 0 {
+                return None;
+            }
+            from = prev_char_boundary(&entry.text, from);
+            let from_u32 = u32::try_from(from).ok()?;
+            if !self.map.node_ranges(block_id, from_u32..byte).is_empty() {
+                return Some((block_id, from_u32));
+            }
+        }
+    }
+
+    /// 从 `byte` 往后找**可删**区间 `[byte, to)` 的终点（跳过聚合分隔符）；`byte == len` → `None`。
+    fn next_deletable(&self, block_id: BlockId, byte: u32) -> Option<(BlockId, u32)> {
+        let entry = self.map.block(block_id)?;
+        let text_len = u32::try_from(entry.text.len()).ok()?;
+        let mut to = byte as usize;
+        loop {
+            if to >= text_len as usize {
+                return None;
+            }
+            to = next_char_boundary(&entry.text, to);
+            let to_u32 = u32::try_from(to).ok()?;
+            if !self.map.node_ranges(block_id, byte..to_u32).is_empty() {
+                return Some((block_id, to_u32));
+            }
+        }
+    }
+
+    /// 应用一次删除（选区 → `delete_selection` → 同一条 Patch/undo 通道）。
+    ///
+    /// 只覆盖分隔符（`node_ranges` 为空）时 `delete_selection` 返回"没删任何字节"，
+    /// 这里按**未改动**处理（不 push 空 patch、不重排）。
+    fn apply_deletion(&mut self, selection: &Selection) -> bool {
+        if selection.is_collapsed() {
+            return false;
+        }
+        let before = self.tree.clone();
+        let Some((tree, caret)) = delete_selection(&self.tree, &self.map, selection) else {
+            return false;
+        };
+        if tree == before {
+            return false;
+        }
+        self.commit_tree(&before, tree, caret)
+    }
+
+    /// **唯一写回入口**（输入与删除共用）：算 Patch → 重建映射 → 落树/栈/光标。
+    ///
+    /// 任何一步失败（空 patch、映射建不起来）都保持原状并返回 `false`，
+    /// **不 push patch、不留半截状态**（规格 §4.6 第 7 步）。
+    fn commit_tree(&mut self, before: &Tree, tree: Tree, caret: Caret) -> bool {
+        let patch = Patch::from_diff(before, &tree, PatchSource::Human, now_ms());
         if patch.edits.is_empty() {
             return false;
         }
-        // 4) 映射重建（失败 → 整个提交回滚；规格 §4.6 第 7 步）
         let Some(map) = DocMap::build(&tree).ok() else {
             return false;
         };
-        // 5) 全部成功才落状态：栈、树、映射、光标。
         self.undo.push(patch);
         self.redo.clear();
         self.tree = tree;
         self.map = map;
-        self.sel = Selection::collapsed(Caret {
-            node_id: caret.node_id,
-            byte_offset: new_offset,
-        });
+        self.sel = Selection::collapsed(caret);
+        self.preedit = None;
         true
     }
 
@@ -794,6 +987,18 @@ fn now_ms() -> u64 {
 /// 收成一个函数的原因：两者共享**同一套**当帧输入（res/page/vm/canvas/闪烁相位），
 /// 分开传参写错一个就会让光标与预编辑串落在不同页/不同缩放上。
 pub(crate) fn draw_edit_overlay(painter: &egui::Painter, editor: &Editor, input: &InputInfo<'_>) {
+    // 1) 选区高亮（最底层，画在纹理之上、纸张之内；不进纹理/不进 PDF，§4.2）。
+    //    只画当前页的矩形，**不触发重排/重光栅化**（选区变化是纯叠层变化）。
+    let _ = draw_selection(
+        painter,
+        input.res,
+        editor.map(),
+        editor.selection(),
+        input.page,
+        input.vm,
+        input.canvas,
+    );
+    // 2) 光标（矢量叠层，T-E5）。
     let frame = CaretFrame {
         res: input.res,
         map: editor.map(),
@@ -804,6 +1009,7 @@ pub(crate) fn draw_edit_overlay(painter: &egui::Painter, editor: &Editor, input:
         elapsed_ms: editor.blink_elapsed_ms(),
     };
     let _ = draw_caret(painter, &frame);
+    // 3) IME 预编辑串（T-E6）。
     editor.draw_preedit(painter, input);
 }
 
@@ -895,6 +1101,59 @@ mod tests {
             return None;
         }
         Some(bytes)
+    }
+
+    /// 真排版夹具：单段落文本 → `(Tree, LayoutResult)`；字体缺失 → `None`（不假绿）。
+    fn layout_of(text: &str) -> Option<(Tree, LayoutResult)> {
+        let font_bytes = load_font()?;
+        let font = skrifa::FontRef::new(&font_bytes).ok()?;
+        let tree = tree_of(vec![paragraph("p-0001", text)]);
+        let res = matia_core::layout::layout(&tree, &font, &PageSetup::a4_default());
+        Some((tree, res))
+    }
+
+    /// 第 `line_index` 行第 `glyph_index` 个字形**左 1/4** 的屏幕点（落在簇左半 → 插入点
+    /// 在该簇起点；`hit_test` 的 `before=true`，规格 §2.3-7）。
+    fn glyph_screen_pos(
+        res: &LayoutResult,
+        line_index: usize,
+        glyph_index: usize,
+        vm: ViewMap,
+        canvas: CanvasMap,
+    ) -> egui::Pos2 {
+        let line = &res.pages[0].blocks[0].lines[line_index];
+        let glyph = &line.glyphs[glyph_index];
+        let l1 = Point2 {
+            x: Length::from_milli(glyph.x.milli() + glyph.advance.milli() / 4),
+            y: Length::from_milli(line.baseline.milli() - 2_000),
+        };
+        canvas.canvas_to_screen(layout_to_px(res, l1, vm))
+    }
+
+    fn press(pos: egui::Pos2, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers,
+        }
+    }
+
+    fn release(pos: egui::Pos2) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// 在 `pos` 上连按 `count` 次（每次按下后释放）：1 = 单击、2 = 双击、3 = 三击。
+    fn click_times(editor: &mut Editor, input: &InputInfo<'_>, pos: egui::Pos2, count: u8) {
+        for _ in 0..count {
+            editor.handle_events(&[press(pos, egui::Modifiers::NONE)], input);
+            editor.handle_events(&[release(pos)], input);
+        }
     }
 
     #[test]
@@ -1220,6 +1479,325 @@ mod tests {
             after_bytes,
             before_bytes + 5 * "字".len(),
             "5 次上屏后文档总字节数必须恰好 +15"
+        );
+    }
+
+    // ------------------------------------------------------------ 双击/三击/Shift+点击（§3.5/§3.6）
+
+    #[test]
+    fn test_double_click_selects_word() {
+        // §3.6 的裁定：中文按"一个字"。双击"排"必须只选中"排"，不是整段。
+        use matia_core::edit::selection::selection_text;
+        let Some((tree, res)) = layout_of("中文排版引擎") else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let vm = exact_vm();
+        let canvas = canvas_for(&res, vm);
+        let input = InputInfo {
+            res: &res,
+            page: 0,
+            vm,
+            canvas,
+            focused: true,
+        };
+        let pos = glyph_screen_pos(&res, 0, 2, vm, canvas);
+        let mut editor = Editor::new(tree).expect("DocMap");
+        click_times(&mut editor, &input, pos, 2);
+        assert!(!editor.sel.is_collapsed(), "双击必须产生选区");
+        // 内容等式：选区文本 == 被双击的那个汉字（不是整段、不是空串）。
+        assert_eq!(
+            selection_text(&editor.map, editor.tree(), &editor.sel),
+            "排",
+            "双击中文必须选中一个字（§3.6：不是按词）"
+        );
+        assert_eq!(
+            (
+                editor.sel.anchor.node_id.0.as_str(),
+                editor.sel.anchor.byte_offset
+            ),
+            ("p-0001", 6),
+            "双击选区 anchor 必须落在被双击字的起点"
+        );
+        assert_eq!(
+            (
+                editor.sel.focus.node_id.0.as_str(),
+                editor.sel.focus.byte_offset
+            ),
+            ("p-0001", 9),
+            "双击选区 focus 必须落在被双击字的终点"
+        );
+    }
+
+    #[test]
+    fn test_triple_click_selects_block() {
+        // §3.5：三击选中整个块（anchor = 块首、focus = 块尾）。
+        use matia_core::edit::selection::selection_text;
+        let Some((tree, res)) = layout_of("中文排版引擎") else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let vm = exact_vm();
+        let canvas = canvas_for(&res, vm);
+        let input = InputInfo {
+            res: &res,
+            page: 0,
+            vm,
+            canvas,
+            focused: true,
+        };
+        let pos = glyph_screen_pos(&res, 0, 2, vm, canvas);
+        let mut editor = Editor::new(tree).expect("DocMap");
+        click_times(&mut editor, &input, pos, 3);
+        assert!(!editor.sel.is_collapsed(), "三击必须产生选区");
+        assert_eq!(
+            selection_text(&editor.map, editor.tree(), &editor.sel),
+            "中文排版引擎",
+            "三击必须选中整个块（不是只选中一个字）"
+        );
+        assert_eq!(
+            (
+                editor.sel.anchor.node_id.0.as_str(),
+                editor.sel.anchor.byte_offset
+            ),
+            ("p-0001", 0),
+            "三击 anchor 必须是块首"
+        );
+        assert_eq!(
+            (
+                editor.sel.focus.node_id.0.as_str(),
+                editor.sel.focus.byte_offset
+            ),
+            ("p-0001", 18),
+            "三击 focus 必须是块尾（6 个汉字 = 18 字节）"
+        );
+    }
+
+    #[test]
+    fn test_shift_click_extends() {
+        // §3.5：Shift+点击只动 focus、anchor 不动（可反向）。
+        use matia_core::edit::selection::selection_text;
+        let Some((tree, res)) = layout_of("中文排版引擎") else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let vm = exact_vm();
+        let canvas = canvas_for(&res, vm);
+        let input = InputInfo {
+            res: &res,
+            page: 0,
+            vm,
+            canvas,
+            focused: true,
+        };
+        let first = glyph_screen_pos(&res, 0, 0, vm, canvas);
+        let third = glyph_screen_pos(&res, 0, 2, vm, canvas);
+        let mut editor = Editor::new(tree).expect("DocMap");
+        click_times(&mut editor, &input, first, 1);
+        assert!(editor.sel.is_collapsed(), "单击必须折叠选区");
+        let anchor_before = editor.sel.anchor.clone();
+        editor.handle_events(&[press(third, egui::Modifiers::SHIFT)], &input);
+        editor.handle_events(&[release(third)], &input);
+        assert!(!editor.sel.is_collapsed(), "Shift+点击必须产生选区");
+        assert_eq!(
+            editor.sel.anchor, anchor_before,
+            "Shift+点击的 anchor 必须保持单击时的插入点不动"
+        );
+        assert_eq!(
+            editor.sel.focus.byte_offset, 6,
+            "Shift+点击的 focus 必须落在被点字的起点"
+        );
+        assert_eq!(
+            selection_text(&editor.map, editor.tree(), &editor.sel),
+            "中文",
+            "Shift+点击的选区文本必须是被扩展的源文本"
+        );
+    }
+
+    // ------------------------------------------------------------ Backspace / Delete（§3.5/§4.6）
+
+    #[test]
+    fn test_backspace_deletes_char_or_selection() {
+        // 同一测试两条断言（任务判据）：
+        //   ① 无选区退格 → 删前一个字（同一 Patch/undo 通道）；
+        //   ② 有选区退格 → 删整个选区，一次撤销可回。
+        let tree = tree_of(vec![paragraph("p-0001", "正文")]);
+        let res = empty_res();
+        let input = input(&res);
+        let mut editor = Editor::new(tree.clone()).expect("DocMap");
+
+        // ① 无选区：插入点在第 2 个字之前（字节 3），退格删"正"。
+        editor.sel = Selection::collapsed(Caret {
+            node_id: NodeId("p-0001".to_string()),
+            byte_offset: 3,
+        });
+        let outcome = editor.handle_events(
+            &[key_event(egui::Key::Backspace, egui::Modifiers::NONE)],
+            &input,
+        );
+        assert!(outcome.relayout, "退格删字必须触发重排");
+        assert_eq!(
+            editor.tree().nodes[0].text,
+            "文",
+            "无选区退格必须删前一个字"
+        );
+        assert_eq!(
+            editor.caret(),
+            &Caret {
+                node_id: NodeId("p-0001".to_string()),
+                byte_offset: 0
+            },
+            "退格后插入点必须落到被删区间的起点"
+        );
+        assert_eq!(editor.undo.human_len(), 1, "一次退格必须是一步撤销");
+        assert!(editor.undo(), "撤销必须成功");
+        assert_eq!(editor.tree(), &tree, "撤销后必须逐字段回到改前");
+
+        // ② 有选区：全选（Ctrl/Cmd+A）后退格 → 删整个选区。
+        editor.handle_events(&[key_event(egui::Key::A, egui::Modifiers::COMMAND)], &input);
+        assert!(!editor.sel.is_collapsed(), "Ctrl/Cmd+A 必须全选");
+        let outcome = editor.handle_events(
+            &[key_event(egui::Key::Backspace, egui::Modifiers::NONE)],
+            &input,
+        );
+        assert!(outcome.relayout, "有选区退格必须触发重排");
+        assert_eq!(
+            editor.tree().nodes[0].text,
+            "",
+            "有选区退格必须删整个选区（不是只删一个字）"
+        );
+        assert_eq!(
+            editor.caret().byte_offset,
+            0,
+            "删完整选区后插入点必须落在块首"
+        );
+    }
+
+    #[test]
+    fn test_delete_selection_removes_text() {
+        // Delete 有选区 → 删选区；无选区 → 删后一个字（两条都是同一 Patch/undo 通道）。
+        // 夹具：甲乙丙丁戊 = 15 字节（每字 3 字节），字节 3..6 = 乙、6..9 = 丙。
+        let tree = tree_of(vec![paragraph("p-0001", "甲乙丙丁戊")]);
+        let res = empty_res();
+        let input = input(&res);
+        let mut editor = Editor::new(tree).expect("DocMap");
+        let caret_at = |byte: usize| Caret {
+            node_id: NodeId("p-0001".to_string()),
+            byte_offset: byte,
+        };
+
+        // 选区 [3, 9) = "乙丙"，Delete 后剩 "甲丁戊"。
+        editor.sel = Selection {
+            anchor: caret_at(3),
+            focus: caret_at(9),
+        };
+        let outcome = editor.handle_events(
+            &[key_event(egui::Key::Delete, egui::Modifiers::NONE)],
+            &input,
+        );
+        assert!(outcome.relayout, "Delete 删选区必须触发重排");
+        assert_eq!(
+            editor.tree().nodes[0].text,
+            "甲丁戊",
+            "Delete 必须删掉选区覆盖的源文本 [3,9) = 乙丙"
+        );
+        assert_eq!(
+            editor.caret(),
+            &caret_at(3),
+            "删除后插入点必须落在被删区间起点"
+        );
+        assert_eq!(editor.undo.human_len(), 1, "一次删除必须是一步撤销");
+        assert!(editor.undo());
+        assert_eq!(
+            editor.tree().nodes[0].text,
+            "甲乙丙丁戊",
+            "撤销必须恢复原文"
+        );
+
+        // 无选区：插入点在"乙"（字节 3）处 Delete → 删后一个字"乙" → "甲丙丁戊"。
+        editor.sel = Selection::collapsed(caret_at(3));
+        let outcome = editor.handle_events(
+            &[key_event(egui::Key::Delete, egui::Modifiers::NONE)],
+            &input,
+        );
+        assert!(outcome.relayout, "无选区 Delete 必须触发重排");
+        assert_eq!(
+            editor.tree().nodes[0].text,
+            "甲丙丁戊",
+            "无选区 Delete 必须删后一个字（不是退格）"
+        );
+        assert_eq!(editor.caret(), &caret_at(3), "Delete 后插入点留在原处");
+    }
+
+    // ------------------------------------------------------------ Up/Down 保列（§3.7，壳级）
+
+    #[test]
+    fn test_arrow_up_down_keep_column() {
+        // editor 级判据：连按 ↓ 后，caret 所在块的字节对应 x 不变、y 递增。
+        let Some((tree, res)) = layout_of(&"汉字".repeat(80)) else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let block = res
+            .pages
+            .first()
+            .and_then(|page| page.blocks.first())
+            .expect("样张必须有块");
+        assert!(
+            block.lines.len() >= 3,
+            "夹具必须排成 3 行以上才能验连按 ↓，实得 {} 行",
+            block.lines.len()
+        );
+        assert_eq!(block.id, BlockId(0), "夹具前提：首块 = 文档唯一段落");
+        let vm = exact_vm();
+        let canvas = canvas_for(&res, vm);
+        let input = InputInfo {
+            res: &res,
+            page: 0,
+            vm,
+            canvas,
+            focused: true,
+        };
+        let mut editor = Editor::new(tree).expect("DocMap");
+        // 起点 = 首行第 2 个汉字的簇起点（字节 3）。
+        editor.sel = Selection::collapsed(Caret {
+            node_id: NodeId("p-0001".to_string()),
+            byte_offset: 3,
+        });
+        let first = editor.caret_rect(&input).expect("起点必须有矩形");
+        let mut previous_y = first.y;
+        for step in 1..=2usize {
+            editor.handle_events(
+                &[key_event(egui::Key::ArrowDown, egui::Modifiers::NONE)],
+                &input,
+            );
+            // 内容等式：第 step 行的第 2 个字符（字节 = 该行第 2 个字形的簇起点）。
+            let expected = Caret {
+                node_id: NodeId("p-0001".to_string()),
+                byte_offset: block.lines[step].glyphs[1].cluster_start as usize,
+            };
+            assert_eq!(
+                editor.caret(),
+                &expected,
+                "第 {step} 次 ↓ 必须落到第 {step} 行的同一列"
+            );
+            let rect = editor.caret_rect(&input).expect("落点必须有矩形");
+            assert_eq!(
+                rect.x, first.x,
+                "第 {step} 次 ↓ 后 caret 的块内字节对应 x 必须不变（保列）"
+            );
+            assert!(rect.y > previous_y, "连按 ↓ 的 y 必须递增");
+            previous_y = rect.y;
+        }
+        // ↑ 回上一行同一列。
+        editor.handle_events(
+            &[key_event(egui::Key::ArrowUp, egui::Modifiers::NONE)],
+            &input,
+        );
+        assert_eq!(
+            editor.caret().byte_offset,
+            block.lines[1].glyphs[1].cluster_start as usize,
+            "↑ 必须回到上一视觉行的同一列"
         );
     }
 }

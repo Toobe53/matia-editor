@@ -15,8 +15,8 @@
 # 注意：从本表消失（降级 pub(crate)/删除）不算红，只打提示——因为 §32 R1 的收窄
 #       工作（docs/dev/api-narrowing-plan.md S2–S8）正在把 pub fn 一批批降级。
 #
-# 条目数：335（其中契约 49，非契约 286）
-# 按 crate：matia-cli 3 / matia-core 202 / matia-desktop 44 / matia-ffi 14 / matia-i18n 2 / matia-plugin 42 / matia-presenter 28
+# 条目数：363（其中契约 49，非契约 314）
+# 按 crate：matia-cli 3 / matia-core 215 / matia-desktop 59 / matia-ffi 14 / matia-i18n 2 / matia-plugin 42 / matia-presenter 28
 matia-cli/pdfwrite.rs	one_page_pdf	非契约
 matia-cli/pdfwrite.rs	sanitize_ascii	非契约
 matia-cli/zipread.rs	read_entry	非契约
@@ -35,6 +35,7 @@ matia-core/doc/mod.rs	is_readable	契约
 matia-core/doc/mod.rs	to_canonical	契约
 matia-core/edit/caret.rs	caret_blink_visible	非契约
 matia-core/edit/caret.rs	caret_rect	非契约
+matia-core/edit/caret.rs	move_caret	非契约
 matia-core/edit/doc_map.rs	block	非契约
 matia-core/edit/doc_map.rs	block_byte	非契约
 matia-core/edit/doc_map.rs	build	非契约
@@ -56,6 +57,7 @@ matia-core/edit/selection.rs	delete_selection	非契约
 matia-core/edit/selection.rs	is_collapsed	非契约
 matia-core/edit/selection.rs	reversed	非契约
 matia-core/edit/selection.rs	selection_range	非契约
+matia-core/edit/selection.rs	selection_rects	非契约
 matia-core/edit/selection.rs	selection_text	非契约
 matia-core/edit/word.rs	word_class	非契约
 matia-core/edit/word.rs	word_span_at	非契约
@@ -256,6 +258,8 @@ matia-desktop/edit_view.rs	draw_caret	非契约
 matia-desktop/edit_view.rs	next_blink_wait_ms	非契约
 matia-desktop/edit_view.rs	rect_px	非契约
 matia-desktop/edit_view.rs	screen_to_canvas	非契约
+matia-desktop/edit_view.rs	draw_selection	非契约
+matia-desktop/edit_view.rs	exact_rect	非契约
 matia-desktop/editor.rs	blink_elapsed_ms	非契约
 matia-desktop/editor.rs	blink_running	非契约
 matia-desktop/editor.rs	caret	非契约
@@ -267,6 +271,7 @@ matia-desktop/editor.rs	handle_events	非契约
 matia-desktop/editor.rs	map	非契约
 matia-desktop/editor.rs	new	非契约
 matia-desktop/editor.rs	tree	非契约
+matia-desktop/editor.rs	selection	非契约
 matia-desktop/engine.rs	doc	非契约
 matia-desktop/engine.rs	draft	非契约
 matia-desktop/engine.rs	draft_mut	非契约

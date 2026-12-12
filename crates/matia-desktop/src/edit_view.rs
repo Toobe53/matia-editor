@@ -27,6 +27,7 @@
 use eframe::egui;
 use matia_core::edit::caret::{caret_blink_visible, caret_rect, RectPx, CARET_BLINK_PERIOD_MS};
 use matia_core::edit::doc_map::DocMap;
+use matia_core::edit::selection::{selection_rects, Selection};
 use matia_core::edit::{Caret, Point2, Px, ViewMap};
 use matia_core::layout::LayoutResult;
 
@@ -42,6 +43,15 @@ pub(crate) const CARET_COLOR: egui::Color32 = egui::Color32::from_gray(20);
 /// 1 逻辑点（`page_rect.size() / canvas` < 1），而宽度是"视觉最小可辨"问题——
 /// 由壳在屏幕空间补齐，**不许**把这个乘进引擎（DPI 不泄漏进 core，规格 §4.1 尾注）。
 pub(crate) const CARET_WIDTH_LP: f32 = 2.0;
+
+/// 选区高亮填充色（**占位**，按 D-20：15% 透明的强调色）。
+///
+/// 强调色取与 `CARET_COLOR` 同族的中性蓝 `(63, 110, 195)`，按 15% 不透明度预乘：
+/// `(63×0.149, 110×0.149, 195×0.149) ≈ (9, 16, 29)`，alpha = `round(255×0.149) = 38`。
+/// 与光标颜色一样是**主题 token 的占位**（§6.6 N-3 设计交付物未到）；token 化时只改
+/// 本常量，不动绘制流程。
+pub(crate) const SELECTION_FILL: egui::Color32 =
+    egui::Color32::from_rgba_premultiplied(9, 16, 29, 38);
 
 /// 画布 ↔ egui 逻辑点的**唯一**比例映射（规格 §1.5）。
 ///
@@ -83,16 +93,24 @@ impl CanvasMap {
         }
     }
 
-    /// L3 矩形 → egui 矩形；宽度不足 [`CARET_WIDTH_LP`] 时**以原中心居中补齐**（D-20）。
+    /// L3 矩形 → egui 矩形，**不做任何视觉加宽**（选区高亮用：面积必须精确）。
     ///
-    /// 居中而不是向右长：插入点是一根"线"，加宽不能让它在行首/行末看起来偏了半格。
-    pub(crate) fn rect_px(&self, r: RectPx) -> egui::Rect {
+    /// 与 [`CanvasMap::rect_px`] 的区别只在"最小宽度"：选区矩形的宽来自簇盒几何，
+    /// 不能被 2 逻辑像素的下限改写（否则高亮面积和 != 选中簇盒面积和，§3.3 判据）。
+    pub(crate) fn exact_rect(&self, r: RectPx) -> egui::Rect {
         let min = self.canvas_to_screen(Point2 { x: r.x, y: r.y });
         let max = self.canvas_to_screen(Point2 {
             x: Px(r.x.0.saturating_add(r.w.0)),
             y: Px(r.y.0.saturating_add(r.h.0)),
         });
-        let rect = egui::Rect::from_min_max(min, max);
+        egui::Rect::from_min_max(min, max)
+    }
+
+    /// L3 矩形 → egui 矩形；宽度不足 [`CARET_WIDTH_LP`] 时**以原中心居中补齐**（D-20）。
+    ///
+    /// 居中而不是向右长：插入点是一根"线"，加宽不能让它在行首/行末看起来偏了半格。
+    pub(crate) fn rect_px(&self, r: RectPx) -> egui::Rect {
+        let rect = self.exact_rect(r);
         let width = rect.width().max(CARET_WIDTH_LP);
         egui::Rect::from_center_size(
             egui::pos2(rect.center().x, rect.center().y),
@@ -164,6 +182,40 @@ pub(crate) fn draw_caret(painter: &egui::Painter, frame: &CaretFrame<'_>) -> Opt
     )?);
     painter.rect_filled(rect, 0.0, CARET_COLOR);
     Some(rect)
+}
+
+/// 画选区高亮（§3.3/§4.2）：矢量矩形画在引擎纹理之上、纸张矩形之内。
+///
+/// 输入全部是当帧值：`res` 排版结果、`map` 块↔节点↔字节、`sel` 选区、`page` 当前页、
+/// `vm` 由当帧 `RasterImage` 构造、`canvas` 屏幕映射。返回实际画出的矩形个数。
+///
+/// **不重光栅化**：本函数只调 `painter.rect_filled`，不碰 `ShellEngine`/纹理；叠层也
+/// **不进 PDF**（导出路径不经过 `draw_edit_overlay`）。跨页选区只在当前页画——
+/// `selection_rects` 返回的 `(page, rect)` 里 `page != 当前页` 的跳过（§3.3：页是派生量，
+/// 翻页后自然画到那一页）。
+pub(crate) fn draw_selection(
+    painter: &egui::Painter,
+    res: &LayoutResult,
+    map: &DocMap,
+    sel: &Selection,
+    page: usize,
+    vm: ViewMap,
+    canvas: CanvasMap,
+) -> usize {
+    let rects = selection_rects(res, map, sel, vm);
+    let mut drawn = 0usize;
+    for (rect_page, rect) in rects {
+        if rect_page != page {
+            continue;
+        }
+        let screen = canvas.exact_rect(rect);
+        if screen.width() <= 0.0 || screen.height() <= 0.0 {
+            continue;
+        }
+        painter.rect_filled(screen, 0.0, SELECTION_FILL);
+        drawn += 1;
+    }
+    drawn
 }
 
 /// 距离下一次闪烁相位翻转还有多少毫秒（1..=530）。
