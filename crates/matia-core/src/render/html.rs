@@ -6,7 +6,8 @@
 //! 所以这里不写第二套排版逻辑，只给已有的块加 CSS 时间轴。
 #![deny(missing_docs)]
 
-use crate::layout::LayoutResult;
+use crate::geom::Length;
+use crate::layout::{LayoutResult, Page, PageItem};
 use crate::render::GlyphPathCache;
 use skrifa::FontRef;
 use std::fmt::Write as _;
@@ -115,7 +116,9 @@ html,body{{margin:0;padding:0;background:#222;font-family:system-ui,-apple-syste
             out.push_str("</g>\n");
             block_index += 1;
         }
-        out.push_str("</svg>\n</div>\n");
+        out.push_str("</svg>\n");
+        push_page_rules(&mut out, res, page);
+        out.push_str("</div>\n");
     }
 
     out.push_str(&format!(
@@ -125,4 +128,37 @@ html,body{{margin:0;padding:0;background:#222;font-family:system-ui,-apple-syste
         tl.stagger_ms
     ));
     out
+}
+
+/// 一页的 `PageItem::Rule` → 绝对定位 `<div>`（R-11 渲染通道 v1）。
+///
+/// **单位口径**：`.slide` 是响应式容器（`width:min(92vw,{w}px)`），内部 `<svg>` 用
+/// `viewBox="0 0 {w} {h}"` 等比缩放。若 `left/top` 写 pt，窄屏（`92vw < {w}px`）时
+/// 不会跟着 SVG 的 viewBox 一起缩放，线会与字形错位；这里用**百分比**（相对页面容器），
+/// 它与 viewBox 的比例映射一致，任意屏宽下都与字形同比例对齐。
+/// 页面坐标原值另存 `data-x-pt`/`data-page-y`/`data-width-pt`/`data-thickness-pt`
+/// （与 `layout::page_point` 同口径、三位小数），供诊断与测试逐字符核对。
+fn push_page_rules(out: &mut String, res: &LayoutResult, page: &Page) {
+    let s = &res.setup;
+    let w = s.width.to_pt_f64();
+    let h = s.height.to_pt_f64();
+    let content_w = s.content_width().to_pt_f64();
+    for item in &page.items {
+        let PageItem::Rule { top, thickness } = item else {
+            continue;
+        };
+        let (x, y) = crate::layout::page_point(res, Length::ZERO, *top);
+        let line_width = thickness.to_pt_f64();
+        let left = x / w * 100.0;
+        let top_pct = y / h * 100.0;
+        let width = content_w / w * 100.0;
+        let height = line_width / h * 100.0;
+        let _ = writeln!(
+            out,
+            "<div class=\"rule\" data-x-pt=\"{x:.3}\" data-page-y=\"{y:.3}\" \
+data-width-pt=\"{content_w:.3}\" data-thickness-pt=\"{line_width:.3}\" \
+style=\"position:absolute;left:{left:.4}%;top:{top_pct:.4}%;width:{width:.4}%;\
+height:{height:.4}%;background:#000000\"></div>"
+        );
+    }
 }

@@ -2,7 +2,8 @@
 //! 页面 → SVG（字形为路径，含 `data-block` 以便动效层定位）。
 #![deny(missing_docs)]
 
-use crate::layout::{LayoutResult, Line};
+use crate::geom::Length;
+use crate::layout::{LayoutResult, Line, Page, PageItem};
 use crate::render::GlyphPathCache;
 use skrifa::FontRef;
 use std::fmt::Write as _;
@@ -44,6 +45,7 @@ pub fn page_to_svg_with(
         push_glyph_paths(&mut out, res, font, &block.lines, cache);
         out.push_str("</g>\n");
     }
+    push_page_rules(&mut out, res, page);
     out.push_str("</svg>\n");
     out
 }
@@ -116,8 +118,32 @@ fn page_body(
         push_glyph_paths(&mut out, res, font, &block.lines, cache);
         out.push_str("</g>\n");
     }
+    push_page_rules(&mut out, res, page);
     let _ = h;
     out
+}
+
+/// 一页的 `PageItem::Rule` → `<line>`（R-11 渲染通道 v1）。
+///
+/// 坐标系与字形路径完全相同：`layout::page_point` 给出 L2（纸张左上、y 向下、pt），
+/// 所以多页 SVG 的页面 `translate`/`clipPath`、单页 SVG 的 `viewBox` 会一并对线生效。
+/// 线中心 = `top + thickness/2`，`stroke-width` = `thickness`（pt，三位小数）。
+fn push_page_rules(out: &mut String, res: &LayoutResult, page: &Page) {
+    let cw = res.setup.content_width();
+    for item in &page.items {
+        let PageItem::Rule { top, thickness } = item else {
+            continue;
+        };
+        let (x1, y_down) = crate::layout::page_point(res, Length::ZERO, *top);
+        let (x2, _) = crate::layout::page_point(res, cw, *top);
+        let y = y_down + thickness.to_pt_f64() / 2.0;
+        let line_width = thickness.to_pt_f64();
+        let _ = writeln!(
+            out,
+            "<line x1=\"{x1:.3}\" y1=\"{y:.3}\" x2=\"{x2:.3}\" y2=\"{y:.3}\" \
+stroke=\"#000000\" stroke-width=\"{line_width:.3}\"/>"
+        );
+    }
 }
 
 /// 把一个块的行序列写成 `<path>` 元素（单页/多页两条路径共用，保证字节一致）。

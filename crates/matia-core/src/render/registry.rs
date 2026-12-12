@@ -7,7 +7,7 @@
 
 use crate::error::{Code, MatiaError, Result};
 use crate::geom::Length;
-use crate::layout::LayoutResult;
+use crate::layout::{LayoutResult, PageItem};
 use skrifa::FontRef;
 use std::collections::BTreeMap;
 
@@ -283,10 +283,12 @@ impl Registry {
     }
     /// 导出：先做能力检查，缺能力直接报 MT-4001（**导完才发现丢内容**是更糟的失败）
     ///
-    /// 除"格式能力"外还有一道**内容门禁**（R-11）：`Page.items` 已是非行内容通道
-    /// （表切片/分隔线/图/公式），但三个渲染器仍然只读 [`crate::layout::Page::blocks`]。
-    /// `items` 非空时若放行，这些页面元素会被**静默丢弃**；缺能力与"通道已有内容、
-    /// 渲染器还没接"是同一类失败（当前导出路径装不下文档的某个特性），共用 MT-4001。
+    /// 除"格式能力"外还有一道**内容门禁**（R-11）：`Page.items` 是非行内容通道
+    /// （表切片/分隔线/图/公式）。门禁按**变体**判定（v1）：`PageItem::Rule` 已由三个
+    /// 内置导出器真正渲染（PDF 内容流 / SVG `<line>` / HTML 绝对定位 div），放行；
+    /// `PageItem::Text` / `PageItem::TableSlice` 还没有消费者，仍必须拒——若放行，
+    /// 这些页面元素会被**静默丢弃**。缺能力与"通道已有内容、渲染器还没接"是同一类
+    /// 失败（当前导出路径装不下文档的某个特性），共用 MT-4001。
     pub fn export(
         &self,
         id: ExporterId,
@@ -301,16 +303,14 @@ impl Registry {
                 format!("unregistered exporter: {}", id.as_str()),
             )
         })?;
-        // R-11：`Page.items` 非空 = 文档里有渲染器尚未消费的页面元素。
-        // 拒绝而不是照旧只导出 `blocks`：静默丢表/图/线比报错更坏（用户拿到"成功"的残缺件）。
-        let unrendered: usize = res.pages.iter().map(|p| p.items.len()).sum();
-        if unrendered > 0 {
+        // R-11（v1，按变体判定）：`Rule` 已能画、`Text`/`TableSlice` 还不能。
+        // 拒绝而不是照旧只导出 `blocks`：静默丢表/图/正文比报错更坏（用户拿到"成功"的残缺件）。
+        if let Some((variant, total)) = first_unrendered_page_item(res) {
             return Err(MatiaError::new(
                 Code::ExportUnsupported,
                 format!(
-                    "{} 无法渲染 {} 个 PageItem（页面元素未实现，拒绝静默丢失内容）",
+                    "{} 无法渲染 {variant}（页面元素未实现，共 {total} 个 PageItem；拒绝静默丢失内容）",
                     id.as_str(),
-                    unrendered
                 ),
             ));
         }
@@ -325,10 +325,39 @@ impl Registry {
     }
 }
 
+/// R-11（v1）能力矩阵：返回**第一个**内置导出器尚未消费的 `PageItem` 变体名与 `items` 总数。
+///
+/// 判据按变体而不是按导出器：三个内置导出器对 `PageItem` 的能力一致（`Rule` 都能画，
+/// `Text`/`TableSlice` 都还没有消费者），所以一处判定即可覆盖三格式。新增变体或某个
+/// 导出器接上消费时，改这一处并同步更新 `test_render_rejects_unrenderable_page_items`
+/// 与 `test_render_rule_items_are_drawn`。
+fn first_unrendered_page_item(res: &LayoutResult) -> Option<(&'static str, usize)> {
+    let mut total = 0usize;
+    let mut first: Option<&'static str> = None;
+    for page in &res.pages {
+        for item in &page.items {
+            total += 1;
+            match item {
+                // 已接：PDF 内容流 / SVG `<line>` / HTML 绝对定位 div（R-11 渲染通道 v1）。
+                PageItem::Rule { .. } => {}
+                // 未接：行也走 items 的将来通道，三个导出器仍只读 `Page::blocks`。
+                PageItem::Text(_) => {
+                    first.get_or_insert("PageItem::Text");
+                }
+                // 未接：跨页表切片（T-015 v1 走行块策略，暂不构造本变体）。
+                PageItem::TableSlice(_) => {
+                    first.get_or_insert("PageItem::TableSlice");
+                }
+            }
+        }
+    }
+    first.map(|variant| (variant, total))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{layout_blocks, BlockKind, PageItem, PageSetup};
+    use crate::layout::{layout_blocks, BlockId, BlockKind, PageItem, PageSetup, TableSlice};
 
     /// 测试字体（与 `layout`/`facade` 测试同一约定：字体未就绪时跳过，`bootstrap.sh` 会拉 LFS）。
     fn font_bytes() -> Vec<u8> {
@@ -350,6 +379,123 @@ mod tests {
             text_layer: true,
             ..Capabilities::NONE
         }
+    }
+
+    /// 一页 A4 排版 + 指定页追加若干 `PageItem::Rule`（`(page, top, thickness)`）。
+    fn a4_with_rules(font: &FontRef<'_>, rules: &[(usize, Length, Length)]) -> LayoutResult {
+        let mut res = a4_result(
+            font,
+            &[(BlockKind::Paragraph, "分隔线渲染通道测试正文。".to_string())],
+        );
+        for &(page, top, thickness) in rules {
+            if let Some(p) = res.pages.get_mut(page) {
+                p.items.push(PageItem::Rule { top, thickness });
+            }
+        }
+        res
+    }
+
+    /// **独立手算**一条 `PageItem::Rule` 的页面几何（L2：纸张左上、y 向下、pt）：
+    /// 返回 `(x0, y_band, x1, thickness_pt)`。
+    ///
+    /// 公式独立于渲染实现（`docs/dev/coordinate-contract.md` §2）：
+    /// `x0 = margin`、`x1 = margin + content_width`、`y_band = margin + top`
+    /// （线带占 `[y_band, y_band + thickness]`，中心 = `y_band + thickness/2`）。
+    fn expected_rule_band(
+        setup: &PageSetup,
+        top: Length,
+        thickness: Length,
+    ) -> (f64, f64, f64, f64) {
+        let margin = setup.margin.to_pt_f64();
+        (
+            margin,
+            margin + top.to_pt_f64(),
+            margin + setup.content_width().to_pt_f64(),
+            thickness.to_pt_f64(),
+        )
+    }
+
+    /// 期望的 PDF 规则算子：线中心在 `y_band + w/2`，再翻成 PDF 用户空间
+    /// （`page_height - y_center`，与 `pdf::to_pdf_space` 同一条公式）。
+    fn expected_pdf_rule(setup: &PageSetup, top: Length, thickness: Length) -> String {
+        let (x0, y_band, x1, w) = expected_rule_band(setup, top, thickness);
+        let y = setup.height.to_pt_f64() - (y_band + w / 2.0);
+        format!("q 0 0 0 RG {w:.3} w {x0:.3} {y:.3} m {x1:.3} {y:.3} l S Q")
+    }
+
+    /// 期望的 SVG `<line>`：页面坐标（y 向下）直接用线中心，线宽 = thickness（pt）。
+    fn expected_svg_rule(setup: &PageSetup, top: Length, thickness: Length) -> String {
+        let (x0, y_band, x1, w) = expected_rule_band(setup, top, thickness);
+        let y = y_band + w / 2.0;
+        format!(
+            "<line x1=\"{x0:.3}\" y1=\"{y:.3}\" x2=\"{x1:.3}\" y2=\"{y:.3}\" \
+stroke=\"#000000\" stroke-width=\"{w:.3}\"/>"
+        )
+    }
+
+    /// 期望的 HTML rule div：`style` 的百分比 = 页面坐标 / 页面尺寸（与 `.slide` 的
+    /// 响应式缩放一致），`data-x-pt`/`data-page-y`/`data-width-pt`/`data-thickness-pt`
+    /// 保留 page_point 口径的页面坐标原值。
+    fn expected_html_rule(setup: &PageSetup, top: Length, thickness: Length) -> String {
+        let (x0, y_band, _x1, w) = expected_rule_band(setup, top, thickness);
+        let page_w = setup.width.to_pt_f64();
+        let page_h = setup.height.to_pt_f64();
+        let content_w = setup.content_width().to_pt_f64();
+        let left = x0 / page_w * 100.0;
+        let top_pct = y_band / page_h * 100.0;
+        let width_pct = content_w / page_w * 100.0;
+        let height_pct = w / page_h * 100.0;
+        format!(
+            "<div class=\"rule\" data-x-pt=\"{x0:.3}\" data-page-y=\"{y_band:.3}\" \
+data-width-pt=\"{content_w:.3}\" data-thickness-pt=\"{w:.3}\" \
+style=\"position:absolute;left:{left:.4}%;top:{top_pct:.4}%;width:{width_pct:.4}%;\
+height:{height_pct:.4}%;background:#000000\"></div>"
+        )
+    }
+
+    /// 测试用迷你 PDF 流扫描器：按 `stream\n`…`\nendstream` 切出每个流的载荷。
+    ///
+    /// 只服务本模块的断言（生产代码从不读自己写出的 PDF）。规则流是**未压缩**的，
+    /// 所以既能从成品字节里逐字符核对规则算子，也能逐字节比对其余流（文本层不变）。
+    fn pdf_stream_payloads(pdf: &[u8]) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut i = 0usize;
+        while let Some(rel) = pdf[i..].windows(7).position(|w| w == b"stream\n") {
+            let data_start = i + rel + 7;
+            let Some(end_rel) = pdf[data_start..]
+                .windows(10)
+                .position(|w| w == b"\nendstream")
+            else {
+                break;
+            };
+            let data_end = data_start + end_rel;
+            out.push(pdf[data_start..data_end].to_vec());
+            i = data_end + 10;
+        }
+        out
+    }
+
+    /// 成品 PDF 里的规则算子（每条 Rule 一行；未压缩，逐字符可核对）。
+    fn pdf_rule_ops(pdf: &[u8]) -> Vec<String> {
+        let mut out = Vec::new();
+        for data in pdf_stream_payloads(pdf) {
+            if !data.starts_with(b"q 0 0 0 RG") {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&data);
+            for line in text.lines() {
+                out.push(line.to_string());
+            }
+        }
+        out
+    }
+
+    /// 除规则流以外的全部 PDF 流载荷（正文内容流、字体子集、ToUnicode……）。
+    fn pdf_non_rule_streams(pdf: &[u8]) -> Vec<Vec<u8>> {
+        pdf_stream_payloads(pdf)
+            .into_iter()
+            .filter(|data| !data.starts_with(b"q 0 0 0 RG"))
+            .collect()
     }
 
     #[test]
@@ -729,9 +875,10 @@ mod tests {
 
     #[test]
     fn test_render_rejects_unrenderable_page_items() {
-        // R-11：`Page.items` 是"通道先行"的非行内容（表切片/分隔线/图/公式）。
-        // 三个渲染器仍然只读 `Page::blocks` → `items` 非空时导出**必须报 MT-4001**，
-        // 不许"导出成功但内容少了"（静默丢内容比报错更坏）。
+        // R-11（v1 **语义升级**）：门禁从"任何非空 items 都拒"改为"按变体能力判定"。
+        // `PageItem::Rule` 已由三个内置导出器真正渲染（见 `test_render_rule_items_are_drawn`），
+        // 但 `PageItem::Text` / `PageItem::TableSlice` 仍没有消费者 → 必须按 MT-4001 拒绝，
+        // 且 detail 必须点名**是哪个变体**（不许退回"非空就拒"的笼统文案）。
         let bytes = font_bytes();
         if bytes.is_empty() {
             return;
@@ -739,48 +886,67 @@ mod tests {
         let Ok(font) = FontRef::new(&bytes) else {
             return;
         };
-        let mut res = a4_result(
+        let base = a4_result(
             &font,
             &[(BlockKind::Paragraph, "带有未实现页面元素。".to_string())],
         );
-        // 构造非空 `Page.items`（T-008 的 `PageItem` 枚举；Rule 变体只含两个定点长度，
-        // 不依赖表格/图片等尚未接线的子系统）。
-        res.pages[0].items.push(PageItem::Rule {
-            top: Length::from_milli(12_000),
-            thickness: Length::from_mm(1),
-        });
         let registry = Registry::with_builtin();
         let opts = ExportOpts::default();
-        let err = registry
-            .export(ExporterId::Pdf, &res, &font, &opts, &need_text_layer())
-            .expect_err("Page.items 非空时导出必须拒绝（否则静默丢页面元素）");
-        assert_eq!(
-            err.code,
-            Code::ExportUnsupported,
-            "页面元素未实现属于导出能力缺口，必须复用 MT-4001"
-        );
-        assert_eq!(err.code.to_string(), "MT-4001", "稳定编号不得换");
-        let msg = err.to_string();
-        assert!(msg.contains("MT-4001"), "文案必须带稳定编号：{msg}");
-        assert!(
-            msg.contains("PageItem"),
-            "文案必须点名 PageItem 通道：{msg}"
-        );
-        assert!(
-            msg.contains("页面元素未实现"),
-            "文案必须给出中文可读原因：{msg}"
-        );
-        // 门禁在 `Registry::export`，必须与导出格式无关（三种格式都拒）。
-        for id in [ExporterId::Pdf, ExporterId::Svg, ExporterId::Html] {
-            let e = registry
-                .export(id, &res, &font, &opts, &need_text_layer())
-                .expect_err("任何导出格式都不得静默丢 PageItem");
-            assert_eq!(e.code, Code::ExportUnsupported, "{id} 未按 MT-4001 拒绝");
+
+        // `PageItem::Text`：行盒也走 items 的将来通道（取本页真块克隆，不手搓 Block）。
+        let mut text_items = base.clone();
+        let first_block = text_items.pages[0].blocks[0].clone();
+        text_items.pages[0].items.push(PageItem::Text(first_block));
+        // `PageItem::TableSlice`：跨页表切片（T-015 v1 走行块策略，暂不构造本变体）。
+        let mut table_items = base.clone();
+        table_items.pages[0]
+            .items
+            .push(PageItem::TableSlice(TableSlice {
+                id: BlockId(7),
+                fragment: 0,
+                top: Length::ZERO,
+                height: Length::from_pt(10),
+                rows: 0..1,
+                repeat_header: false,
+                first: true,
+                last: true,
+            }));
+
+        for (case, res, variant) in [
+            ("Text", &text_items, "PageItem::Text"),
+            ("TableSlice", &table_items, "PageItem::TableSlice"),
+        ] {
+            // 门禁在 `Registry::export`，必须与导出格式无关（三种格式都拒）。
+            for id in [ExporterId::Pdf, ExporterId::Svg, ExporterId::Html] {
+                let err = registry
+                    .export(id, res, &font, &opts, &need_text_layer())
+                    .expect_err("未实现变体必须拒绝（否则静默丢内容）");
+                assert_eq!(
+                    err.code,
+                    Code::ExportUnsupported,
+                    "{id} 未按 MT-4001 拒绝（{case}）"
+                );
+                assert_eq!(err.code.to_string(), "MT-4001", "稳定编号不得换");
+                let msg = err.to_string();
+                assert!(msg.contains("MT-4001"), "文案必须带稳定编号：{msg}");
+                assert!(
+                    msg.contains("PageItem"),
+                    "文案必须点名 PageItem 通道：{msg}"
+                );
+                assert!(
+                    msg.contains("页面元素未实现"),
+                    "文案必须给出中文可读原因：{msg}"
+                );
+                assert!(
+                    msg.contains(variant),
+                    "文案必须点名未实现的变体 {variant}：{msg}"
+                );
+            }
         }
 
         // 负控制：同一条 `LayoutResult` 只把 items 清空 → 必须 Ok。
-        // 证明上面拒的是 items（而不是字体/能力/别的门），且 items 全空的既有行为不变。
-        let mut clean = res.clone();
+        // 证明上面拒的是未实现变体（而不是字体/能力/别的门），且 items 全空的既有行为不变。
+        let mut clean = base.clone();
         for page in &mut clean.pages {
             page.items.clear();
         }
@@ -791,5 +957,307 @@ mod tests {
             String::from_utf8_lossy(&out).contains("/Type /Page "),
             "负控制产物必须是正常 PDF（有页对象）"
         );
+    }
+
+    #[test]
+    fn test_render_rule_items_are_drawn() {
+        // R-11 v1 的不变量：`PageItem::Rule` 必须在三个内置导出器里**真的画出来**，
+        // 且几何逐字符正确（PDF 内容流算式 / SVG `<line>` / HTML 绝对定位 div）。
+        //
+        // 期望值**独立手算**（A4 默认：210×297mm、25mm 边距；Rule{top=120mm, thickness=1pt}）：
+        //   x0 = 70.866、y_band = 70.866 + 340.157 = 411.023、x1 = 70.866 + 453.544 = 524.410、
+        //   线宽 = 1.000、线中心 = 411.523、PDF y = 841.890 - 411.523 = 430.367。
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return;
+        }
+        let Ok(font) = FontRef::new(&bytes) else {
+            return;
+        };
+        let top = Length::from_mm(120);
+        let thickness = Length::from_pt(1);
+        let top2 = Length::from_mm(150);
+        let thickness2 = Length::from_milli(500); // 0.5pt（验证线宽逐值换算）
+        let res = a4_with_rules(&font, &[(0, top, thickness), (0, top2, thickness2)]);
+        assert_eq!(
+            res.pages.len(),
+            1,
+            "夹具必须单页（多页时线只该出现在对应页）"
+        );
+        assert_eq!(res.pages[0].items.len(), 2, "两条 Rule 都必须进 items");
+        let setup = res.setup;
+        let (x0, y_band, x1, w) = expected_rule_band(&setup, top, thickness);
+        // 手算值钉死（不是从产物回读）：换版式/边距会让这里红并提醒重新手算。
+        assert_eq!(
+            (
+                format!("{x0:.3}"),
+                format!("{y_band:.3}"),
+                format!("{x1:.3}"),
+                format!("{w:.3}")
+            ),
+            (
+                "70.866".to_string(),
+                "411.023".to_string(),
+                "524.410".to_string(),
+                "1.000".to_string()
+            ),
+            "A4 默认版式的手算几何必须钉死"
+        );
+        // 与 `page_point`（L1→L2 的唯一换算入口）交叉核对：两条路径给出同一几何。
+        let (px0, py0) = crate::layout::page_point(&res, Length::ZERO, top);
+        let (px1, _) = crate::layout::page_point(&res, setup.content_width(), top);
+        assert_eq!(
+            (px0, py0, px1),
+            (x0, y_band, x1),
+            "手算几何必须与 page_point 一致"
+        );
+        let registry = Registry::with_builtin();
+        let opts = ExportOpts::default();
+
+        // ---- PDF：Type0 主路径（生产默认）----
+        let expected_pdf = [
+            expected_pdf_rule(&setup, top, thickness),
+            expected_pdf_rule(&setup, top2, thickness2),
+        ];
+        let pdf = registry
+            .export(ExporterId::Pdf, &res, &font, &opts, &need_text_layer())
+            .expect("R-11 v1：Rule 变体必须放行（三个内置导出器都能画）");
+        assert!(
+            String::from_utf8_lossy(&pdf).contains("/Subtype /Type0"),
+            "样张字体应走 Type0 主路径（否则下面的覆盖不是主路径）"
+        );
+        assert_eq!(
+            pdf_rule_ops(&pdf),
+            expected_pdf,
+            "PDF 规则流必须逐字符等于手算算子（每条 Rule 一条线；坐标含 y 翻转）"
+        );
+        // 主用例的手算 PDF 算子逐字符钉死。
+        assert_eq!(
+            expected_pdf[0],
+            "q 0 0 0 RG 1.000 w 70.866 430.367 m 524.410 430.367 l S Q".to_string(),
+            "主用例的手算 PDF 算子必须钉死"
+        );
+
+        // ---- PDF：Type3 兜底页对象路径（`#[cfg(test)]` 直通入口）----
+        let pdf3 = crate::render::pdf::layout_to_pdf_type3_for_test(&res, &font, None);
+        assert!(
+            String::from_utf8_lossy(&pdf3).contains("/Subtype /Type3"),
+            "测试入口必须走 Type3 兜底页对象（/CharProcs），否则这条覆盖不成立"
+        );
+        assert_eq!(
+            pdf_rule_ops(&pdf3),
+            expected_pdf,
+            "Type3 兜底路径也必须画同样的线（两条页对象路径同批覆盖）"
+        );
+
+        // ---- SVG ----
+        let svg = registry
+            .export(ExporterId::Svg, &res, &font, &opts, &need_text_layer())
+            .expect("SVG 必须支持 Rule");
+        let svg_s = String::from_utf8_lossy(&svg);
+        for (t, th) in [(top, thickness), (top2, thickness2)] {
+            let line = expected_svg_rule(&setup, t, th);
+            assert_eq!(
+                svg_s.matches(&line).count(),
+                1,
+                "SVG 必须恰好包含一条手算 <line>：{line}"
+            );
+        }
+        assert_eq!(
+            svg_s.matches("<line ").count(),
+            2,
+            "SVG 规则元素数必须等于 Rule 数"
+        );
+
+        // ---- HTML ----
+        let html = registry
+            .export(ExporterId::Html, &res, &font, &opts, &need_text_layer())
+            .expect("HTML 必须支持 Rule");
+        let html_s = String::from_utf8_lossy(&html);
+        for (t, th) in [(top, thickness), (top2, thickness2)] {
+            let div = expected_html_rule(&setup, t, th);
+            assert_eq!(
+                html_s.matches(&div).count(),
+                1,
+                "HTML 必须恰好包含一条手算 rule div：{div}"
+            );
+        }
+        assert_eq!(
+            html_s.matches("class=\"rule\"").count(),
+            2,
+            "HTML rule 元素数必须等于 Rule 数"
+        );
+
+        // ---- 多页 + 只有中间某页有 Rule（脚注分隔线的真实形态）----
+        // 钉住"按页归属"：`/Contents` 数组只出现在有 Rule 的页，规则流条数 =
+        // 有 Rule 的页数（不串页、不重复、不遗漏）。
+        let mut multi = a4_result(
+            &font,
+            &[(BlockKind::Paragraph, "多页分隔线测试。".repeat(600))],
+        );
+        assert!(
+            multi.pages.len() >= 3,
+            "多页夹具至少要有 3 页（实得 {}）",
+            multi.pages.len()
+        );
+        let mid = multi.pages.len() / 2;
+        multi.pages[mid].items.push(PageItem::Rule {
+            top: Length::from_mm(20),
+            thickness: Length::from_pt(1),
+        });
+        let pdf_multi = registry
+            .export(ExporterId::Pdf, &multi, &font, &opts, &need_text_layer())
+            .expect("多页 + 单页 Rule 必须导出成功");
+        let pdf_multi_s = String::from_utf8_lossy(&pdf_multi);
+        assert_eq!(
+            pdf_multi_s.matches("/Contents ").count(),
+            multi.pages.len(),
+            "每页仍必须恰好一个 /Contents（数组算一个）"
+        );
+        assert_eq!(
+            pdf_multi_s.matches("/Contents [").count(),
+            1,
+            "只有一页有 Rule → 只有那一页写 /Contents 数组"
+        );
+        assert_eq!(
+            pdf_rule_ops(&pdf_multi).len(),
+            1,
+            "只有一页有 Rule → 整份 PDF 只画一条线"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(
+                &registry
+                    .export(ExporterId::Svg, &multi, &font, &opts, &need_text_layer())
+                    .expect("多页 SVG 必须支持 Rule")
+            )
+            .matches("<line ")
+            .count(),
+            1,
+            "只有一页有 Rule → SVG 只有一条 <line>"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(
+                &registry
+                    .export(ExporterId::Html, &multi, &font, &opts, &need_text_layer())
+                    .expect("多页 HTML 必须支持 Rule")
+            )
+            .matches("class=\"rule\"")
+            .count(),
+            1,
+            "只有一页有 Rule → HTML 只有一个 rule div"
+        );
+    }
+
+    #[test]
+    fn test_rule_items_do_not_change_text_layer() {
+        // 不变量：Rule 只画线、不产生字形。同一份排版只差 items 里的 Rule 时，
+        // 除规则流以外的**每一个** PDF 流（正文内容流 + 字体子集 + ToUnicode）必须逐字节相同。
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return;
+        }
+        let Ok(font) = FontRef::new(&bytes) else {
+            return;
+        };
+        let clean = a4_result(
+            &font,
+            &[(BlockKind::Paragraph, "规则不得改变文本层。".to_string())],
+        );
+        let mut ruled = clean.clone();
+        ruled.pages[0].items.push(PageItem::Rule {
+            top: Length::from_mm(100),
+            thickness: Length::from_pt(1),
+        });
+        ruled.pages[0].items.push(PageItem::Rule {
+            top: Length::from_mm(200),
+            thickness: Length::from_pt(1),
+        });
+        let pdf_clean = crate::render::pdf::layout_to_pdf(&clean, &font);
+        let pdf_ruled = crate::render::pdf::layout_to_pdf(&ruled, &font);
+        // 负控制：不带 Rule 时没有规则流；带两条 Rule 时恰好多两条规则流。
+        // （否则"其余流相同"可能只是两条空产物在相等。）
+        assert!(
+            pdf_rule_ops(&pdf_clean).is_empty(),
+            "不带 Rule 时不得有规则流"
+        );
+        assert_eq!(
+            pdf_rule_ops(&pdf_ruled).len(),
+            2,
+            "两条 Rule 必须画成两条线"
+        );
+        assert_eq!(
+            pdf_non_rule_streams(&pdf_ruled),
+            pdf_non_rule_streams(&pdf_clean),
+            "Rule 改变了文本层/字体流字节（它只许画线，不许产生字形或影响正文流）"
+        );
+        // 排版侧的直接观察：Rule 不得改变字形总数（文本层字形码数由排版决定）。
+        assert_eq!(
+            clean.glyph_count, ruled.glyph_count,
+            "Rule 不得改变字形总数"
+        );
+    }
+
+    #[test]
+    fn test_rule_outside_content_box_does_not_panic() {
+        // 越界策略（v1 **明确选定：照画不裁剪**）。负 top / 超出页高的 top 都按同一条
+        // `page_point + thickness/2` 公式映射后原样写出，由各格式的页面边界自然裁剪
+        // （PDF `/MediaBox`、SVG 根 `viewBox`、HTML `.slide` 容器）。
+        // 理由：越界 Rule 本身是排版构造点的错误，渲染层不该再发明一套裁剪规则——
+        // 那会让 PDF/SVG/HTML 三份几何出现分歧。本测试钉住：不 panic、导出成功、
+        // 确定性（同一输入两次导出逐字节相同）、且越界值**原样**出现在三格式里。
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return;
+        }
+        let Ok(font) = FontRef::new(&bytes) else {
+            return;
+        };
+        let negative = Length::from_pt(-200);
+        let beyond = Length::from_pt(1000);
+        let t = Length::from_pt(1);
+        let res = a4_with_rules(&font, &[(0, negative, t), (0, beyond, t)]);
+        let setup = res.setup;
+        let registry = Registry::with_builtin();
+        let opts = ExportOpts::default();
+        let mut outs: Vec<Vec<u8>> = Vec::new();
+        for id in [ExporterId::Pdf, ExporterId::Svg, ExporterId::Html] {
+            let a = registry
+                .export(id, &res, &font, &opts, &need_text_layer())
+                .expect("Rule 已支持：越界也必须导出成功（照画不裁剪），不得 panic/报错");
+            let b = registry
+                .export(id, &res, &font, &opts, &need_text_layer())
+                .expect("越界 Rule 的导出必须可重复成功");
+            assert_eq!(
+                a, b,
+                "{id} 对同一越界输入的两次导出必须逐字节相同（确定性）"
+            );
+            outs.push(a);
+        }
+        // 照画的证据：三种格式里都能逐字符找到越界坐标（不是被夹到版心内）。
+        let expected_pdf = [
+            expected_pdf_rule(&setup, negative, t),
+            expected_pdf_rule(&setup, beyond, t),
+        ];
+        assert_eq!(
+            pdf_rule_ops(&outs[0]),
+            expected_pdf,
+            "PDF 必须照画越界 Rule（y 已翻成 PDF 空间）"
+        );
+        let svg_s = String::from_utf8_lossy(&outs[1]).to_string();
+        let html_s = String::from_utf8_lossy(&outs[2]).to_string();
+        for (top, th) in [(negative, t), (beyond, t)] {
+            assert_eq!(
+                svg_s.matches(&expected_svg_rule(&setup, top, th)).count(),
+                1,
+                "SVG 必须照画越界 Rule（top={}）",
+                top.milli()
+            );
+            assert_eq!(
+                html_s.matches(&expected_html_rule(&setup, top, th)).count(),
+                1,
+                "HTML 必须照画越界 Rule（top={}）",
+                top.milli()
+            );
+        }
     }
 }

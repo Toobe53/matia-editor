@@ -44,7 +44,7 @@
 #![allow(clippy::doc_markdown)] // 文档里大量 `CharProc`/`TJ`/`gid` 属于 PDF 术语，不逐一双反引号
 
 use crate::geom::Length;
-use crate::layout::{GlyphBox, LayoutResult, PageSetup};
+use crate::layout::{GlyphBox, LayoutResult, Page, PageItem, PageSetup};
 use crate::outline::{to_pdf_ops, PathCmd, Point};
 use crate::render::pdf_text::TextLayer;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
@@ -255,6 +255,49 @@ fn bleed_box_clause(setup: &PageSetup, bleed: Length) -> String {
     format!(" /BleedBox [{x0:.3} {x0:.3} {x1:.3} {y1:.3}]")
 }
 
+/// 一页的 `PageItem::Rule` → **未压缩**的 PDF 内容流（R-11 渲染通道 v1）。
+///
+/// 一个 `PageItem::Rule` 写成一条描边线段（黑色、线宽 = `thickness`）：
+/// `q 0 0 0 RG {w} w {x0} {y0} m {x1} {y1} l S Q`。
+///
+/// 坐标口径（`docs/dev/coordinate-contract.md`）：
+/// - `Rule.top` 与 `Block::top` 同口径（版心左上、y 向下、1/1000pt）；线**中心**在
+///   `top + thickness/2`，x 从版心左缘到右缘；
+/// - L1→L2 一律走 [`crate::layout::page_point`]（H3：本文件不自己算页边距偏移），
+///   L2→PDF 用户空间一律走 [`to_pdf_space`]（全文件唯一允许翻 y 的地方）。
+///
+/// 为什么单独一条内容流（而不是并进正文流）：
+/// 1. `/Contents` 允许是数组（PDF 32000-1 §7.8.2），渲染顺序 = 数组顺序，所以
+///    "正文流之后接规则流"在视觉上就是线压在正文之上，与在正文流末尾追加等价；
+/// 2. 与正文流**物理隔离**：文本层（内容流 + 字体子集 + ToUnicode）字节与不带 Rule
+///    时逐字节相同，`test_rule_items_do_not_change_text_layer` 直接比对；
+/// 3. 不压缩：一条线几十字节，压了省不了体积，却让规则几何无法从成品 PDF 直接
+///    逐字符验收（自研 deflate 只写不读）。
+///
+/// `Page.items` 为空时调用方**不建**这条流，页对象与对象表因此与改前逐字节相同（I2）。
+fn rule_content_stream(res: &LayoutResult, page: &Page, page_height: f64) -> String {
+    let cw = res.setup.content_width();
+    let mut c = String::new();
+    for item in &page.items {
+        let PageItem::Rule { top, thickness } = item else {
+            continue;
+        };
+        let (x0, y_down) = crate::layout::page_point(res, Length::ZERO, *top);
+        let (x1, _) = crate::layout::page_point(res, cw, *top);
+        // 线中心 = `top + thickness/2`。定点换 pt 之后再取半，保住半毫点精度
+        // （若先在 `Length` 上做整数除二，1 毫点的线宽会丢 0.5 毫点）。
+        let y_center = y_down + thickness.to_pt_f64() / 2.0;
+        let (_, y) = to_pdf_space(x0, y_center, page_height);
+        let line_width = thickness.to_pt_f64();
+        // 黑色描边（`RG` 的 0 0 0）+ 线宽 + 两端点 + 描边。
+        let _ = writeln!(
+            c,
+            "q 0 0 0 RG {line_width:.3} w {x0:.3} {y:.3} m {x1:.3} {y:.3} l S Q"
+        );
+    }
+    c
+}
+
 /// 子集前缀的 tag。
 ///
 /// **必须全大写字母**：poppler 的 `FontInfo`（`pdffonts` 的 `sub` 列）判断规则是
@@ -418,6 +461,14 @@ fn layout_to_pdf_type0(
         streams.push(Vec::new());
     }
 
+    // ---- 4b) 每页的 Rule 内容流（R-11）：只有真有 Rule 的页才建一条，
+    //          保证 `Page.items` 全空时对象表与页对象字节与改前完全相同（I2 黄金判据）。
+    let rule_streams: Vec<String> = res
+        .pages
+        .iter()
+        .map(|page| rule_content_stream(res, page, h))
+        .collect();
+
     // ---- 5) 宽度表：`/DW` 取众数，`/W` 只列与众数不同的 CID ----
     let mut hist: BTreeMap<i32, usize> = BTreeMap::new();
     for wv in width_of_cid.values() {
@@ -443,6 +494,19 @@ fn layout_to_pdf_type0(
     let content_nos: Vec<usize> = streams
         .iter()
         .map(|st| objs.stream(b" /Filter /FlateDecode", &deflate::zlib(st)))
+        .collect();
+
+    // 规则流：未压缩（`/Contents` 数组的第二条，正文流之后画线）。
+    // 没有 Rule 的页 `None` → 页对象保持单值 `/Contents`（字节与改前相同）。
+    let rule_nos: Vec<Option<usize>> = rule_streams
+        .iter()
+        .map(|c| {
+            if c.is_empty() {
+                None
+            } else {
+                Some(objs.stream(b"", c.as_bytes()))
+            }
+        })
         .collect();
 
     // ToUnicode：2 字节码空间（`<0000> <FFFF>`）。与 Type3 路径一致**不压缩**，
@@ -498,16 +562,22 @@ fn layout_to_pdf_type0(
     );
 
     let mut page_nos: Vec<usize> = Vec::with_capacity(n);
-    for content_no in &content_nos {
+    for (content_no, rule_no) in content_nos.iter().zip(&rule_nos) {
         // `/TrimBox` = 成品裁切框（印刷级，B-09）。今天的成品尺寸就是页面尺寸，
         // 所以与 `/MediaBox` 同值；用同一处 `{w:.3}/{h:.3}` 格式化，避免两处漂移。
         // `/BleedBox` 由 `ExportOpts.bleed` 控制（R-07）：`Some(x)` 时插进来，
         // `None` 时 `bleed_clause` 为空串 → 产物逐字节不变。
+        // `/Contents`：有 Rule 的页写数组 `[正文流 规则流]`（渲染顺序 = 数组顺序，
+        // 线因此压在正文之上）；没有 Rule 的页保持单值引用（字节不变）。
+        let contents = match rule_no {
+            Some(no) => format!("/Contents [{content_no} 0 R {no} 0 R]"),
+            None => format!("/Contents {content_no} 0 R"),
+        };
         let no = objs.obj(
             format!(
                 "<< /Type /Page /Parent {pages_no} 0 R /MediaBox [0 0 {w:.3} {h:.3}] \
 /TrimBox [0 0 {w:.3} {h:.3}]{bleed_clause} \
-/Resources << /Font << /F0 {type0_no} 0 R >> >> /Contents {content_no} 0 R >>"
+/Resources << /Font << /F0 {type0_no} 0 R >> >> {contents} >>"
             )
             .into_bytes(),
         );
@@ -713,6 +783,13 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Len
         streams.push(Vec::new());
     }
 
+    // ---- 4b) 每页的 Rule 内容流（R-11，与 Type0 路径同一实现）----
+    let rule_streams: Vec<String> = res
+        .pages
+        .iter()
+        .map(|page| rule_content_stream(res, page, h))
+        .collect();
+
     // ---- 5) 组装对象表 ----
     let n = streams.len();
     let mut objs = ObjTable::new();
@@ -723,6 +800,19 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Len
     let content_nos: Vec<usize> = streams
         .iter()
         .map(|st| objs.stream(b" /Filter /FlateDecode", &deflate::zlib(st)))
+        .collect();
+
+    // 规则流：未压缩、`/Contents` 数组的第二条（正文之后画线）。
+    // 没有 Rule 的页 `None` → 页对象保持单值 `/Contents`（字节与改前相同）。
+    let rule_nos: Vec<Option<usize>> = rule_streams
+        .iter()
+        .map(|c| {
+            if c.is_empty() {
+                None
+            } else {
+                Some(objs.stream(b"", c.as_bytes()))
+            }
+        })
         .collect();
 
     // ToUnicode：每仓一份（同仓的各个字号共用码位表，共享同一个 CMap 对象）
@@ -811,14 +901,19 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Len
 
     // 页对象
     let mut page_nos: Vec<usize> = Vec::with_capacity(n);
-    for content_no in &content_nos {
+    for (content_no, rule_no) in content_nos.iter().zip(&rule_nos) {
         // `/TrimBox` 与 Type0 路径同一语义：成品裁切框（印刷级，B-09）。
         // `/BleedBox` 同 Type0：`ExportOpts.bleed = Some(x)` 时才写（R-07）。
+        // `/Contents`：有 Rule 时写数组（正文流之后接规则流），否则保持单值引用。
+        let contents = match rule_no {
+            Some(no) => format!("/Contents [{content_no} 0 R {no} 0 R]"),
+            None => format!("/Contents {content_no} 0 R"),
+        };
         let no = objs.obj(
             format!(
                 "<< /Type /Page /Parent {pages_no} 0 R /MediaBox [0 0 {w:.3} {h:.3}] \
 /TrimBox [0 0 {w:.3} {h:.3}]{bleed_clause} \
-/Resources << /Font << {font_res}>> >> /Contents {content_no} 0 R >>"
+/Resources << /Font << {font_res}>> >> {contents} >>"
             )
             .into_bytes(),
         );
