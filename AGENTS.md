@@ -56,6 +56,9 @@ bash scripts/sample.sh          # 出样张，肉眼确认版面没坏
   （真的发生过：一次 `git clean -fd` 抹掉了另一个 agent 的两个未跟踪文件）
 - **`git add -A` / `git add .`** —— 会卷进别人在途的文件
   （真的发生过：被 presubmit 钩子拦下，一次扫进 7 个 owner 区）
+- **树外副本共用 `CARGO_TARGET_DIR`** —— cargo 的 metadata hash 不含源路径，
+  隔离副本里改坏的 rlib 会**覆盖主仓同名产物**，让主仓"假红"
+  （真的发生过：一次负控制让主仓在无关测试上假红，`cargo clean -p` 后才恢复）
 - **直接 `sed` 仓库源码做实验** —— 并行 `git add` 会把你的临时改动扫进 index
   （真的发生过：一个 agent 把 `const WIDOW_LINES = 2` 临时改成 0，被别人 commit 走了；
   正确做法是 `mktemp` 拷贝一份改，或开独立 worktree）
