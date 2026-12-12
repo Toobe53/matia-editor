@@ -5,6 +5,37 @@
 ## [Unreleased]
 
 ### Added
+- **T-V1：桌面壳主题系统 + VS Code 式六区布局 + 命令面板（S-16/S-17/D-18/D-20，2026-12-13）**。
+  新增 `desktop/ui_theme.rs`（12 个语义 token、亮/暗两套内置主题、`~/.config/matia/ui.conf`
+  手写持久化、颜色解析严格校验）与 `desktop/palette.rs`（命令面板状态机 + 过滤/执行/Esc）；
+  `app.rs` 改为 **6 区布局**：菜单栏 / 活动栏（4 按钮）/ 侧栏（大纲 + 页面参数，Ctrl/Cmd+B 折叠）/
+  画布 / 底部面板（默认隐藏，Ctrl/Cmd+J）/ 状态栏；折叠与主题立即写回配置。光标/选区颜色
+  改从主题 token 取（`ui.caret`/`ui.selection`），**值不变时纸面像素不变**（负控制测试钉住：
+  `tex_key`/墨像素数/`LayoutResult`/`layout_ms` 切换前后全相等）。证据：`cargo test -p matia-desktop`
+  **51 passed**（新增 10 条：12 token 逐值、持久化 roundtrip、6 区可见性、活动栏 dispatch、
+  面板过滤/执行/快捷键、主题切换不重光栅化）；`--smoke-test` PASS、样张三形态 sha 与改前相同。
+  已知残留：活动栏图标用 emoji/CJK 字形（无头 PNG 里显示豆腐块，需图标资产决策）；
+  真实窗口（GPU/输入法焦点）未人工验证；`smoke.rs` 的 R1–R5 标签未同步（不在改权范围）。
+- **T-068：`matia.compute` 能力下沉（Tier B 数据加工的唯一宿主侧替代物，2026-12-13）**。
+  新增 `core/compute/`：`select`（Selector AND 语义，回 id 列表）、`sum_by`/`group_by`
+  （只取既有 `NodeProps` 的 6 个数字字段，不新造属性通道）、`sort_by`（全序：值→id，稳定确定）、
+  `dedup_texts`、`array`（sum/min/max/mean_floor/prefix_sums，整数地板除）、`matrix`
+  （mat_mul/transpose，形状非法 → None 不 panic）；**全整数、i128 中间量 + 溢出饱和、零浮点、
+  零新依赖**。插件只拿结果（id 列表 / 两个整数 / `BTreeMap<String,Stat>` / `(文本,次数)` 列表），
+  `&Tree` 只在宿主内部；`TransferStats::add` 供 T-069 RPC 层按钩子记搬运量，compute 自身
+  `copied_nodes == 0`。证据：`tests/compute.rs` 8 条（聚合/分组/排序/去重/数组/矩阵与独立复算
+  逐值相等、只读前后 canonical 逐字节相同、2000 节点大树上输出规模与 n 无关）。
+- **T-032 + T-E9：测量口径双门禁 + edit/ 纳入 R1/R6 扫描（2026-12-13）**。
+  ① `matia bench` 现在输出 **`page-layout` 与 `export-pdf` 两行**（各自中位 ms/页；`export-pdf`
+  按 100 页外推与 `budget::EXPORT_PDF` 比较；既有预算判定/exit 语义不变）。实测：page-layout
+  **4–5 ms/页**、export-pdf **7–8 ms/页**（上限 30 ms/页 / 100 页 10 s）。② `gate-g6-typeset.sh`
+  增加 `单页字节数` 度量行：**> 120000 B → 门红**（实测 7193 B/页），并新增
+  `tools/fixtures/g6-negative.sh` 五步负控制（真绿 / 强制 120001 必红且点名 / 120000 边界绿 /
+  复原绿无残留 / 红由钩子决定）。③ **T-E9**：`R1_SCAN_DIRS` 加 `edit`、`R6_SCAN_ROOTS` 加
+  `crates/matia-core/src/edit/**/*.rs`；`r1-float` 负控制加"扫描表必须有 edit"回归锁与
+  edit/ 注入 float / y 翻转的能红能绿证明（`edit_view.rs` 因 3 处合法坐标比较会误报，未纳入 R6，
+  理由写在检测器注释）。④ **`make gates` 接入 `g6-negative.sh`：19 步 → 20 步**（收据格式相应为
+  `gates=20/20`）。
 - **T-E7 增量重排 + 剪贴板接线（2026-12-13）**。
   `edit/layout_cache.rs`：会话级 `LayoutCache`（保住 pass 1 的 `BuiltBlock` + 检查点续跑 +
   `DirtySet` 脏块标记，块消失/结构编辑自动升级全量）；`shape/cache.rs`：`ShapeKey`

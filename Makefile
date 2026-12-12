@@ -38,6 +38,7 @@ gates:
 	bash tools/check-verify-manifest.sh
 	bash tools/check-known-missing.sh
 	bash tools/fixtures/manifest-negative.sh
+	bash tools/fixtures/g6-negative.sh
 	bash tools/gate-g6-typeset.sh
 
 test:

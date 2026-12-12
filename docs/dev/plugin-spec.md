@@ -6,7 +6,8 @@
 >
 > **口径（读之前先认这个）**：2026-12-13 起 `crates/matia-plugin` **已存在**：T-063 骨架（manifest/
 > 权限/生命周期 + **Mock** 运行时端口）+ T-064 命令表（presenter）+ T-065 撤销分桶 +
-> T-066 文档 API 端口（`presenter/plugin_api.rs`）**已落地**；但 `grep -rn 'pyo3\|wasmi'
+> T-066 文档 API 端口（`presenter/plugin_api.rs`）+ **T-068 `matia.compute` 宿主侧计算**
+> （`core/compute/`：select/sum_by/group_by/sort/dedup/array/matrix）**已落地**；但 `grep -rn 'pyo3\|wasmi'
 > crates/matia-plugin` = **0**，**真实 Tier A/B 后端未接**，示例插件（T-067）与对拍/预算
 > 测试（T-069/T-070）未做。
 > 所以本文里每一个 API 仍是**规格要求**，不是"已经能用"。文中的状态标记只有三种：

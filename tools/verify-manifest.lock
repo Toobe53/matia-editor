@@ -1,3 +1,4 @@
+test_activity_bar_buttons_dispatch	docs/verify/ui.verify.md
 test_app_ime_commit_roundtrip_headless	docs/verify/edit.verify.md
 test_arrow_up_down_keep_column	docs/verify/edit.verify.md
 test_backspace_deletes_char_or_selection	docs/verify/edit.verify.md
@@ -19,7 +20,18 @@ test_cjk_latin_spacing	docs/verify/line.verify.md
 test_click_sets_caret_via_hit_test	docs/verify/edit.verify.md
 test_collapsed_selection_is_empty	docs/verify/edit.verify.md
 test_command_ids_unique	docs/verify/presenter.verify.md
+test_command_palette_execute_implemented_only	docs/verify/ui.verify.md
+test_command_palette_filter_and_escape	docs/verify/ui.verify.md
+test_command_palette_shortcut_registered	docs/verify/ui.verify.md
 test_command_registry_is_platform_independent	docs/verify/presenter.verify.md
+test_compute_array_ops_match_reference	docs/verify/compute.verify.md
+test_compute_dedup_matches_reference	docs/verify/compute.verify.md
+test_compute_group_by_matches_reference	docs/verify/compute.verify.md
+test_compute_matrix_ops_match_reference	docs/verify/compute.verify.md
+test_compute_never_copies_document_into_plugin	docs/verify/compute.verify.md
+test_compute_selector_read_only	docs/verify/compute.verify.md
+test_compute_sort_is_stable_and_deterministic	docs/verify/compute.verify.md
+test_compute_sum_by_matches_reference	docs/verify/compute.verify.md
 test_contract_break_semantics	docs/verify/doc.verify.md
 test_contract_format_version_range	docs/verify/doc.verify.md
 test_contract_page_point	docs/verify/doc.verify.md
@@ -121,6 +133,7 @@ test_layout_hook_cannot_change_geometry	docs/verify/plugin.verify.md
 test_layout_justify_fills_measure	docs/verify/line.verify.md
 test_layout_kinsoku_no_leading_punct	docs/verify/line.verify.md
 test_layout_line_height_not_less_than_ink	docs/verify/line.verify.md
+test_layout_regions_visibility	docs/verify/ui.verify.md
 test_layout_to_px_matches_page_point	docs/verify/edit.verify.md
 test_line_deterministic	docs/verify/line.verify.md
 test_line_emergency_break_overlong_word	docs/verify/line.verify.md
@@ -234,6 +247,9 @@ test_split_at_two_lines_is_allowed_control	docs/verify/page.verify.md
 test_stack_blocks_forwards_to_stack_items	docs/verify/typeset.verify.md
 test_table_span_min_rows	docs/verify/page.verify.md
 test_text_edit_yields_dirty_blocks	docs/verify/edit.verify.md
+test_theme_persist_roundtrip	docs/verify/ui.verify.md
+test_theme_switch_does_not_rerasterize_paper	docs/verify/ui.verify.md
+test_theme_tokens_light_dark_differ	docs/verify/ui.verify.md
 test_three_line_block_over_two_page_capacity_terminates	docs/verify/page.verify.md
 test_toc_entries_match_headings_in_order	docs/verify/page.verify.md
 test_toc_page_matches_heading_page	docs/verify/page.verify.md

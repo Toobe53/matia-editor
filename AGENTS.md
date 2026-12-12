@@ -63,8 +63,9 @@ pub fn hb266_to_milli(v: i32) -> Length {
 let adv = Length::from_milli((pos.x_advance as f32 / 64.0 * 1000.0).round() as i32);
 ```
 
-**`shape/` 已纳入 G2b R1 扫描**（T-21 落地，`tools/check-code-rules.py` 的 `R1_SCAN_DIRS`
-= `line` / `page` / `shape`，负控制逐目录验过）。现有唯一合法的浮点→定点通道仍是
+**`shape/` 与 `edit/` 已纳入 G2b R1 扫描**（T-21/T-E9 落地，`tools/check-code-rules.py` 的
+`R1_SCAN_DIRS` = `line` / `page` / `shape` / `edit`；R6 的 edit/ 部分见 T-E9，负控制逐目录验过）。
+现有唯一合法的浮点→定点通道仍是
 `outline.rs::q()`，别再造第二个。此条在 01-api 的 STD-A16 有编号。
 
 **实测补充（T-20 spike 推翻的）：HarfBuzz 输出不一定经过 26.6**。设
