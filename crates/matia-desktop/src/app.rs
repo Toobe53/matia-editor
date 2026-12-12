@@ -18,14 +18,24 @@
 //!
 //! # 刻意没做的（§2.5）
 //!
-//! 不画光标/选区（要 `hit_test`，全仓 0 行，S-02）；不做多窗口；不做 AI 面板；
+//! 不画**选区**（要 T-E4 的 `selection_rects`，下一波）；不做多窗口；不做 AI 面板；
 //! 不做 RTL 界面排布（阿语文案已能切换，方向翻转属 M2）。
+//!
+//! # 光标（T-E5）
+//!
+//! 光标是**矢量叠层**（`crate::edit_view`），画在引擎纹理之上、纸张矩形之内，
+//! 不进纹理、不进 PDF（编辑层规格 §4.2）。本轮插入点是只读展示：打开文档时放在
+//! 第一个块的首字节；点击定位（`hit_test_doc`）与 IME/键盘移动在 T-E6 接。
 
 use eframe::egui;
 use matia_core::budget;
+use matia_core::edit::doc_map::DocMap;
+use matia_core::edit::{Caret, ViewMap};
+use matia_core::layout::BlockId;
 use matia_i18n::{t, Lang};
 use matia_presenter::commands::{registry, GROUPS};
 
+use crate::edit_view::{next_blink_wait_ms, CanvasMap};
 use crate::engine::{length_from_pt, ShellEngine};
 
 /// 窗口标题（`product-boundary.md` §2.1 只要求一个 `Matia`）。
@@ -79,6 +89,15 @@ pub(crate) struct MatiaApp {
     font_path: String,
     /// 窗口截图请求（只有窗口入口会设）
     shot: Option<ShotRequest>,
+    /// 当帧画布映射的 L2→L3 参数（由当帧 `RasterImage` 构造；没有贴图时 `None`）
+    view_map: Option<ViewMap>,
+    /// 文档 ↔ 块 ↔ 字节映射（`DocMap` 只依赖 `Tree`，打开/重建文档时刷新）
+    doc_map: Option<DocMap>,
+    /// 当前插入点（本轮只读展示：打开文档时置块 0 首字节；T-E6 接点击/IME）
+    caret: Option<Caret>,
+    /// 光标闪烁的相位起点：`None` = 用户还没交互过（光标常亮），
+    /// `Some(t)` = 从 `t` 起按 530 ms 周期闪（规格 §4.2 / §8）。
+    blink_started: Option<std::time::Instant>,
 }
 
 /// 窗口截图请求：`Screenshot` 是**异步**的，命令发出去后要等下一帧的回执事件。
@@ -94,7 +113,7 @@ impl MatiaApp {
     /// 新建（不做 IO）。
     pub(crate) fn new(engine: ShellEngine, font_path: String) -> Self {
         let draft_ui = DraftUi::from_setup(engine.draft());
-        Self {
+        let mut app = Self {
             engine,
             lang: Lang::ZhHans,
             page: 0,
@@ -110,7 +129,32 @@ impl MatiaApp {
             regions_drawn: [false; 5],
             font_path,
             shot: None,
-        }
+            view_map: None,
+            doc_map: None,
+            caret: None,
+            blink_started: None,
+        };
+        app.reset_edit_state();
+        app
+    }
+
+    /// 重建编辑层状态：`DocMap` + 初始插入点（光标叠层的输入）。
+    ///
+    /// 本轮（T-E5）只做"插入点 → 矩形 → 矢量叠层"，插入点固定在第一个块的首字节；
+    /// 点击定位与键盘移动在 T-E6 接（spec §6.1）。
+    ///
+    /// `DocMap::build` 失败（MT-5001：内部规则漂移）时退化为"没有光标"：
+    /// 不 panic、不阻塞已打开的文档——排版本身已经成功，只是编辑层这一帧不画。
+    fn reset_edit_state(&mut self) {
+        self.doc_map = DocMap::build(&self.engine.doc().tree).ok();
+        self.caret = self
+            .doc_map
+            .as_ref()
+            .and_then(|map| map.caret_at(BlockId(0), 0));
+        // 映射随当帧 RasterImage 重建；旧页的映射不能拿来画新页。
+        self.view_map = None;
+        // 打开/重建文档后重新进入"常亮"相位（第一次交互后才开始闪）。
+        self.blink_started = None;
     }
 
     /// 每帧都要先装一次：字体（与正文同一个 .otf）+ 浅色主题。
@@ -253,6 +297,8 @@ impl MatiaApp {
                 self.tex_key = (usize::MAX, 0, 0);
                 self.last_ink = 0;
                 self.draft_ui = DraftUi::from_setup(self.engine.draft());
+                // 新文档 = 新的 Tree：DocMap 与插入点必须重建（光标不能沿用旧文档的节点）
+                self.reset_edit_state();
                 self.open_dialog = None;
                 self.note = Some(format!("已打开 {path}"));
             }
@@ -552,6 +598,9 @@ impl MatiaApp {
                 match self.engine.rasterize(self.page, tw, th) {
                     Ok(img) => {
                         self.last_ink = img.ink_pixels(16);
+                        // 光标叠层的 L2→L3 映射必须来自当帧 `RasterImage`
+                        // （规格 §1.2 的唯一构造入口；壳不许自己按 display 算一套）。
+                        self.view_map = Some(ViewMap::from_raster(&img));
                         let rgba = img.to_rgba8();
                         let color = egui::ColorImage::from_rgba_unmultiplied(
                             [tw as usize, th as usize],
@@ -566,6 +615,7 @@ impl MatiaApp {
                     }
                     Err(e) => {
                         self.last_ink = 0;
+                        self.view_map = None;
                         self.note = Some(e);
                     }
                 }
@@ -589,6 +639,45 @@ impl MatiaApp {
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     egui::Color32::WHITE,
                 );
+
+                // 光标叠层：矢量画在纹理之上、纸张矩形之内，不进纹理/不进 PDF（§4.2）。
+                // 本轮只画光标；选区高亮等 T-E4 的 `selection_rects` 下一波做。
+                if let (Some(vm), Some(map), Some(caret)) =
+                    (self.view_map, self.doc_map.as_ref(), self.caret.as_ref())
+                {
+                    let canvas = CanvasMap {
+                        page_rect,
+                        canvas: (tw, th),
+                    };
+                    // 闪烁相位：用户第一次交互前**常亮**（打开文档第一眼就看得到；也让
+                    // `--smoke-test` 的无头截图确定可见），首次交互后按 530 ms 周期闪。
+                    // 交互判据用 egui 的原始事件表（无头自检永远为空 → 常亮）。
+                    if self.blink_started.is_none() && ui.input(|i| !i.events.is_empty()) {
+                        self.blink_started = Some(std::time::Instant::now());
+                    }
+                    let elapsed_ms = match self.blink_started {
+                        Some(t0) => t0.elapsed().as_millis() as u64,
+                        None => 0,
+                    };
+                    let frame = crate::edit_view::CaretFrame {
+                        res: self.engine.res(),
+                        map,
+                        caret,
+                        page: self.page,
+                        vm,
+                        canvas,
+                        elapsed_ms,
+                    };
+                    let _ = crate::edit_view::draw_caret(&painter, &frame);
+                    // 闪烁：到下一个相位翻转点再重绘。egui 空闲时不出帧，不排这一下
+                    // 光标会停在当前相位不动（只在进入闪烁后需要）。
+                    if self.blink_started.is_some() {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(
+                                next_blink_wait_ms(elapsed_ms),
+                            ));
+                    }
+                }
             }
 
             // 滚轮翻页（§2.2 R3 的要求）；拖拽平移
