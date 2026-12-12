@@ -186,9 +186,14 @@ M1 第 4 项。`Figure`/`FigureSub` 被丢弃；`FigureSub` 是 b1 自造类型�
 
 M1 第 5 项。引用寻址方式未定（`props.target` vs `ref-` 前缀），b1 的 261 处主要是图/表/式引用。缺：寻址规格 + 移动章的编辑 API。
 
-## TD-19（待实现，判据已定）
+## TD-19（✅ 已闭环 2026-12-13，T-005 / `7c5fac2`）
 
-M1 第 6 项。`/Outlines` 未实现。判据已定（条目数==Heading 数、父子链深度==level、`/Dest` 指向正确页、`/Title` 非 ASCII 用 UTF-16BE）。缺：书签标题是否带编号前缀。
+M1 第 6 项。`/Outlines` 书签树 + `/TrimBox` 已在 `render/pdf.rs` 落地：条目数==Heading 数、
+父子链深度==level、`/Dest` 指向正确页、`/Title` 非 ASCII 用 UTF-16BE+BOM；证据
+`crates/matia-core/tests/render_outlines.rs` 4 条 + `tools/known-missing.txt` 删行。
+**剩余缺口（另记）**：① 书签标题是否带编号前缀仍缺产品裁决；② 标题文本由字形反推，
+空白/连字会丢（根治见 `docs/dev/spec-gaps.md` S-19）；③ `/BleedBox` 待 `ExportOpts`
+出血开关（`worker-requests.md` R-07）。
 
 ---
 

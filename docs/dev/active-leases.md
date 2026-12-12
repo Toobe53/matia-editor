@@ -14,6 +14,9 @@
 
 ## 14 个 W-EX 文件（同一时间只许一个 worker）
 
+> 2026-12-13 第二批（te2 / tp5 / tc1）**未触碰任何 W-EX 文件**：T-E2 改 `edit/`（新目录）、
+> T-005 改 `render/pdf.rs`（W-DM 域内独占）、T-063 只建新 crate + 根 `Cargo.toml`；无需登记。
+
 ```
 crates/matia-core/src/lib.rs
 crates/matia-core/src/geom.rs

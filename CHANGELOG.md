@@ -5,6 +5,39 @@
 ## [Unreleased]
 
 ### Added
+- **T-E2：`hit_test`（纯几何命中）——编辑层"点击 → 字节偏移"打通（2026-12-13）**。
+  新增 `edit/hit.rs`（`Hit`/`hit_test`/`hit_test_mapped`/`hit_test_doc`）与 `edit/mod.rs` 的
+  共享几何类型（`Px`/`Point2`/`ViewMap`/`layout_to_px`/`px_to_layout`，全部整数）。
+  算法按编辑层规格 §2.3：L3→L1 整数反算 → 版心外判 → 纵向选行带（用 T-E1 的
+  `Block.ascent/descent`）→ 行内按**簇**合并（连字/多字形簇/零宽附标都按簇吸附）→
+  返回块内 UTF-8 字节偏移。证据：`crates/matia-core/tests/hit_test.rs` **21 条全绿**——
+  主力 `test_hit_test_roundtrip_all_glyphs`（样张每个字形左右两点逐字形反查）、
+  §2.4 的 14 条边界、缩放不变、坏 zoom 拒绝、L3↔L1 与 `page_point` 对拍（无损档 0 误差）、
+  跨页片段行号累计、`hit_test_doc` 节点级合成。性能：debug 一次 `hit_test_mapped`
+  ≈ **5.3 µs**（点击级，不在热路径）；不改任何产物字节。规格内三处自相矛盾已按
+  "可实现 + 内容等式"裁定并记录在测试文件头（隙吸附 / 行末悬挂标点 / 多字形簇中心点判据）。
+- **T-005：印刷级 PDF —— `/TrimBox` + `/Outlines` 书签树（C-08b / TD-19，2026-12-13）**。
+  `/TrimBox`（= `/MediaBox`，语义独立）写在每条页对象；有标题时 `/Catalog` 挂
+  `/Outlines` + `/PageMode /UseOutlines`，按 `Heading1/2/3` 建书签树（深度==level、
+  `/Dest` 指标题所在页、非 ASCII `/Title` 用 UTF-16BE+BOM）。标题文本从标题块字形
+  `ch` 按 `cluster_start` 去重重建——**已知限制**：空白在 KP 里是胶、不产字形 → 标题
+  空格会丢；连字只取首码点（根治需把块文本/簇→文本映射放进 `LayoutResult`，记为 S-19）。
+  证据：`crates/matia-core/tests/render_outlines.rs` 4 条（条目数/层级/Dest+Title、
+  每页 TrimBox；自带 xref 对象读器只断言真实 PDF 字节，含负控制）。样张 PDF
+  `165 103 → 165 493 B`（sha `efd2b678… → db457e18…`，+0.24%，新增对象）；
+  `mutool show outline` 与 `pdfinfo -box` 双工具复核；`tools/known-missing.txt`
+  删除 TD-19 三行。**`/Count` 口径修正**：按 PDF 32000-1 Table 152 根 `/Count` =
+  全部可见条目总数（不是"顶层条目数"），`render.verify.md` 文案已同步。
+- **T-063：插件引擎骨架 —— manifest + 权限 + 生命周期 + 双后端运行时端口（2026-12-13）**。
+  新 crate `crates/matia-plugin`（约 2400 行，**零外部依赖**）：`PluginManifest` 全字段
+  解析与校验（`runtime` 只认 python/wasm/dotnet/declarative，未知同义词拒）、7 个权限
+  枚举 + 默认拒绝 + 宿主授权集合、`WorkerState` 生命周期转移表、`RuntimePort` trait
+  （load/instantiate/call_hook/terminate）+ 两个 **Mock** 后端（Tier A/Tier B 各一，
+  证明端口可替换）。证据：`tests/skeleton.rs` 10 条（含任务卡要求的 3 条：拒绝未知
+  runtime、未授权拒绝、双后端启动；另有 manifest 全字段/坏 id/缺字段/未知权限、
+  非法状态转移 MT-7007、Tier B fuel 预算的 Mock 形状）。**口径：这是骨架，不是
+  "插件能用了"**——真实 CPython（pyo3）与 wasmi 后端、进程隔离、熔断退避都**未实现**
+  （见 `docs/dev/spec-gaps.md` S-20）；不接任何生产路径，产物/性能零影响；R8 公开面 +41 行。
 - **T-E1：排版元数据透传（编辑层所有后续任务的前置，2026-12-13）**。
   `GlyphBox` 新增 `cluster_start`/`cluster_end`（簇在**块文本**中的 UTF-8 字节区间，`u32`）——
   此前它只活在 `line::Token` 里，`place_line` 落点即丢，编辑层的 `hit_test` 拿不到字节偏移；
