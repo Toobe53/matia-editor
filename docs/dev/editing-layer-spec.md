@@ -22,7 +22,7 @@
 | 3 | `NodeId` 从哪来 | `LayoutResult` 只有 `BlockId(u32)`（`layout.rs:194`）；`Node.id` 是 `String`（`doc/mod.rs:12`）。**`hit_test` 的三参数签名不可能自己产出 `node_id`** | §2.2：拆成 `hit_test`（纯几何）+ `DocMap`（块↔节点↔字节），`hit_test_doc` 是合成入口 |
 | 4 | 块文本 ≠ 节点文本 | `paragraphs_indexed` 会把**空文本父节点**的直接子节点用 `' '` 拼成块文本（`layout.rs:351`–`361`）。在拼接块上按字节写 `parent.text` 会把子节点文本**整段吃掉** | §3.4：`DocMap` 的 `TextSpan` + 分隔符不可落光标规则 + 重建自证 |
 | 5 | IME 没人接 | egui 只给 `Event::Ime(ImeEvent::{Preedit,Commit,…})`（`egui-0.34.3/src/data/input.rs:604`–`616`）与 `PlatformOutput.ime`（`output.rs:126`），**预编辑串的绘制只有 `TextEdit` 自己内部做**（`text_edit/builder.rs:874`–`879`） | §4：`output.ime` 锚候选窗（**它同时是 IME 的开关**，`egui-winit/src/lib.rs:1105`）+ 自己画预编辑串 + 引擎断行判据 |
-| 6 | 打字就全量重排 | `ShellEngine::relayout` 全量（`engine.rs:100`–`126`），`supports_incremental_relayout() == false`（`facade.rs`），且每次重建 `ShapeFont` 会**拷 10.4 MB 字体字节**（`build.rs:190`–`194`） | §5：`LayoutCache` + 每块 `PageCursor` 检查点 + 收敛判据 + 与全量结果 `assert_eq!` |
+| 6 | 打字就全量重排 | `ShellEngine::relayout` 全量（`engine.rs:100`–`126`），`supports_incremental_relayout() == false`（`facade.rs`），且每次重建 `ShapeFont` 会**拷 10.4 MB 字体字节**（`build.rs:189`–`196`） | §5：`LayoutCache` + 每块 `PageCursor` 检查点 + 收敛判据 + 与全量结果 `assert_eq!` |
 
 **一句话结论**：方案 A 的可行性与"引擎给像素"无关，**卡在 §2.1 那一个字段**。字段不通，
 `hit_test` 只能返回 `(line, glyph_index)` 而返回不了字节偏移——那样连"复制得到源文本"
@@ -884,7 +884,7 @@ commit_text(s):
 
 - 目标：**改一个汉字只重排该段**（D-07 判据 2），预算 `INCREMENTAL_RELAYOUT = 16 ms`（`budget.rs:42`–`45`）。
 - 今天：`ShellEngine::relayout` 每次 `Renderer::new` + `renderer.layout(tree)` 全量（`engine.rs:100`–`126`），
-  且 `build_blocks` 每次都 `ShapeFont::new(font_bytes.to_vec(), …)`——**拷 10.4 MB**（`build.rs:190`–`194`
+  且 `build_blocks` 每次都 `ShapeFont::new(font_bytes.to_vec(), …)`——**拷 10.4 MB**（`build.rs:189`–`196`
   自己写了这笔账："要消掉它得把 `Arc<Vec<u8>>` 从 `layout_blocks` 一路传下来，留给 T-24"）。
 - 所以增量重排有两个前置：**① 保住 pass 1 的产物**（`Vec<BuiltBlock>` 今天被 `stack_blocks` 消费掉了，
   `layout.rs:439`–`440`）；**② 保住字体与整形器**（一次构建，会话内复用）。
@@ -1045,7 +1045,7 @@ cargo test -p matia-core test_incremental_relayout_under_budget -- --nocapture
 
 | 任务 | 独占路径（新建 = 独占） | 触碰的单写者文件 | 与在途工作的冲突 |
 |---|---|---|---|
-| **T-E1** | — | `crates/matia-core/src/layout.rs`（`GlyphBox`/`Block` 加字段）、`layout/build.rs`、`layout/stack.rs`、`tools/api-surface.txt` | ⚠️ **与在途 T-23 冲突**：`git status` 显示 `line/mod.rs` + `layout/build.rs` 已被 T-23 占用（`build_one`/`place_line` 附近）。**必须等 T-23 释放 `layout/build.rs` 的租约**再开工 |
+| **T-E1** | — | `crates/matia-core/src/layout.rs`（`GlyphBox`/`Block` 加字段）、`layout/build.rs`、`layout/stack.rs` | ✅ **可开工**：T-23（`f42eb9f`）已落地并让出 `build.rs` 租约；`layout.rs` 仍是单写者文件，开工前在派工单上占租约（`module-ownership.md:18` C1） |
 | **T-E2** | `crates/matia-core/src/edit/{mod,hit}.rs` | `crates/matia-core/src/lib.rs`（+1 行 `pub mod edit;`） | 无（新目录） |
 | **T-E3** | `crates/matia-core/src/edit/doc_map.rs` | 无（只读 `layout.rs` 的 `paragraphs_indexed`） | 与 T-E1 **零交集**，可并行 |
 | **T-E4** | `crates/matia-core/src/edit/{selection,word}.rs` | 无 | 与 T-E2 同目录不同文件；`edit/mod.rs` 的 `mod` 行由 integrator 合 |
@@ -1068,7 +1068,10 @@ cargo test -p matia-core test_incremental_relayout_under_budget -- --nocapture
   `layout/build.rs:556`（构造）、`layout/stack.rs:321`（构造 + `Fragment` 带度量）。
   **不碰 `tools/api-surface.txt`**：R8 只扫 `pub fn`（`tools/check-code-rules.py:11`），
   加 pub **字段**不产生新 fn——本任务新增的 fn 只有 T-E2 之后的。
-- **依赖**：T-23 释放 `layout/build.rs` 租约（否则必冲突）。
+- **依赖**：**T-23 已落地**（`f42eb9f`，`feat(line): T-23 禁则按簇判定`），`line/mod.rs` 与
+  `layout/build.rs` 的租约已释放 → **本任务可立即开工**（开工前 `git pull` 对齐 HEAD）。
+  落地后本规格引用的 `build.rs` 行号已复核过仍是 `:446`（`place_line`）/`:474`（Penalty 间隙）/
+  `:556`（`GlyphBox` 构造）。
 - **验收**：
   ```bash
   CARGO_TARGET_DIR=target/te1 cargo test -p matia-core
@@ -1266,7 +1269,7 @@ T-E1 ─► T-E2 ─────┤
 cd /Users/zhubinqi/Documents/创业项目/latex新时代客户端
 
 # 本规格引用的事实基线
-git rev-parse --short HEAD                       # 写规格时：28a3605（工作树含 T-23 在途改动）
+git rev-parse --short HEAD                       # 写规格时：f42eb9f（T-23 刚落，工作树干净）
 wc -l crates/matia-core/src/layout.rs crates/matia-core/src/raster.rs \
       crates/matia-core/src/doc/mod.rs crates/matia-desktop/src/app.rs \
       crates/matia-desktop/src/engine.rs
