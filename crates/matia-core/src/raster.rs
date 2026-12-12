@@ -774,6 +774,8 @@ mod tests {
                 origin: Length::ZERO,
                 pitch: Length::from_milli(1),
             },
+            // P3 通道（T-008）：本测试只造"空页"，非行内容恒空。
+            items: Vec::new(),
         }];
         assert!(r.rasterize(&one, 1, 10, 10).is_err(), "页码越界必须报错");
         assert!(r.rasterize(&one, 0, 10, 10).is_ok(), "合法页必须能出图");

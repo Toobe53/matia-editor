@@ -18,8 +18,8 @@ use crate::shape::{ShapeFont, Shaper};
 use skrifa::{FontRef, GlyphId};
 
 use super::{
-    first_baseline, line_pitch_at, style_from_kind, BlockId, BlockKind, BlockStyle, GlyphBox, Line,
-    PageSetup,
+    first_baseline, line_pitch_at, style_from_kind, BlockId, BlockKind, BlockStyle, BuiltItem,
+    FixedBox, FixedPayload, FloatBox, GlyphBox, Line, PageSetup, TableBox,
 };
 
 /// 一类块（标题/正文）的行度量。
@@ -153,6 +153,19 @@ impl BreakToLine {
         self.lines
     }
 
+    /// 行号恒等映射（`prefix == [0, 1, …, n]`）。
+    ///
+    /// 给 `Footprint::head`/`tail` 切出**已经定好行数**的盒子时用：这些行早就断好了，
+    /// 不存在"零高度断点"，所以新盒子的断点↔行号映射是恒等（每个断点恰好产出一行）。
+    // 调用点（`head`/`tail`）由 T-009 的分页重写接线；本轮是通道实现。
+    #[allow(dead_code)]
+    pub(crate) fn identity(n: usize) -> Self {
+        Self {
+            prefix: (0..=n).collect(),
+            lines: n,
+        }
+    }
+
     /// 断点 `at` 之前的行数（`at` 越界时夹到总行数）。
     fn lines_before_break(&self, at: usize) -> usize {
         match self.prefix.get(at) {
@@ -181,16 +194,66 @@ impl BreakToLine {
     }
 }
 
-/// pass 1 的一次完整产出：盒子序列 + 它们共用的基线网格。
+/// pass 1 的一次完整产出：盒子序列（和类型）+ 它们共用的基线网格。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BuiltBlocks {
-    /// 盒子（按文档顺序）
-    pub(crate) blocks: Vec<BuiltBlock>,
+    /// 盒子（按文档顺序）。今天的每一项都是 [`BuiltItem::Lines`]（零行为）；
+    /// 定高盒/表盒/浮动体由 T-014/T-015/T-017 接线后才会出现。
+    pub(crate) items: Vec<BuiltItem>,
     /// 基线网格（T3）：全文档所有页共用一份；由字体度量导出，pass 2 不再算
     pub(crate) grid: Grid,
 }
 
-/// 文本 → 盒子序列。
+/// pass 1 的输入流（`engine-capability-spec.md` §6.1）。
+///
+/// 今天唯一会被构造的变体是 [`Flow::Text`]（`build_blocks` 把每个
+/// `(BlockKind, String)` 映射成一条 `Text` 流）。其余三个是通道：
+/// 构造点分别在 T-014（定高盒）、T-015（表盒）、T-017（浮动体）。
+/// `#[allow(dead_code)]` 是 spec §6.1 的**显式分工**（通道先落地、行为后接线），
+/// 不是漏接线——`build_flows` 的 match 已按契约写好每个分支。
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Flow {
+    /// 文本流 → 行盒（今天唯一的形态）
+    Text {
+        /// 稳定 id（由 `build_blocks` 按 `id_offset + 序号` 分配）
+        id: BlockId,
+        /// 类型
+        kind: BlockKind,
+        /// 文本
+        text: String,
+    },
+    /// 定高盒：**不产行**，只占 `height`（Rule / PageBreak / 图 / 公式占位）
+    Fixed {
+        /// 稳定 id
+        id: BlockId,
+        /// 类型
+        kind: BlockKind,
+        /// 占高
+        height: Length,
+        /// 视觉载荷
+        payload: FixedPayload,
+    },
+    /// 表盒
+    Table(TableBox),
+    /// 浮动体（不进正文流，由 pass 2 放到页边）
+    Float(FloatBox),
+}
+
+impl Flow {
+    /// 本流对应的块类型（用于"`styles` 缺项时按类型补默认样式"的防御分支）。
+    ///
+    /// 表盒/浮动体没有行盒样式：它们的度量由各自的内容盒带（`TableBox::rows`），
+    /// 这里返回正文类型只是为了给"网格 pitches 的基准集"一个确定值。
+    fn kind(&self) -> BlockKind {
+        match self {
+            Flow::Text { kind, .. } | Flow::Fixed { kind, .. } => *kind,
+            Flow::Table(_) | Flow::Float(_) => BlockKind::Paragraph,
+        }
+    }
+}
+
+/// 文本 → 盒子序列（**旧入口**，签名与返回类型不变）。
 ///
 /// `id_offset` 保证跨版式同一块同 id（`layout_slides` 逐块调用时用）。
 /// 缺字/空白段落不产盒子（PRD §7.1：空章节不产生空行）。
@@ -212,6 +275,35 @@ pub(crate) fn build_blocks(
     setup: &PageSetup,
     id_offset: u32,
 ) -> BuiltBlocks {
+    // 旧入口的输入就是今天的**全部**流：每一项都是一条 `Flow::Text`，id 在这里分配
+    //（`id_offset` 是 `layout_slides` 逐块调用时保持全局 id 连续的偏移）。
+    // 之后一切走 `build_flows`：新通路与旧入口的产物由构造保证逐字段相同
+    //（`tests/two_pass_identity.rs` 与 `build.rs` 的单元测试钉着）。
+    let flows: Vec<Flow> = blocks
+        .iter()
+        .enumerate()
+        .map(|(i, (kind, text))| Flow::Text {
+            id: BlockId(id_offset + i as u32),
+            kind: *kind,
+            text: text.clone(),
+        })
+        .collect();
+    build_flows(&flows, styles, font, setup)
+}
+
+/// pass 1 的**新入口**：流 → 盒子序列 + 基线网格（spec §6.1 的 `build_flows`）。
+///
+/// `build_blocks` 保留旧签名并转调本函数：它的每一项输入都是一条 `Flow::Text`，
+/// 产物因此与改前逐字段相同（I2 黄金判据）。
+///
+/// `styles` 与 `flows` **同序**；缺项按类型默认样式补齐（防御性，不是正常路径——
+/// 两个调用点都由同一个序列生成）。
+pub(crate) fn build_flows(
+    flows: &[Flow],
+    styles: &[BlockStyle],
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+) -> BuiltBlocks {
     // T2：字体行度量（hhea ascent/descent）→ 名义行距与实际行距。
     // 正文/标题两份无条件先算：网格的**基准集**永远是这两条（v3 就是这么算的），
     // 块级覆盖只**追加**新的行距进去 —— 所以 props 全默认时网格逐位不变。
@@ -225,12 +317,12 @@ pub(crate) fn build_blocks(
     );
     let mut pitches = vec![body.pitch, heading.pitch];
 
-    // 逐块解析样式（props 通道）。`styles` 比 `blocks` 短时按类型默认补齐（防御性）。
-    let mut resolved: Vec<(KindMetrics, BlockStyle)> = Vec::with_capacity(blocks.len());
-    for (i, (kind, _)) in blocks.iter().enumerate() {
+    // 逐流解析样式（props 通道）。`styles` 比 `flows` 短时按类型默认补齐（防御性）。
+    let mut resolved: Vec<(KindMetrics, BlockStyle)> = Vec::with_capacity(flows.len());
+    for (i, flow) in flows.iter().enumerate() {
         let st = match styles.get(i) {
             Some(s) => *s,
-            None => style_from_kind(*kind, setup),
+            None => style_from_kind(flow.kind(), setup),
         };
         let m = metrics_memo(&mut memo, font, st.size, st.line_height_permille);
         pitches.push(m.pitch);
@@ -248,19 +340,37 @@ pub(crate) fn build_blocks(
     .ok();
     let shaper: Option<&dyn Shaper> = shape_font.as_ref().map(|s| s as &dyn Shaper);
 
-    let mut out: Vec<BuiltBlock> = Vec::with_capacity(blocks.len());
-    for (block_seq, (_, text)) in blocks.iter().enumerate() {
-        let Some(&(metrics, st)) = resolved.get(block_seq) else {
-            continue; // 防御：resolved 与 blocks 由同一循环生成，等长
-        };
-        let id = BlockId(id_offset + block_seq as u32);
-        if let Some(mut b) = build_one(id, st.kind, text, font, setup, metrics, shaper) {
-            b.space_before = st.space_before;
-            b.space_after = st.space_after;
-            out.push(b);
+    let mut out: Vec<BuiltItem> = Vec::with_capacity(flows.len());
+    for (seq, flow) in flows.iter().enumerate() {
+        match flow {
+            Flow::Text { id, kind, text } => {
+                let Some(&(metrics, st)) = resolved.get(seq) else {
+                    continue; // 防御：resolved 与 flows 由同一循环生成，等长
+                };
+                if let Some(mut b) = build_one(*id, *kind, text, font, setup, metrics, shaper) {
+                    b.space_before = st.space_before;
+                    b.space_after = st.space_after;
+                    out.push(BuiltItem::Lines(b));
+                }
+            }
+            // 以下三个分支今天走不到（没有构造点）；接线由 T-014/T-015/T-017 做。
+            // 先写成**直通**：盒子已经是 pass 1 的形态，本 pass 不再加工。
+            Flow::Fixed {
+                id,
+                kind,
+                height,
+                payload,
+            } => out.push(BuiltItem::Fixed(FixedBox {
+                id: *id,
+                kind: *kind,
+                height: *height,
+                payload: payload.clone(),
+            })),
+            Flow::Table(t) => out.push(BuiltItem::Table(t.clone())),
+            Flow::Float(f) => out.push(BuiltItem::Float(f.clone())),
         }
     }
-    BuiltBlocks { blocks: out, grid }
+    BuiltBlocks { items: out, grid }
 }
 
 /// 一类块的行度量（字号 → hhea 度量 → 行距）。
@@ -730,6 +840,49 @@ mod tests {
         assert_eq!(map.break_of_line(0), 0);
     }
 
+    /// **内部转调是精确的**（I2 的 crate 内证据）：`build_blocks`（旧入口）与等价的
+    /// `build_flows([Flow::Text…])` 必须逐字段相同（`items` + `grid`）。
+    ///
+    /// 集成测试 `tests/two_pass_identity.rs` 证的是"公开 API 的产物等于改前固定期望"；
+    /// 这条证的是"新入口不是另写的一条实现"——两者一起才排除"转调时丢字段/改顺序"。
+    #[test]
+    fn test_build_blocks_forwards_to_build_flows() {
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return; // 字体未就绪时跳过
+        }
+        let font = skrifa::FontRef::new(&bytes).expect("字体");
+        let setup = PageSetup::a4_default();
+        let paras = crate::layout::paragraphs_from_text(include_str!(
+            "../../../../docs/sample/lesson-3p.txt"
+        ));
+        let via_old = build_blocks(&paras, &[], &font, &setup, 0);
+        let flows: Vec<Flow> = paras
+            .iter()
+            .enumerate()
+            .map(|(i, (kind, text))| Flow::Text {
+                id: BlockId(i as u32),
+                kind: *kind,
+                text: text.clone(),
+            })
+            .collect();
+        let via_new = build_flows(&flows, &[], &font, &setup);
+        assert_eq!(
+            via_old, via_new,
+            "build_blocks 必须精确转调 build_flows（items + grid 逐字段相同）"
+        );
+        // 反空转：语料必须真的产出 19 个盒子（与既有单元测试的 19 块/108 行同源），
+        // 且旧入口每一项都是行盒。
+        assert_eq!(via_new.items.len(), 19);
+        assert!(
+            via_new
+                .items
+                .iter()
+                .all(|it| matches!(it, BuiltItem::Lines(_))),
+            "旧入口的每一项都必须是行盒（其他变体的构造点属 T-014/T-015/T-017）"
+        );
+    }
+
     /// 生产语料上的**实测**：今天每个断点恰好产出一行（映射严格递增 + 恒等）。
     ///
     /// 这条断言就是那份"隐式假设"的正文：旧代码用一个 `debug_assert_eq!` 钉它，
@@ -747,8 +900,23 @@ mod tests {
         for (name, text) in corpora() {
             let paras = crate::layout::paragraphs_from_text(text);
             let built = build_blocks(&paras, &[], &font, &setup, 0);
-            assert!(!built.blocks.is_empty(), "{name}：至少产出一个盒子");
-            for b in &built.blocks {
+            // 旧入口的每一项都必须是行盒（`BuiltItem::Lines`），且就是改前的 `BuiltBlock`：
+            // 非行盒变体的构造点属 T-014/T-015/T-017，本任务不产。
+            let blocks: Vec<&BuiltBlock> = built
+                .items
+                .iter()
+                .filter_map(|it| match it {
+                    BuiltItem::Lines(b) => Some(b),
+                    _ => None,
+                })
+                .collect();
+            assert!(!blocks.is_empty(), "{name}：至少产出一个盒子");
+            assert_eq!(
+                blocks.len(),
+                built.items.len(),
+                "{name}：旧入口的每一项都必须是行盒（零行为）"
+            );
+            for b in blocks {
                 let n = b.lines.len();
                 let p = &b.break_to_line.prefix;
                 assert_eq!(

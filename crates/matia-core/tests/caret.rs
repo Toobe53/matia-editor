@@ -126,7 +126,12 @@ fn synth_res(pages: Vec<Vec<Block>>) -> LayoutResult {
         setup: PageSetup::a4_default(),
         pages: pages
             .into_iter()
-            .map(|blocks| Page { blocks, grid })
+            .map(|blocks| Page {
+                blocks,
+                grid,
+                // P3 通道（T-008）：合成页只有行盒，非行内容恒空。
+                items: Vec::new(),
+            })
             .collect(),
         glyph_count: 0,
     }

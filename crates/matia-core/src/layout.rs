@@ -430,6 +430,16 @@ pub struct Page {
     pub blocks: Vec<Block>,
     /// 本页的基线网格：页内所有 `Line::baseline` 都落在它上面（T3）
     pub grid: Grid,
+    /// **非行内容通道**（P3，`engine-capability-spec.md` §6.3）：表切片 / 分隔线 / 图 / 公式。
+    ///
+    /// **字段只增，旧语义不变**：序列化与三个渲染器（PDF/HTML/SVG）继续只读
+    /// [`Page::blocks`]，`items` 是给表格/浮动体的通道；本轮 `stack_items` 不构造
+    /// 任何 `items`（恒为空 `Vec`），因此产物与改前**逐字节相同**（I2 黄金判据，
+    /// 见 `tests/two_pass_identity.rs` 与 `bash scripts/sample.sh` 的三份 sha256）。
+    ///
+    /// 一旦某个构造点开始产非空 `items`，渲染器必须同批消费它（spec §6.3 的
+    /// MT-4001 门禁判据：静默丢表/图比报错更坏）。
+    pub items: Vec<PageItem>,
 }
 
 /// 布局结果：所有输出的唯一素材（ADR-0011 第 1 层）。
@@ -441,6 +451,272 @@ pub struct LayoutResult {
     pub pages: Vec<Page>,
     /// 字形总数（用于快速冒烟比较）
     pub glyph_count: usize,
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// P3 通道（engine-capability-spec §6.1–6.3）
+//
+// 这一段的类型是"为表格/图/公式铺路"的**纯增量**：今天除 `PageItem`/`TableSlice`
+// 外全部是 `pub(crate)`，渲染器与序列化一个字节都不读（I2 黄金判据）。
+// `Page.items` 为空时 pass 2 的产物与改前逐字段相同（`tests/two_pass_identity.rs`）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 落进页的**非行内容**（P3 通道，`engine-capability-spec.md` §6.3）。
+///
+/// 坐标系与 [`Block::top`] 完全相同：页内绝对 y、原点 = 版心左上、y 向下（ADR-0002 定点）。
+/// 本轮只定义通道，不构造非空值；构造点属于 T-014（分隔线）、T-015（表片）、
+/// T-017（图）、T-018（公式）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageItem {
+    /// 行盒（正文）。今天正文走 [`Page::blocks`]；本变体是"行也走 items"的将来通道，
+    /// **本轮不构造**（构造即意味着渲染器要同批改为消费 `items`）。
+    Text(Block),
+    /// 跨页表的片段（T-015 构造；覆盖完整性不变量 T1..T4 见 spec §6.3）。
+    TableSlice(TableSlice),
+    /// 水平线 / 分隔线（T-014 构造）。
+    Rule {
+        /// 页内绝对 y（与 [`Block::top`] 同口径）
+        top: Length,
+        /// 线宽（也即占高）
+        thickness: Length,
+    },
+}
+
+/// 一段跨页表的切片（spec §6.3）：首片 `fragment == 0`，续片递增。
+///
+/// 与 `Block` 的片段号同语义；同一 `id` 的所有切片按页序 `rows` 首尾相接且并集为
+/// `0..rows.len()`（不变量 T1）。本轮只有类型与 `TableBox::page_items` 的最小实现，
+/// 真正的切片决策属 T-015。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableSlice {
+    /// 稳定块 id（与 [`BlockId`] 同源）
+    pub id: BlockId,
+    /// 片段号：0 = 首片
+    pub fragment: u16,
+    /// 本片顶（页内绝对坐标；与 [`Block::top`] 同口径）
+    pub top: Length,
+    /// 本片占高（含框线/表头重复）
+    pub height: Length,
+    /// 本片包含的表行区间 `[start, end)`
+    pub rows: core::ops::Range<usize>,
+    /// 续片是否重印表头（`rows.start < header_rows` 时为 false）
+    pub repeat_header: bool,
+    /// 首片：画上框线 + 表头下线
+    pub first: bool,
+    /// 末片：画下框线
+    pub last: bool,
+}
+
+/// 一页的占用状态（P3，`engine-capability-spec.md` §2.3）：pass 2 的**唯一分页依据**。
+///
+/// T-008 做的是**零行为**的记账替换：把 `layout/stack.rs` 原有的三处内联观察
+/// （`cursor_y` / `page_has_block` / `frag_lines`）收进本结构，逐行等价、产物逐字节不变。
+/// E-6 的修正（换页把 `frag_lines` 归零、`overflows` 只用 `has_content` 判据）属于
+/// T-009，本轮**有意不做**——那会改变行为，破坏 I2。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PageCursor {
+    /// 已占用高度：从版心顶到最后一个占位物底边（含段后距），= 旧 `cursor_y`
+    pub(crate) used: Length,
+    /// 页上是否已有内容（旧 `page_has_block` 的等价观察）。
+    ///
+    /// 本轮由"行落进页"置真（[`PageCursor::place_line`]），与原实现"块末置真"在
+    /// `frag_lines == 0` 的所有可达状态上等价（见 `layout/stack.rs` 的 `page_empty`）。
+    pub(crate) has_content: bool,
+    /// 本片段已收进本页的行数（旧 `frag_lines`）。
+    ///
+    /// **换页时不归零**：旧实现的 `frag_lines` 也没有归零（E-6 的一部分），本轮是
+    /// 零行为改造，归零属 T-009 的结构修复。
+    pub(crate) frag_lines: usize,
+    /// 本块跨页片段号（与 `Block::fragment` 同源；旧 `fragment`）
+    pub(crate) fragment: u16,
+}
+
+impl PageCursor {
+    /// 初始游标：版心顶、空页、片段号 0、零行。
+    pub(crate) fn new() -> Self {
+        Self {
+            used: Length::ZERO,
+            has_content: false,
+            frag_lines: 0,
+            fragment: 0,
+        }
+    }
+
+    /// 换页：游标回到版心顶、页变空、片段号 +1。
+    ///
+    /// **不**清 `frag_lines`（E-6 的一部分，归 T-009；本轮零行为）。
+    pub(crate) fn open_page(&mut self) {
+        self.used = Length::ZERO;
+        self.has_content = false;
+        self.fragment += 1;
+    }
+
+    /// 开始一个新块：片段号与本片段行数归零（页面的 `used` / `has_content` 保留）。
+    ///
+    /// 与改前逐行等价的关键：原实现把 `fragment` / `frag_lines` 声明在**块循环内**，
+    /// 每块从 0 起算；这里显式建模同一条语义。
+    pub(crate) fn begin_block(&mut self) {
+        self.fragment = 0;
+        self.frag_lines = 0;
+    }
+
+    /// 记一行落进本页：占用到该行**行底**（基线 + descent）、页非空、片段行数 +1。
+    pub(crate) fn place_line(&mut self, bottom: Length) {
+        self.used = bottom;
+        self.has_content = true;
+        self.frag_lines += 1;
+    }
+
+    /// 记"本块收口"：段后距把游标推后（**不改** `has_content`/`frag_lines`）。
+    pub(crate) fn advance_block_tail(&mut self, h: Length) {
+        self.used += h;
+    }
+
+    /// 页是否为空（= 旧实现的 `!page_has_block && frag_lines == 0`）。
+    ///
+    /// 语义逐字保留：两个条件都读，E-6 的简化（只看 `has_content`）属 T-009。
+    pub(crate) fn page_empty(&self) -> bool {
+        !self.has_content && self.frag_lines == 0
+    }
+}
+
+/// pass 1 的盒子：行盒 / 定高盒 / 表盒 / 浮动体（spec §6.1 的和类型）。
+///
+/// **今天唯一的构造路径是 [`BuiltItem::Lines`]**：`build_blocks` 的每一项都是行盒，
+/// 与改前逐字段相同（`layout/build.rs::build_flows` 的 Text 分支）。
+/// 其余变体的构造点由 T-014 / T-015 / T-017 接线——那是"行为"任务，不在本轮。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BuiltItem {
+    /// 行盒（今天唯一的形态）
+    Lines(crate::layout::build::BuiltBlock),
+    /// 定高盒：**不产行**，只占 `height`
+    Fixed(FixedBox),
+    /// 表盒
+    Table(TableBox),
+    /// 浮动体（**不进正文流**，由 pass 2 放到页边）
+    Float(FloatBox),
+}
+
+/// 定高盒（spec §6.1）：**不产行**，只占 `height`（Rule / PageBreak / 图 / 公式占位）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FixedBox {
+    /// 稳定 id
+    pub(crate) id: BlockId,
+    /// 类型（渲染器据此决定画法）
+    pub(crate) kind: BlockKind,
+    /// 占高（**不含**盒外段距）
+    pub(crate) height: Length,
+    /// 视觉载荷
+    pub(crate) payload: FixedPayload,
+}
+
+/// 定高盒的载荷（spec §6.1 的子集）。
+///
+/// `Image` / `Math` 变体依赖 `ResourceId` / `MathOp` 两个尚未存在的类型，分别归
+/// T-017 / T-018 的定义范围；本轮先给"分隔线/空盒"两种，**通道形状不变**
+/// （加变体是纯增量，旧变体一个不改）。
+///
+/// `#[allow(dead_code)]`：载荷由 T-014/T-017/T-018 的构造点产生，本轮只有通道
+/// （`build_flows` 直通、`Footprint` 下落成 `PageItem`），是 spec §6.1 的显式分工。
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FixedPayload {
+    /// Rule / PageBreak：无视觉载荷（`PageBreak` 的 `force_break` 由 T-014 加字段）
+    Empty,
+    /// 水平线：`thickness` 同时是占高（线本身按它画细线）
+    Rule {
+        /// 线宽
+        thickness: Length,
+    },
+}
+
+/// 浮动体（spec §6.1 的 `Flow::Float` 载荷）：不进正文流，由 pass 2 放到页边。
+///
+/// `page::float_area_ok` 已有面积判据；接线属 T-017。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FloatBox {
+    /// 稳定 id
+    pub(crate) id: BlockId,
+    /// 尺寸 `(宽, 高)`
+    pub(crate) size: (Length, Length),
+    /// 视觉载荷
+    pub(crate) payload: FixedPayload,
+    /// 锚定块（浮动体跟随的正文块）
+    pub(crate) anchor: BlockId,
+}
+
+/// 表格的一行（spec §6.1）：行高 = max(该行单元格高)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TableRowBox {
+    /// 本行单元格
+    pub(crate) cells: Vec<TableCellBox>,
+    /// 行高
+    pub(crate) height: Length,
+}
+
+/// 表格的一个单元格（spec §6.1）：内容可多段（行盒/定高盒；嵌套表 M2 前禁止）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TableCellBox {
+    /// 单元格内容（可多段）
+    pub(crate) content: Vec<BuiltItem>,
+    /// 跨列数（≥ 1）
+    pub(crate) colspan: u16,
+    /// 跨行数（≥ 1）
+    pub(crate) rowspan: u16,
+}
+
+/// 表盒（spec §6.1）：行盒的二维数组 + 列宽 + 表头行数 + 表题。
+///
+/// **本轮只给最小可用形状**：列宽算法、切片与渲染属 T-015。`caption` 是首片前
+/// 独立成盒的表题（`BuiltBlock`），`header_rows` 供跨页重印。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TableBox {
+    /// 稳定 id
+    pub(crate) id: BlockId,
+    /// 表行
+    pub(crate) rows: Vec<TableRowBox>,
+    /// 每列宽（已按版心归一；`sum(widths) == setup.content_width()` 由 T-015 保证）
+    pub(crate) widths: Vec<Length>,
+    /// 表头行数（跨页重印用）
+    pub(crate) header_rows: u16,
+    /// 表题（首片前独立成盒）
+    pub(crate) caption: Option<Box<crate::layout::build::BuiltBlock>>,
+}
+
+/// pass 2 需要的**全部**盒信息（spec §6.2）：加任何新盒类型都必须实现它。
+///
+/// **这是唯一扩展点**：pass 2 只透过本 trait 看世界——"不产行"= `lines()` 不存在 +
+/// [`Footprint::first_baseline_offset`] 返回 `None`，高度照常从 [`Footprint::height`] 拿。
+///
+/// 本轮 `stack_items` 只对行盒走到"逐行放置"的老路径（零行为），`split_at`/`head`/`tail`
+/// 留给 T-009 的分页重写接线；实现真实但暂未被调用，见各 impl 的文档。
+// 通道扩展点：impl 已按 spec §6.2 的数值定义写好，调用点是 T-009 的分页重写。
+#[allow(dead_code)]
+pub(crate) trait Footprint {
+    /// 盒的总高：含盒内行距/边框/内边距，**不含**盒外间距（段后距另算）
+    fn height(&self) -> Length;
+
+    /// 盒顶 → 首基线。`None` = 该盒没有文本基线（定高盒/图/线），pass 2 **不贴网格**
+    fn first_baseline_offset(&self) -> Option<Length>;
+
+    /// 行数（行盒）/ 表行数（表盒）/ 1（定高盒）。孤寡行判据的 `total`
+    fn units(&self) -> usize;
+
+    /// 本页只剩 `avail` 时能切出几个单位。`None` = 原子盒（定高盒、图、公式）
+    fn split_at(&self, avail: Length, grid: Grid) -> Option<usize>;
+
+    /// 切分合法性闸门：行盒 → `para_split_allowed(units, at, 2, 2)`；
+    /// 表盒 → `table_split_allowed(units, at, min_side)`；定高盒 → `false`
+    fn split_allowed(&self, at: usize) -> bool;
+
+    /// 切出**前** `k` 个单位的盒（不消耗原盒）。`k == units()` 时返回自身等价物
+    fn head(&self, k: usize) -> BuiltItem;
+
+    /// 切掉前 `k` 个单位后的**剩余**盒。`k == units()` 时返回 `None`
+    fn tail(&self, k: usize) -> Option<BuiltItem>;
+
+    /// 落进 `Page` 的形态（行盒 → 空，因为它经 `Block` 落地；表/定高 → `PageItem`）
+    fn page_items(&self, top: Length) -> Vec<PageItem>;
 }
 
 /// 纯文本 → 段落序列（`# ` 开头为标题，空行分段）。spike 用入口。
@@ -664,7 +940,10 @@ pub(crate) fn layout_blocks_styled_at(
     }
 
     let built = build::build_blocks(blocks, styles, font, setup, id_offset);
-    let (pages, glyph_count) = stack::stack_blocks(built.blocks, setup, built.grid)?;
+    // 两 pass 的串联点：pass 1 产出**和类型**盒子（今天全是 `BuiltItem::Lines`），
+    // pass 2 的新入口 `stack_items` 消费它。旧签名 `stack_blocks` 保留为薄包装
+    // （`layout_blocks_at` 的测试与调用方不受影响）。
+    let (pages, glyph_count) = stack::stack_items(built.items, setup, built.grid)?;
 
     Ok(LayoutResult {
         setup: *setup,

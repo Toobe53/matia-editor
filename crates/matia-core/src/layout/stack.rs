@@ -27,8 +27,11 @@ use crate::error::{Code, MatiaError, Result};
 use crate::geom::Length;
 use crate::page::{self, Grid};
 
-use super::build::{BuiltBlock, KindMetrics};
-use super::{first_baseline, Block, BlockId, BlockKind, Line, Page, PageSetup};
+use super::build::{BreakToLine, BuiltBlock, KindMetrics};
+use super::{
+    first_baseline, Block, BlockId, BlockKind, BuiltItem, FixedBox, FixedPayload, Footprint, Line,
+    Page, PageCursor, PageItem, PageSetup, TableBox, TableSlice,
+};
 
 // TD-01a：孤寡行阈值。模板规格未定，先写死 2/2——**不改 `PageSetup`**
 //（那是契约文件，`test_contract_page_setup_fields` 钉着字段集）。
@@ -37,25 +40,61 @@ use super::{first_baseline, Block, BlockId, BlockKind, Line, Page, PageSetup};
 const WIDOW_LINES: usize = 2;
 /// 断点之前至少保留的行数（孤行）
 const ORPHAN_LINES: usize = 2;
+/// 表格切片两侧至少保留的行数（`page::table_split_allowed` 的 `min_side`）。
+///
+/// 与 TD-01 备注同口径：产品值未定，先写死 2。T-015 落表格时由模板规格接管。
+// 调用点（`TableBox::split_allowed`）由 T-015 接线；本轮是通道实现。
+#[allow(dead_code)]
+const TABLE_MIN_SIDE: usize = 2;
 
 /// 盒子 → 页。返回 `(页, 字形总数)`。
 ///
-/// 版心高度放不下一行时返回 [`Code::LayoutPageTooShort`]（MT-2002，TD-23）：
-/// 这是**快速失败**，不是排版结果——继续走分页循环只会永远换页（见
-/// [`plan_placements`] 的两道闸）。
+/// **旧入口**：签名与返回类型不变，内部把每个行盒包成 [`BuiltItem::Lines`] 后
+/// 转调 [`stack_items`]——两条路径的产物由构造保证逐字节相同（本文件
+/// `test_stack_blocks_forwards_to_stack_items` 逐字段钉着）。
+// 生产调用点已改走 `stack_items`；旧签名保留给既有调用方/测试（spec §6.2）。
+#[allow(dead_code)]
 pub(crate) fn stack_blocks(
     blocks: Vec<BuiltBlock>,
     setup: &PageSetup,
     grid: Grid,
 ) -> Result<(Vec<Page>, usize)> {
-    let plan = plan_placements(&blocks, setup, grid)?;
+    stack_items(
+        blocks.into_iter().map(BuiltItem::Lines).collect(),
+        setup,
+        grid,
+    )
+}
+
+/// 盒子（和类型）→ 页。返回 `(页, 字形总数)`。
+///
+/// **主入口**（spec §6.2）：接受 `Vec<BuiltItem>`，本轮只接线 "`Lines` → `Block`"
+/// 的零行为路径；定高盒/表盒/浮动体的放置由 T-014/T-015/T-017 接线（它们会调用
+/// [`Footprint`] 的 `height`/`units`/`split_at` 等，不再走本循环）。
+///
+/// 版心高度放不下一行时返回 [`Code::LayoutPageTooShort`]（MT-2002，TD-23）：
+/// 这是**快速失败**，不是排版结果——继续走分页循环只会永远换页（见
+/// [`plan_placements`] 的两道闸）。
+pub(crate) fn stack_items(
+    items: Vec<BuiltItem>,
+    setup: &PageSetup,
+    grid: Grid,
+) -> Result<(Vec<Page>, usize)> {
+    let plan = plan_placements(&items, setup, grid)?;
     // 不变量的闸门：计划里的行数必须等于 pass 1 产出的行数（一行不丢、一行不多）。
     debug_assert_eq!(
         plan.len(),
-        blocks.iter().map(|b| b.lines.len()).sum::<usize>(),
+        items
+            .iter()
+            .map(|it| match it {
+                BuiltItem::Lines(b) => b.break_to_line.total_lines(),
+                // 非行盒本轮没有放置计划（`plan_placements` 已提前报错，走不到这里）
+                _ => 0,
+            })
+            .sum::<usize>(),
         "pass 2 必须为每一行恰好安排一个位置"
     );
-    Ok(materialize(blocks, plan, grid))
+    Ok(materialize(items, plan, grid))
 }
 
 /// 一行在页上的位置计划（阶段 A 产物）。
@@ -102,23 +141,35 @@ struct Placement {
 ///    版心只放得下 2 行、`para_split_allowed(3, at, 2, 2)` 对任意 `at` 都false），
 ///    同样零进展。合法的换页一定让 `bi` 前进（或紧接着放下一行），所以一个
 ///    `total` 行的块换页不会超过 `total + 1` 次；给到 `2·total + 2` 仍超限即证明卡死。
-fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Result<Vec<Placement>> {
+fn plan_placements(items: &[BuiltItem], setup: &PageSetup, grid: Grid) -> Result<Vec<Placement>> {
     let content_height = setup.content_height();
     let mut plan: Vec<Placement> = Vec::new();
-    let mut cursor_y = Length::ZERO; // 距版心顶部
-    let mut page_has_block = false; // 对应旧实现的 `current.blocks.is_empty()`
+    // 分页状态全部收进一个结构（旧实现是 `cursor_y` / `page_has_block` / `frag_lines` /
+    // `fragment` 四个散落变量）。逻辑逐行等价，产物逐字节不变（I2）。
+    let mut pc = PageCursor::new();
     let mut at_page_start = false; // 初始页已打开，第一行不算"换页"
 
-    for b in blocks {
+    for item in items {
+        // 本轮只接线行盒（零行为路径）；其他盒的放置属 T-014/T-015/T-017。
+        // **不静默跳过**：那会丢内容。显式报错，接线时把这里换成 Footprint 驱动的主循环。
+        let BuiltItem::Lines(b) = item else {
+            return Err(MatiaError::new(
+                Code::InternalInvariant,
+                "定高盒/表盒/浮动体的分页尚未接线（T-014/T-015/T-017）",
+            ));
+        };
+        // 原实现把 `fragment`/`frag_lines` 声明在块循环内（每块从 0 起算）；
+        // 这里显式建模同一条语义，页级状态（`used`/`has_content`）跨块保留。
+        pc.begin_block();
         let m = b.metrics;
         // 段前距（D-11 的 `props.space_before`；0 = v3 行为）。
         // 页首不叠加：换页后 `cursor_y == 0`，此时段前距会被版心顶部吃掉——
         // 这是书籍排版的标准做法（章首/页首不留白），也是"段前距不许把内容顶出页"的实现。
         // 加完再夹到 `>= 0`：负段距会与下面的分页熔断（游标必须单调前进）冲突，
         // `layout::style_for` 已把负值夹成 0，这里是第二道保险。
-        if cursor_y > Length::ZERO {
-            let bumped = cursor_y + b.space_before;
-            cursor_y = if bumped.milli() > 0 {
+        if pc.used > Length::ZERO {
+            let bumped = pc.used + b.space_before;
+            pc.used = if bumped.milli() > 0 {
                 bumped
             } else {
                 Length::ZERO
@@ -142,16 +193,13 @@ fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Resu
         }
         let max_breaks = total.saturating_mul(2).saturating_add(2);
         let mut breaks = 0usize;
-        let mut fragment = 0u16;
         let mut frag_start = 0usize;
-        let mut frag_lines = 0usize;
         let mut bi = 0usize;
         while bi < total {
             // **先判后放**：这一行放进来会超出版心时，先换页。
             // 判据用 T2 的"行底"（基线 + descent），不用行框顶 + 名义行高。
-            let baseline = grid.snap_up(first_baseline(cursor_y, m.pitch, m.ascent, m.descent));
-            let page_empty = !page_has_block && frag_lines == 0;
-            if baseline + m.descent > content_height && !page_empty {
+            let baseline = grid.snap_up(first_baseline(pc.used, m.pitch, m.ascent, m.descent));
+            if baseline + m.descent > content_height && !pc.page_empty() {
                 // ---- 闸 2：换页必须推进，否则证明零进展 → MT-2002 ----
                 breaks += 1;
                 if breaks > max_breaks {
@@ -185,17 +233,15 @@ fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Resu
                     // 撤回的行不丢数据，只从"计划"里摘掉；换页后按原顺序重放。
                     // （旧实现是 `block.lines.pop()`：一行只被排一次，所以摘掉的行数
                     //   就等于 `bi - at`；`min` 只是防御。）
-                    let back = (bi - at).min(frag_lines);
+                    let back = (bi - at).min(pc.frag_lines);
                     plan.truncate(plan.len() - back);
-                    frag_lines -= back;
+                    pc.frag_lines -= back;
                     bi = at;
                 }
-                // 旧片段由阶段 B 收进旧页；新页是空的
-                page_has_block = false;
+                // 旧片段由阶段 B 收进旧页；新页是空的（游标回版心顶、片段号 +1）
+                pc.open_page();
                 at_page_start = true;
-                fragment += 1;
                 frag_start = bi;
-                cursor_y = Length::ZERO;
                 // 回循环顶部：用新页的游标重新判本行
                 continue;
             }
@@ -207,7 +253,7 @@ fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Resu
             plan.push(Placement {
                 id: b.id,
                 kind: b.kind,
-                fragment,
+                fragment: pc.fragment,
                 // 行框顶 = 基线 − ascent：**页内绝对坐标**，与游标、页号、片段号无关。
                 // 这就是 `Block::top` 的唯一来源（旧实现存的是 `frag_top`=游标值）。
                 top: baseline - m.ascent,
@@ -219,15 +265,15 @@ fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Resu
                 page_break: at_page_start,
             });
             at_page_start = false;
-            frag_lines += 1;
+            // 落地 + 记账（一对动作）：占用到本行行底，片段行数 +1
             // 下一行的行顶 = 本行行底（行距的下半份在下次取首基线时补上）
-            cursor_y = baseline + m.descent;
+            pc.place_line(baseline + m.descent);
             bi += 1;
         }
-        if frag_lines > 0 {
-            page_has_block = true; // 片段在块末收进当前页
-                                   // 段后距 = 一整行行距（v3 的硬编码行为）+ `props.space_after`（v4，默认 0）
-            cursor_y += setup.line_height(m.size) + b.space_after;
+        if pc.frag_lines > 0 {
+            // 片段在块末收进当前页（`place_line` 已把 `has_content` 置真）
+            // 段后距 = 一整行行距（v3 的硬编码行为）+ `props.space_after`（v4，默认 0）
+            pc.advance_block_tail(setup.line_height(m.size) + b.space_after);
         }
     }
     Ok(plan)
@@ -262,16 +308,24 @@ fn lines_per_page(m: KindMetrics, grid: Grid, content_height: Length) -> usize {
 }
 
 /// 阶段 B：按计划把行搬进 `Page`，每行只搬一次（不 clone）。
-fn materialize(blocks: Vec<BuiltBlock>, plan: Vec<Placement>, grid: Grid) -> (Vec<Page>, usize) {
+///
+/// 本轮 `items` 里只有行盒（`plan_placements` 已拒绝其他变体），所以这里把行盒的
+/// 行序列按计划搬进 `Page::blocks`；`Page::items` 保持空（I2 的结构性前提）。
+fn materialize(items: Vec<BuiltItem>, plan: Vec<Placement>, grid: Grid) -> (Vec<Page>, usize) {
     let mut pages: Vec<Page> = Vec::new();
     let mut current = Page {
         blocks: Vec::new(),
         grid,
+        items: Vec::new(),
     };
     let mut glyph_count = 0usize;
     let mut frag: Option<Fragment> = None;
     // 计划与行严格同序（计划就是由行序列算出来的），所以直接顺序取行。
-    let mut lines = blocks.into_iter().flat_map(|b| b.lines);
+    // 非行盒在本轮没有放置计划（`plan_placements` 已提前报错），这里不会被消费。
+    let mut lines = items.into_iter().flat_map(|item| match item {
+        BuiltItem::Lines(b) => b.lines,
+        BuiltItem::Fixed(_) | BuiltItem::Table(_) | BuiltItem::Float(_) => Vec::new(),
+    });
 
     for p in plan {
         if p.page_break {
@@ -280,6 +334,7 @@ fn materialize(blocks: Vec<BuiltBlock>, plan: Vec<Placement>, grid: Grid) -> (Ve
             current = Page {
                 blocks: Vec::new(),
                 grid,
+                items: Vec::new(),
             };
         }
         let need_new = match &frag {
@@ -323,7 +378,7 @@ fn materialize(blocks: Vec<BuiltBlock>, plan: Vec<Placement>, grid: Grid) -> (Ve
         "pass 1 的行数多于 pass 2 的计划：不能多排内容"
     );
 
-    if !current.blocks.is_empty() || pages.is_empty() {
+    if !current.blocks.is_empty() || !current.items.is_empty() || pages.is_empty() {
         pages.push(current);
     }
     (pages, glyph_count)
@@ -363,6 +418,345 @@ fn close_fragment(page: &mut Page, frag: &mut Option<Fragment>) {
                 descent: f.descent,
                 pitch: f.pitch,
             });
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// `Footprint` 实现（engine-capability-spec §6.2）：pass 2 看每个盒的**唯一**窗口。
+//
+// 本轮主循环只走行盒的零行为路径，`split_at`/`split_allowed`/`head`/`tail`/
+// `page_items` 还没有调用点——它们由 T-009（分页重写：撤回额度 + 硬切）与
+// T-014/T-015（定高盒/表盒落地）接线。实现按 spec §6.2 的数值定义写好，
+// 现在挂 `#[allow(dead_code)]` 是**显式分工**，不是漏接线。
+// ─────────────────────────────────────────────────────────────────────────────
+
+impl Footprint for BuiltBlock {
+    fn height(&self) -> Length {
+        // spec §6.2 表：`(n-1) * metrics.pitch + metrics.ascent + metrics.descent`
+        let n = self.break_to_line.total_lines();
+        if n == 0 {
+            return Length::ZERO;
+        }
+        let lead = Length::from_milli(
+            (n.saturating_sub(1) as i32).saturating_mul(self.metrics.pitch.milli()),
+        );
+        self.metrics.ascent + self.metrics.descent + lead
+    }
+
+    fn first_baseline_offset(&self) -> Option<Length> {
+        let m = self.metrics;
+        // 与 `first_baseline(0, …)` 同源（spec §6.2 表：`metrics.ascent + (pitch−a−d)/2`）
+        Some(first_baseline(Length::ZERO, m.pitch, m.ascent, m.descent))
+    }
+
+    fn units(&self) -> usize {
+        self.break_to_line.total_lines()
+    }
+
+    fn split_at(&self, avail: Length, grid: Grid) -> Option<usize> {
+        // 与 `lines_per_page` 同一条行底判据：能放进 `avail` 的行数。
+        let units = self.units();
+        let m = self.metrics;
+        let mut placed = 0usize;
+        let mut cursor = Length::ZERO;
+        while placed < units {
+            let baseline = grid.snap_up(first_baseline(cursor, m.pitch, m.ascent, m.descent));
+            if baseline + m.descent > avail {
+                break;
+            }
+            cursor = baseline + m.descent;
+            placed += 1;
+        }
+        Some(placed)
+    }
+
+    fn split_allowed(&self, at: usize) -> bool {
+        page::para_split_allowed(self.units(), at, WIDOW_LINES, ORPHAN_LINES)
+    }
+
+    fn head(&self, k: usize) -> BuiltItem {
+        // 行已经断好：切出的盒子只需重建"断点↔行号"的恒等映射（没有零高度断点）。
+        // 段前/段后距暂时随两侧一起复制；split 的段距归属由 T-009 的分页重写定。
+        let k = k.min(self.units());
+        let mut head = self.clone();
+        head.lines = self
+            .lines
+            .get(..k)
+            .map(<[Line]>::to_vec)
+            .unwrap_or_default();
+        head.break_to_line = BreakToLine::identity(k);
+        BuiltItem::Lines(head)
+    }
+
+    fn tail(&self, k: usize) -> Option<BuiltItem> {
+        let units = self.units();
+        if k >= units {
+            return None;
+        }
+        let mut tail = self.clone();
+        tail.lines = self
+            .lines
+            .get(k..)
+            .map(<[Line]>::to_vec)
+            .unwrap_or_default();
+        tail.break_to_line = BreakToLine::identity(units - k);
+        Some(BuiltItem::Lines(tail))
+    }
+
+    fn page_items(&self, _top: Length) -> Vec<PageItem> {
+        // 行盒经 `Block` 落地（spec §6.2：行盒 → 无）
+        Vec::new()
+    }
+}
+
+impl Footprint for FixedBox {
+    fn height(&self) -> Length {
+        self.height
+    }
+
+    fn first_baseline_offset(&self) -> Option<Length> {
+        None // 定高盒没有文本基线：pass 2 不贴网格
+    }
+
+    fn units(&self) -> usize {
+        1 // 原子盒
+    }
+
+    fn split_at(&self, _avail: Length, _grid: Grid) -> Option<usize> {
+        None // 原子盒：不可切
+    }
+
+    fn split_allowed(&self, _at: usize) -> bool {
+        false
+    }
+
+    fn head(&self, k: usize) -> BuiltItem {
+        debug_assert!(k >= self.units(), "原子盒 head 只能取整个盒子");
+        BuiltItem::Fixed(self.clone())
+    }
+
+    fn tail(&self, k: usize) -> Option<BuiltItem> {
+        if k >= self.units() {
+            None
+        } else {
+            Some(BuiltItem::Fixed(self.clone()))
+        }
+    }
+
+    fn page_items(&self, top: Length) -> Vec<PageItem> {
+        match &self.payload {
+            FixedPayload::Empty => Vec::new(),
+            FixedPayload::Rule { thickness } => vec![PageItem::Rule {
+                top,
+                thickness: *thickness,
+            }],
+        }
+    }
+}
+
+impl Footprint for TableBox {
+    fn height(&self) -> Length {
+        // spec §6.2 表：Σ rows[i].height + rules_total。`TableBox` 还没有框线厚度字段
+        // （框线画法属 T-015），`rules_total` 取 0——这是本轮**已知**的最小形状缺口。
+        self.rows
+            .iter()
+            .fold(Length::ZERO, |acc, row| acc + row.height)
+    }
+
+    fn first_baseline_offset(&self) -> Option<Length> {
+        None // 表盒的基线由行盒内容决定（T-015），盒级没有文本基线
+    }
+
+    fn units(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn split_at(&self, avail: Length, _grid: Grid) -> Option<usize> {
+        // 能完整放进 `avail` 的表行数（行高由行盒给出，不贴网格）。
+        let mut used = Length::ZERO;
+        let mut k = 0usize;
+        for row in &self.rows {
+            let next = used + row.height;
+            if next > avail {
+                break;
+            }
+            used = next;
+            k += 1;
+        }
+        Some(k)
+    }
+
+    fn split_allowed(&self, at: usize) -> bool {
+        page::table_split_allowed(self.units(), at, TABLE_MIN_SIDE)
+    }
+
+    fn head(&self, k: usize) -> BuiltItem {
+        let k = k.min(self.units());
+        let mut head = self.clone();
+        head.rows = self
+            .rows
+            .get(..k)
+            .map(<[super::TableRowBox]>::to_vec)
+            .unwrap_or_default();
+        // 首片只能带"确实落在片内"的表头行；续片的 `header_rows` 保留原值供重印。
+        head.header_rows = head.header_rows.min(k as u16);
+        BuiltItem::Table(head)
+    }
+
+    fn tail(&self, k: usize) -> Option<BuiltItem> {
+        let units = self.units();
+        if k >= units {
+            return None;
+        }
+        let mut tail = self.clone();
+        tail.rows = self
+            .rows
+            .get(k..)
+            .map(<[super::TableRowBox]>::to_vec)
+            .unwrap_or_default();
+        Some(BuiltItem::Table(tail))
+    }
+
+    fn page_items(&self, top: Length) -> Vec<PageItem> {
+        if self.rows.is_empty() {
+            return Vec::new();
+        }
+        // 最小实现：一个表盒落成一片（跨页切片由 T-015 的 `stack_items` 接）
+        vec![PageItem::TableSlice(TableSlice {
+            id: self.id,
+            fragment: 0,
+            top,
+            height: self.height(),
+            rows: 0..self.rows.len(),
+            repeat_header: false,
+            first: true,
+            last: true,
+        })]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::build::build_blocks;
+    use crate::layout::{paragraphs_from_text, TableRowBox};
+    use skrifa::FontRef;
+
+    fn font_bytes() -> Vec<u8> {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/SourceHanSerifSC-Regular.otf"
+        );
+        std::fs::read(p).unwrap_or_default()
+    }
+
+    /// 样张 → pass 1 的和类型盒子（字体缺失时返回 `None`，CI 无字体时跳过）。
+    fn built_sample() -> Option<(Vec<BuiltItem>, Grid)> {
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return None;
+        }
+        let font = FontRef::new(&bytes).ok()?;
+        let setup = PageSetup::a4_default();
+        let paras = paragraphs_from_text(include_str!("../../../../docs/sample/lesson-3p.txt"));
+        let built = build_blocks(&paras, &[], &font, &setup, 0);
+        Some((built.items, built.grid))
+    }
+
+    /// **新旧入口逐字段相同**：`stack_blocks(Vec<BuiltBlock>)` 与
+    /// `stack_items(Vec<BuiltItem>)` 必须返回完全一样的 `(pages, glyph_count)`，
+    /// 且所有页的 `items` 为空（I2 的结构性前提）。
+    #[test]
+    fn test_stack_blocks_forwards_to_stack_items() {
+        let Some((items, grid)) = built_sample() else {
+            return;
+        };
+        let setup = PageSetup::a4_default();
+        let blocks: Vec<BuiltBlock> = items
+            .iter()
+            .map(|it| match it {
+                BuiltItem::Lines(b) => b.clone(),
+                _ => unreachable!("旧入口只产行盒"),
+            })
+            .collect();
+        let (pages_old, glyphs_old) = stack_blocks(blocks, &setup, grid).expect("旧入口分页");
+        let (pages_new, glyphs_new) = stack_items(items, &setup, grid).expect("新入口分页");
+        assert_eq!(
+            pages_old, pages_new,
+            "stack_blocks 必须精确转调 stack_items（页/块/行/字形逐字段相同）"
+        );
+        assert_eq!(glyphs_old, glyphs_new, "两条入口的字形记账必须相同");
+        // 反空转 + 通道前提：页数/字形数钉死（`paragraphs_from_text` 语料：19 块），items 全空。
+        assert_eq!((pages_new.len(), glyphs_new), (3, 4843));
+        assert!(
+            pages_new.iter().all(|p| p.items.is_empty()),
+            "Page.items 必须为空（本轮零行为变化）"
+        );
+    }
+
+    /// spec §6.2 的 `Footprint` 数值契约（定高盒/表盒/行盒三类实现的自检）。
+    ///
+    /// 这些方法的分页调用点属 T-009/T-015，本轮先钉住"占多高"的定义，
+    /// 防止接线时才发现 `height()`/`units()` 与 spec 表不一致。
+    #[test]
+    fn test_footprint_channel_contract() {
+        // 定高盒：height 直给、无基线、原子（不可切）
+        let fixed = FixedBox {
+            id: BlockId(1),
+            kind: BlockKind::Paragraph,
+            height: Length::from_milli(500),
+            payload: FixedPayload::Rule {
+                thickness: Length::from_milli(500),
+            },
+        };
+        assert_eq!(fixed.height(), Length::from_milli(500));
+        assert_eq!(fixed.first_baseline_offset(), None);
+        assert_eq!(fixed.units(), 1);
+        assert!(fixed
+            .split_at(
+                Length::from_milli(10_000),
+                Grid::new(Length::from_milli(1), Length::ZERO)
+            )
+            .is_none());
+        assert!(!fixed.split_allowed(0));
+        assert!(fixed.tail(0).is_some());
+        assert!(fixed.tail(1).is_none());
+        // 落进页的形态：Rule 必须变成一条 PageItem::Rule（坐标 = 传入的页内 top）
+        assert_eq!(
+            fixed.page_items(Length::from_milli(300)),
+            vec![PageItem::Rule {
+                top: Length::from_milli(300),
+                thickness: Length::from_milli(500),
+            }]
+        );
+
+        // 表盒：units = 行数、height = Σ 行高、无基线；4 行表在 min_side=2 下只允许 at=2
+        let table = TableBox {
+            id: BlockId(2),
+            rows: (0..4)
+                .map(|_| TableRowBox {
+                    cells: Vec::new(),
+                    height: Length::from_milli(100),
+                })
+                .collect(),
+            widths: vec![Length::from_milli(1000)],
+            header_rows: 1,
+            caption: None,
+        };
+        assert_eq!(table.height(), Length::from_milli(400));
+        assert_eq!(table.units(), 4);
+        assert_eq!(table.first_baseline_offset(), None);
+        assert!(table.split_allowed(2));
+        assert!(!table.split_allowed(0));
+        assert!(!table.split_allowed(4));
+        // 落进页的形态：一整片覆盖全部行（跨页切片由 T-015 接管）
+        match table.page_items(Length::from_milli(0)).as_slice() {
+            [PageItem::TableSlice(slice)] => {
+                assert_eq!(slice.rows, 0..4);
+                assert_eq!(slice.height, Length::from_milli(400));
+            }
+            other => panic!("表盒应落成恰好一片 TableSlice，实际 {other:?}"),
         }
     }
 }

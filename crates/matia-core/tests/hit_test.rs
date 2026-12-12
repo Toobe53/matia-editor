@@ -179,6 +179,8 @@ fn synth_res(blocks: Vec<Block>) -> LayoutResult {
                 Length::from_milli(BODY_PITCH),
                 Length::from_milli(BODY_ASCENT),
             ),
+            // P3 通道（T-008）：合成页只有行盒，非行内容恒空。
+            items: Vec::new(),
         }],
         glyph_count: 0,
     }
