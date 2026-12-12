@@ -51,6 +51,11 @@ wt_exists() {
 }
 
 cmd_init() {
+  # 一次性前置：没装钩子，所有提交会静默失去 presubmit
+  local hook="$(git rev-parse --git-common-dir 2>/dev/null)/hooks/pre-commit"
+  if [ ! -x "$hook" ]; then
+    echo "⚠ 未装 pre-commit 钩子 → 先跑：bash scripts/precommit.sh --install" >&2
+  fi
   local name="$1"
   check_name "$name"
   local wt br tgt

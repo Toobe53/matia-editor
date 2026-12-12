@@ -55,6 +55,7 @@ domain_of() {
     scripts/*)                              printf 'D-OPS 运维' ;;
     Cargo.toml|*/Cargo.toml|Cargo.lock)     printf 'D-BUILD 构建' ;;
     rust-toolchain.toml|deny.toml|.cargo/*) printf 'D-BUILD 构建' ;;
+    *.md)                                   printf 'D-DOC 文档' ;;
     *)                                      printf '其他' ;;
   esac
 }

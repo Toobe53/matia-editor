@@ -54,3 +54,9 @@
 /.github/                            @Toobe53
 /Makefile                            @Toobe53
 /scripts/                            @Toobe53   # D-OPS；worker/integrate/precommit
+
+# E3 核对补漏：14 个单写者里这 4 个此前只有 `*` 兜底
+/crates/matia-core/src/geom.rs       @Toobe53   # D-A；W-EX，19 文件扇入，改表示法 = 破坏性变更
+/crates/matia-core/src/error.rs      @Toobe53   # D-A；W-EX，错误码只增不改
+/crates/matia-core/src/budget.rs     @Toobe53   # D-A；W-EX，改阈值 = 改产品承诺（PRD §23.1）
+/crates/matia-core/src/outline.rs    @Toobe53   # D-F；W-EX，3 渲染器 + 6 条度量断言
