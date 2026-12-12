@@ -506,10 +506,10 @@ matia.settings.get(key, default=None) / .set(key, value)   # 落 PLUGIN_DATA_DIR
 | 26 | `undo_label` | **可用** | 只回标签字符串 |
 | 27 | `history_depth` | **可用** | 只回整数 |
 
-**计数（报数时带这一行）**：**27 个里 Tier B 机制性不可用的有 4 个形态 / 3 个方法**
-——`doc.select`（全量）、`doc.walk`（全树）、`doc.text(deep=True)`；
+**计数（报数时带这一行）**：**27 个里 Tier B 机制性不可用的有 3 个方法 / 3 个形态**
+——`doc.select`（全量）、`doc.walk`（全树）、`doc.text(deep=True)`（每个方法各只有一种禁用形态，其余形态仍可用）；
 **另有 3 个方法只能受限使用**（`children` / `siblings` / `insert_many`，必须 ≤ `TIER_B_NODE_LIMIT`）；
-其余 21 个可用。**这三个"不可用"全都在说同一件事：不要让 Python 侧拿到整篇文档。**
+其余 **21 个**完全可用。**这三个"不可用"全都在说同一件事：不要让 Python 侧拿到整篇文档。**
 
 **权限矩阵（`doc.read` 是最低门槛；每个方法标注额外权限）**：
 
