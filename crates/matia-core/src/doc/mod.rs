@@ -363,10 +363,14 @@ pub fn is_readable(version: u16) -> bool {
 /// 能承载什么」，本常量描述「这一版引擎做不做得到」。规范 §2 要求：`features_required`
 /// 里任一特性读者不支持时**必须拒绝打开，不得静默降级**——判定依据就是这张表。
 ///
-/// 现阶段是**空集**，因为 `layout` 只把 `Heading` / `Paragraph` / `Exercise` / `Text`
-/// 四类节点真正排进页面，表格、图、公式、脚注、目录、分栏、交叉引用一律被丢弃。
-/// 空集是诚实的：每往这里加一项，都必须先有一条测试证明它真的排出来了。
-pub const SUPPORTED_FEATURES: &[&str] = &[];
+/// **今天只有 `table`（T-015 / TD-12）**：`layout::layout` 会把 `Table` 节点排进页面，
+/// 单元格文本进入 `Block.lines[].glyphs`，因此 PDF 文本层含单元格文本——
+/// 准入门槛是 `tests/table_split.rs::test_table_cell_text_in_pdf_text_layer`（逐字断言）。
+/// 图、公式、脚注、目录、分栏、交叉引用**仍是丢弃**，不在表里（空集时的"诚实"原则不变：
+/// 每往这里加一项，都必须先有一条测试证明它真的排出来了）。
+///
+/// 顺序即判定顺序：`check_features` 逐项比对，第一个不支持的项决定 `MT-1005` 的 detail。
+pub const SUPPORTED_FEATURES: &[&str] = &["table"];
 
 /// 检查 `manifest.json` 的 `features_required` 是否全部被本引擎支持。
 ///
@@ -481,13 +485,37 @@ mod tests {
     #[test]
     fn test_doc_features_unsupported_is_refused() {
         // mta-spec §2：文档要求的特性本版本做不到时必须拒绝，不得静默降级。
-        let err = check_features(&["table".to_string()]).unwrap_err();
+        // T-015：`table` 已进支持集（它有自己的准入测试），这里换一个**仍不支持**的
+        // 特性做同一判据——断言强度不变，只是实例随支持集更新。
+        let err = check_features(&["crossref".to_string()]).unwrap_err();
         assert_eq!(err.code, Code::DocFeatureUnsupported);
         assert!(
             err.to_string().contains("MT-1005"),
             "错误必须带稳定编号：{err}"
         );
-        assert!(err.detail.contains("table"), "detail 要指出是哪个特性");
+        assert!(err.detail.contains("crossref"), "detail 要指出是哪个特性");
+    }
+
+    /// 负控制（TD-12 准入规则）：`table` 进支持集**不会**让 `check_features` 变成
+    /// "什么都放行"——同一份 `features_required` 里混入一个仍不支持的项，必须逐项
+    /// 报 `MT-1005`，且 detail 指到那一项。
+    #[test]
+    fn test_doc_features_table_supported_does_not_blanket_accept() {
+        assert!(
+            check_features(&["table".to_string()]).is_ok(),
+            "table 必须被支持（准入测试见 tests/table_split.rs）"
+        );
+        let err = check_features(&["table".to_string(), "footnote".to_string()])
+            .expect_err("混入不支持特性必须拒绝");
+        assert_eq!(err.code, Code::DocFeatureUnsupported);
+        assert!(
+            err.to_string().contains("MT-1005"),
+            "负控制必须报稳定编号：{err}"
+        );
+        assert!(
+            err.detail.contains("footnote"),
+            "detail 必须指出不支持的那一项：{err}"
+        );
     }
 
     #[test]

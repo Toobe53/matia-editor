@@ -17,6 +17,7 @@ use crate::page::Grid;
 use crate::shape::{ShapeFont, Shaper};
 use skrifa::{FontRef, GlyphId};
 
+use super::table;
 use super::{
     first_baseline, line_pitch_at, style_from_kind, BlockId, BlockKind, BlockStyle, BuiltItem,
     FixedBox, FixedPayload, FloatBox, GlyphBox, Line, PageSetup, TableBox,
@@ -66,6 +67,27 @@ pub(crate) struct BuiltBlock {
     pub(crate) space_before: Length,
     /// 段后距（来自 `NodeProps::space_after`；0 = v3 行为，段后距恒等于一整行行距）
     pub(crate) space_after: Length,
+    /// 跨页表元数据（T-015；`None` = 普通文本块，零行为变化）。
+    ///
+    /// 表行也是"行"：v1 把一张表转成"一行 = 一个表行"的行盒（[`table::to_built_block`]），
+    /// 于是 pass 2 能用同一套逐行放置逻辑处理表格，只在两处给它加表格语义：
+    /// 1. 分页切点用 `page::table_split_allowed(total, at, min_side)`（不是孤寡行判据）；
+    /// 2. 续页在页首先重印表头行（[`TableMeta::header_line`]）。
+    pub(crate) table: Option<TableMeta>,
+}
+
+/// 表盒的跨页元数据（T-015 / spec §6.3）：把"表格"这一层语义带给 pass 2。
+///
+/// v1 的表头只有 0 或 1 行（≥2 行的表第一行是表头）；续页重印的是**同一份行盒**
+/// （字形位置已定），去重/框线由 `TableSlice` 的将来通道负责——v1 不构造 `PageItem`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TableMeta {
+    /// 表头行数（v1：0 或 1）
+    pub(crate) header_rows: usize,
+    /// 续页重印用的表头行（`header_rows == 0` 时为 `None`）
+    pub(crate) header_line: Option<Line>,
+    /// 切点两侧至少保留的行数（`table_split_allowed` 的 `min_side`）
+    pub(crate) min_side: usize,
 }
 
 /// 断点号 ↔ 行号的显式映射：从 pass 1 交给 pass 2 的**契约**。
@@ -406,7 +428,15 @@ fn build_flows_inner(
                 height: *height,
                 payload: payload.clone(),
             })),
-            Flow::Table(t) => out.push(BuiltItem::Table(t.clone())),
+            // T-015：表盒 → **行盒**（一行 = 一个表行）。行块策略让 pass 2 复用
+            // 逐行放置/贴网格/分页回滚，只在切点判据与续页表头上加表格语义。
+            // 行高由 `table.rs` 按正文行距算好，与这里的 `metrics.pitch` 同源。
+            Flow::Table(t) => {
+                let Some(&(metrics, _)) = resolved.get(seq) else {
+                    continue; // 防御：resolved 与 flows 由同一循环生成，等长
+                };
+                out.push(BuiltItem::Lines(table::to_built_block(t, metrics)));
+            }
             Flow::Float(f) => out.push(BuiltItem::Float(f.clone())),
         }
     }
@@ -614,6 +644,8 @@ fn build_one(
         // 段距由调用方按样式填入（`build_one` 只关心文本几何）
         space_before: Length::ZERO,
         space_after: Length::ZERO,
+        // 文本块：不是表格（零行为变化的结构性字段）
+        table: None,
     })
 }
 

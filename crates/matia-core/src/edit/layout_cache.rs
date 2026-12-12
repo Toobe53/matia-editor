@@ -48,9 +48,11 @@ use skrifa::FontRef;
 use crate::doc::Tree;
 use crate::edit::doc_map::DocMap;
 use crate::error::MatiaError;
-use crate::layout::build::{self, Flow};
+use crate::layout::build;
 use crate::layout::stack::{self, MaterializedPages, Placement, PlanCheckpoint};
-use crate::layout::{paragraphs_styled, BlockId, BlockStyle, BuiltItem, LayoutResult, PageSetup};
+use crate::layout::{
+    flows_styled, paragraphs_styled, BlockId, BlockStyle, BuiltItem, LayoutResult, PageSetup,
+};
 use crate::page::Grid;
 use crate::shape::cache::{self, ShapeCache};
 use crate::shape::{ShapeFont, Shaper};
@@ -289,7 +291,7 @@ impl LayoutCache {
             "shaping 缓存的字体哈希必须与 LayoutCache 同源"
         );
         cache.paragraphs = cached_paragraphs(tree, setup);
-        cache.rebuild_pass1(font)?;
+        cache.rebuild_pass1(tree, font)?;
         cache.rebuild_pass2()?;
         Ok(cache)
     }
@@ -546,7 +548,7 @@ impl LayoutCache {
             self.refresh_font(font);
         }
         self.paragraphs = cached_paragraphs(tree, &self.setup);
-        self.rebuild_pass1(font)?;
+        self.rebuild_pass1(tree, font)?;
         self.rebuild_pass2()?;
         Ok(ReflowStats {
             rebuilt_blocks: self.items.len(),
@@ -555,19 +557,15 @@ impl LayoutCache {
         })
     }
 
-    /// 按当前 `self.paragraphs` 重跑 pass 1（全量），留下 `items` / 块映射 / 网格。
-    fn rebuild_pass1(&mut self, font: &FontRef<'_>) -> Result<(), MatiaError> {
-        let flows: Vec<Flow> = self
-            .paragraphs
-            .iter()
-            .enumerate()
-            .map(|(index, paragraph)| Flow::Text {
-                id: BlockId(index as u32),
-                kind: paragraph.style.kind,
-                text: paragraph.text.clone(),
-            })
-            .collect();
-        let styles: Vec<BlockStyle> = self.paragraphs.iter().map(|p| p.style).collect();
+    /// 按 `tree` 重跑 pass 1（全量），留下 `items` / 块映射 / 网格。
+    ///
+    /// **T-015 起走 [`flows_styled`]**：表格也进 `items`（一行 = 一个表行），于是
+    /// `cache.result()` 与 `layout::layout(tree)` 对含表格文档逐字段相等。
+    /// 表格块在本缓存里是**静态**的：它们不出现在 `paragraphs`（脏检测以文本块为单位）、
+    /// 也不进 `item_of_block`（表格 BlockId ≥ 文本块数，与文本 id 空间不相交），
+    /// 编辑表格文本会因"节点不属于任何文本块"被 `DirtySet::from_changed_nodes` 升级全量。
+    fn rebuild_pass1(&mut self, tree: &Tree, font: &FontRef<'_>) -> Result<(), MatiaError> {
+        let (flows, styles) = flows_styled(tree, &self.setup, font);
         let shaper: Option<&dyn Shaper> = self.shaper.as_ref().map(|s| s as &dyn Shaper);
         let built = build::build_flows_shaped(
             &flows,
@@ -584,14 +582,17 @@ impl LayoutCache {
         for (slot, item) in self.items.iter().enumerate() {
             if let BuiltItem::Lines(block) = item {
                 self.item_block.push(block.id.0);
-                if let Some(slot_ref) = self.item_of_block.get_mut(block.id.0 as usize) {
-                    *slot_ref = Some(slot);
+                // 只有文本块有"块下标 → items 下标"映射；表格块 id 在文本 id 空间之外。
+                if block.table.is_none() {
+                    debug_assert!(
+                        (block.id.0 as usize) < self.paragraphs.len(),
+                        "文本块 id 必须落在 paragraphs 序列内（BlockId 契约）"
+                    );
+                    if let Some(slot_ref) = self.item_of_block.get_mut(block.id.0 as usize) {
+                        *slot_ref = Some(slot);
+                    }
                 }
             }
-            debug_assert!(
-                matches!(self.item_block.last(), Some(&_id) if _id < self.paragraphs.len() as u32),
-                "pass 1 产物的块 id 必须落在段落序列内"
-            );
         }
         Ok(())
     }
