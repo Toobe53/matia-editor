@@ -368,10 +368,17 @@ matia-presenter/undo.rs	bytes	非契约
 matia-presenter/undo.rs	from_diff	非契约
 matia-presenter/undo.rs	human_bytes	非契约
 matia-presenter/undo.rs	human_len	非契约
+matia-presenter/undo.rs	last_seq	非契约
 matia-presenter/undo.rs	new	非契约
 matia-presenter/undo.rs	peek_ai	非契约
 matia-presenter/undo.rs	peek_human	非契约
+matia-presenter/undo.rs	peek_plugin	非契约
+matia-presenter/undo.rs	plugin_len	非契约
 matia-presenter/undo.rs	push	非契约
+matia-presenter/undo.rs	redo_any	非契约
 matia-presenter/undo.rs	redo_human	非契约
+matia-presenter/undo.rs	redo_plugin	非契约
 matia-presenter/undo.rs	undo_ai	契约
 matia-presenter/undo.rs	undo_human	契约
+matia-presenter/undo.rs	undo_last_any	契约
+matia-presenter/undo.rs	undo_plugin	契约
