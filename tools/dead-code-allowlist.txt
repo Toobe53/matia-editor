@@ -16,7 +16,6 @@ balance_columns      TD-01 栏平衡，待分栏
 # 生产调用者是 T-22（`Token` 吃 hb 的 x_offset/y_offset）。接线后必须删掉这两行。
 hb266_to_milli       TD-04 26.6 → 1/1000pt 换算（HarfBuzz 边界），待 T-22 接线 Token 的 advance/offset
 milli_to_hb266       TD-04 1/1000pt → 26.6 换算（对拍用），待 T-22 起测试外的真实消费者
-compress_consecutive TD-04 连续标点挤压，待 M1 标点挤压接入
 split_runs           TD-04 中西文 run 切分，待 M1 shaping
 shape                TD-04 shaping 主入口，待 M1（当前 layout 内联 cmap+advance）
 used_chars           TD-04 字形集合统计，待字体子集化

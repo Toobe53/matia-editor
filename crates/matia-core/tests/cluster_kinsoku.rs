@@ -674,9 +674,13 @@ fn test_corpus_cluster_kinsoku_violations_are_zero() {
     );
     // 防空转：语料的**具体规模**被钉死（内容断言，不是阈值）——
     // 规模一变就要重新核对，而不是让测试在"什么都没排"的情况下变绿。
+    //
+    // 2026-12-13 重 bless（T-044/T-047）：lesson-3p 109 → 108 行（共 118 行）。
+    // 有意的排版行为变更——连续标点挤压后行宽变窄，KP 断点前移；段落数（25）与
+    // 多码点簇数（5）都没变，行首/行尾违规与劈簇断点仍为 0。
     assert_eq!(
         (paragraphs, lines_checked),
-        (25usize, 119usize),
+        (25usize, 118usize),
         "语料规模变了：应重新核对（与 layout/build.rs 的同一份语料统计一致）"
     );
     assert_eq!(

@@ -60,6 +60,43 @@ pub(crate) fn between_gap(prev: char, next: char, em: Length) -> Length {
     }
 }
 
+/// 空白字符的胶宽（T-047 / E-7）：**不同种类的空白不是同一个宽度**。
+///
+/// | 字符 | 自然宽 | 可断 |
+/// |---|---|---|
+/// | U+3000 全角空格（IDEOGRAPHIC SPACE） | 1 em | 是 |
+/// | U+0020 半角空格 | 1/4 em | 是 |
+/// | U+00A0 不换行空格（NBSP） | 1/4 em，**保留** | **否**（见 [`items_from_atoms`]） |
+/// | U+2009 THIN SPACE | 1/5 em | 是 |
+/// | 其它空白（含 TAB U+0009） | 1/4 em（现状） | 是 |
+///
+/// # 为什么"空白"要按字符分类
+///
+/// 空白在 tokenizer 里被建模成**胶**（不是字形），所以它没有 `adv` 可查——宽度只能由
+/// 字符种类决定。E-7 实测（`docs/dev/engine-capability-spec.md` §2）三种空白都退化成
+/// 同一根 0.25em 胶，于是公文/教辅的"两个全角空格 = 2em 段首缩进"只有应有宽度的 1/4。
+/// §3.3.7 #6 要求把它们分开；本函数是唯一判定点（两条 tokenizer 都走它）。
+fn space_width(c: char, em: Length) -> Length {
+    match c {
+        '\u{3000}' => em,
+        '\u{2009}' => Length::from_em_per_mille(em, 200),
+        _ => Length::from_em_per_mille(em, 250),
+    }
+}
+
+/// 一根空白胶的（自然宽, 可伸, 可缩）。
+///
+/// 自然宽按 [`space_width`] 分类；可伸/可缩**不随宽度放大**（全角空格仍是 0.5em 可伸、
+/// 0.1em 可缩）。理由：段首缩进的空白不该参与两端对齐的摊派——把 1em 空格的可伸量
+/// 按比例放大到 2em 以上，会让缩进在松行里被拉得更开，比"排得松"更难看。
+fn space_glue(c: char, em: Length) -> (Length, Length, Length) {
+    (
+        space_width(c, em),
+        Length::from_em_per_mille(em, 500),
+        Length::from_em_per_mille(em, 100),
+    )
+}
+
 /// 连续标点挤压：第一个占 0.5em，其后每个 0.25em，总宽不超过 1em。
 pub fn compress_consecutive(em: Length, count: usize) -> Vec<Length> {
     let half = Length::from_em_per_mille(em, 500);
@@ -78,6 +115,121 @@ pub fn compress_consecutive(em: Length, count: usize) -> Vec<Length> {
         }
     }
     out
+}
+
+/// 参与连续挤压的全角标点：**闭合类**（句读、右括号、右引号）。
+///
+/// # 为什么只收闭合类（不是 `is_fullwidth_punct` 全集）
+///
+/// 挤压只裁掉字形**右侧**的空白，字形本身不动（"不改字形"）。闭合标点的墨迹在 em 框的
+/// **左半**（思源宋体实测 bbox 右边界 ≤ 0.46 em），裁到 0.5em 甚至 0.25em 都不会让墨迹
+/// 越出笔位。左括号/左引号（`（「《【` 等）的墨迹在**右半**（`（` = 0.65–0.94 em），
+/// 挤压必须先平移字形（`x_offset`），那是行首挤压/竖排的规则，不在 T-044 范围。
+/// 破折号 `—`、省略号 `…` 的墨迹横贯整个 em 框（`…` = 0.11–0.89 em），压到半宽以下
+/// 会让两个字形的墨迹互相叠压，也不进集合（"哪些算连续"的产品规则见
+/// `docs/dev/engine-capability-spec.md` §7-⑪，本任务按最小可用集合落地）。
+fn is_compressible_punct(c: char) -> bool {
+    matches!(
+        c,
+        '，' | '。'
+            | '、'
+            | '；'
+            | '：'
+            | '？'
+            | '！'
+            | '）'
+            | '〕'
+            | '］'
+            | '｝'
+            | '〉'
+            | '》'
+            | '」'
+            | '』'
+            | '】'
+            | '”'
+            | '’'
+    )
+}
+
+/// 把一段连续标点的 token 步进换成 [`compress_consecutive`] 的宽度（T-044 的接线点）。
+///
+/// # 判据
+///
+/// - **连续**：`atoms` 里紧挨着的两个 `Glyph`（中间夹空白/其它字符即断开），且前一个
+///   token 的簇末字节 == 后一个 token 的簇首字节；
+/// - **单码点簇**：只有"一个字符正好一个 token"的簇才算一个标点。多字形簇（连字/附标，
+///   T-23 的 KI1）内部不是"两个相邻标点"，不能挤压——否则会把一个字的两个字形
+///   按两个标点的宽度排；
+/// - **闭合类全角标点**（[`is_compressible_punct`]）。
+///
+/// 连续的 run 长度 ≥ 2 时，第 k 个标点的 `adv` = [`compress_consecutive`] 的第 k 项
+/// （首字 0.5em、其后各 0.25em，总宽 ≤ 1em）。**只改 `adv`**：`ch`/`gid`/簇区间不动，
+/// 所以字形与文本层不变；行宽、断点、字形落点都只认 `adv`（`place_line` 的三条推论），
+/// 因此这一处改动同时作用于 KP 的行宽与最终落点。
+///
+/// 单个标点（run 长度 1）**不压缩**：那属于"行首尾半宽"的产品规则（§6.3），
+/// 改它会让全仓每个逗号/句号的度量都变，行数/分页/金标整体漂移，风险与本任务不匹配。
+fn compress_punctuation_runs(atoms: &[Atom], tokens: &mut [Token], em: Length) {
+    let mut run: Vec<usize> = Vec::new();
+    let mut prev_end: Option<usize> = None;
+    for (pos, atom) in atoms.iter().enumerate() {
+        let Atom::Glyph(i) = *atom else {
+            flush_punct_run(&mut run, tokens, em);
+            prev_end = None;
+            continue;
+        };
+        let Some(tok) = tokens.get(i).copied() else {
+            flush_punct_run(&mut run, tokens, em);
+            prev_end = None;
+            continue;
+        };
+        let span_len = tok.cluster_end.saturating_sub(tok.cluster_start);
+        // 单码点簇 + 同簇没有邻字形 = 这一个 token 就是"一个标点"
+        let unit = span_len == tok.ch.len_utf8()
+            && is_compressible_punct(tok.ch)
+            && !has_same_cluster_neighbor(atoms, tokens, pos);
+        let adjacent = prev_end == Some(tok.cluster_start);
+        if !(unit && adjacent) {
+            flush_punct_run(&mut run, tokens, em);
+        }
+        if unit {
+            run.push(i);
+        }
+        prev_end = Some(tok.cluster_end);
+    }
+    flush_punct_run(&mut run, tokens, em);
+}
+
+/// 把攒下的连续标点 run 落成挤压宽度（长度 < 2 的 run = 单标点，不压缩）。
+fn flush_punct_run(run: &mut Vec<usize>, tokens: &mut [Token], em: Length) {
+    if run.len() >= 2 {
+        let widths = compress_consecutive(em, run.len());
+        for (k, &ti) in run.iter().enumerate() {
+            if let Some(w) = widths.get(k) {
+                if let Some(tok) = tokens.get_mut(ti) {
+                    tok.adv = *w;
+                }
+            }
+        }
+    }
+    run.clear();
+}
+
+/// `atoms[pos]` 这个字形是否还有**同一簇**的邻字形（多字形簇，T-23 的 KI1）。
+fn has_same_cluster_neighbor(atoms: &[Atom], tokens: &[Token], pos: usize) -> bool {
+    fn span_of(atoms: &[Atom], tokens: &[Token], pos: usize) -> Option<(usize, usize)> {
+        match atoms.get(pos) {
+            Some(Atom::Glyph(j)) => tokens.get(*j).map(|t| (t.cluster_start, t.cluster_end)),
+            _ => None,
+        }
+    }
+    match span_of(atoms, tokens, pos) {
+        Some(span) => {
+            span_of(atoms, tokens, pos.wrapping_sub(1)) == Some(span)
+                || span_of(atoms, tokens, pos + 1) == Some(span)
+        }
+        None => false,
+    }
 }
 
 /// 断行结果：每行的字符区间 `[start, end)`。
@@ -189,8 +341,8 @@ impl Token {
 enum Atom {
     /// `tokens` 里的下标
     Glyph(usize),
-    /// 一根空白胶
-    Space,
+    /// 一根空白胶（带字符：宽度按 [`space_width`] 分类，T-047）
+    Space(char),
 }
 
 /// 把文本切成"KP 项序列 + 字形 token"——**唯一的** tokenizer，禁则在此落地。
@@ -234,7 +386,7 @@ pub fn tokenize_items(
     let mut tokens: Vec<Token> = Vec::with_capacity(text.len());
     for (bidx, c) in text.char_indices() {
         if c.is_whitespace() {
-            atoms.push(Atom::Space);
+            atoms.push(Atom::Space(c));
             continue;
         }
         // D-13（老板拍板）：缺字**不得静默跳过**——用户看到空位会以为软件漏字。
@@ -314,8 +466,8 @@ fn shaped_atoms(text: &str, em: Length, runs: &[ShapedRun]) -> (Vec<Atom>, Vec<T
             }
             if slice.chars().all(char::is_whitespace) {
                 // 空白不进 token：一个空白字符一根胶（与 cmap 路径同粒度）
-                for _ in slice.chars() {
-                    atoms.push(Atom::Space);
+                for c in slice.chars() {
+                    atoms.push(Atom::Space(c));
                 }
                 continue;
             }
@@ -401,10 +553,13 @@ fn shaped_atoms(text: &str, em: Length, runs: &[ShapedRun]) -> (Vec<Atom>, Vec<T
 /// 不允许"看起来支持了 RTL 禁则"这种口径。
 fn items_from_atoms(
     atoms: &[Atom],
-    tokens: Vec<Token>,
+    mut tokens: Vec<Token>,
     text: &str,
     em: Length,
 ) -> (Vec<Item>, Vec<Token>) {
+    // T-044 接线：连续标点的步进换成挤压宽度（只改 adv，字形/文本层不动）。
+    // 必须在产项之前做：`Item::Box` 的宽度与 token 的 adv 是同一条度量（两条断行路径都认它）。
+    compress_punctuation_runs(atoms, &mut tokens, em);
     let mut items: Vec<Item> = Vec::with_capacity(atoms.len() * 2 + 2);
     let mut prev: Option<char> = None;
     // 空白前最后一个**产出盒子**的非空白字符：`prev` 遇空白会被清掉（空白两侧不叠
@@ -416,12 +571,23 @@ fn items_from_atoms(
     let mut prev_span: Option<(usize, usize)> = None;
 
     for atom in atoms {
-        if matches!(atom, Atom::Space) {
+        if let Atom::Space(c) = *atom {
+            let (width, stretch, shrink) = space_glue(c, em);
             items.push(Item::Glue {
-                width: Length::from_em_per_mille(em, 250),
-                stretch: Length::from_em_per_mille(em, 500),
-                shrink: Length::from_em_per_mille(em, 100),
+                width,
+                stretch,
+                shrink,
             });
+            // U+00A0 不换行空格：宽度保留（见 space_width），但此处不得断行。
+            // 胶后补一个零宽 INF 惩罚点（与"空白不豁免禁则"同一机制），
+            // 使 `kp::legal_break`（胶 + 其后是 Box 才可断）与惩罚值两道判据都拒绝。
+            if c == '\u{00A0}' {
+                items.push(Item::Penalty {
+                    width: Length::ZERO,
+                    cost: INF_PENALTY,
+                    flagged: false,
+                });
+            }
             prev = None; // 空白两侧不再叠中西文间距
             prev_span = None;
             after_space = true;
@@ -645,7 +811,13 @@ fn tokenize(text: &str, em: Length, available: Length) -> (Vec<Item>, Vec<usize>
             // 行尾禁则也不能被空白留在行尾。不合法时在胶后插一个禁止断点的惩罚——
             // 胶的宽度/伸缩量保留，只是此处不得断行。
             let start = i;
+            let mut width = Length::ZERO;
+            let mut non_breaking = false;
             while i < chars.len() && chars[i].is_whitespace() {
+                // T-047：空白按字符分类取宽度（全角空格 1em / 半角 0.25em / 细空格 0.2em）。
+                // NBSP 保留宽度但整段胶后不得断行（见 space_width 的表格）。
+                width += space_width(chars[i], em);
+                non_breaking |= chars[i] == '\u{00A0}';
                 i += 1;
             }
             let n = (i - start) as i32;
@@ -659,14 +831,16 @@ fn tokenize(text: &str, em: Length, available: Length) -> (Vec<Item>, Vec<usize>
                 &mut items,
                 &mut char_at,
                 Item::Glue {
-                    width: Length::from_em_per_mille(em, 250 * n),
+                    width,
                     stretch: Length::from_em_per_mille(em, 500 * n),
                     shrink: Length::from_em_per_mille(em, 100 * n),
                 },
                 start,
             );
             let breakable = match (prev, next) {
-                (Some(p), Some(nx)) => !is_head_forbidden(nx) && !is_tail_forbidden(p),
+                (Some(p), Some(nx)) => {
+                    !non_breaking && !is_head_forbidden(nx) && !is_tail_forbidden(p)
+                }
                 _ => false,
             };
             if !breakable {
