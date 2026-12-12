@@ -129,7 +129,7 @@
 模板表（`jiaofu-a4-math` → 16pt）同属 U-01..U-05 那类"需先补规格"，不在此处发明。
 
 
-## TD-01 备注（2026-12-12，01a 落地）
+## 01a 落地记录（2026-12-12）
 
 **01a 已做**：`layout` 的分页点在放不下下一行时调 `page::para_split_allowed(total, at, 2, 2)`，
 不满足就把断点前移——撤回的行重排到下一页，撤到一行不剩就是「整块推下页」。
@@ -304,3 +304,27 @@ CLI `cmd_typeset` 改走 `layout_flow`，把错误打出来并 `exit 1`。
 回归测试：`crates/matia-core/tests/page_overflow.rs`（4 条）——
 容量 0 → MT-2002 且 < 1s；**临界**（版心 == 一行行底）→ 正常 1 页，矮 1 毫点 → MT-2002；
 `--size 200` 原始输入 → MT-2002 且 < 1s；负控制（同 200pt、12 行段落）必须正常分页。
+
+## TD-06（撤销栈的 AI 独立栈未接 UI）
+
+`matia-presenter` 里 AI patch 栈已有实现（`undo_ai`/`peek_ai`），但没有 UI 消费它。等 GUI 接线（T-024）。
+
+## TD-07（命令表 230 条是占位语义）
+
+`registry()` 的 id 形如 `file.cmd00`、标题「File command 00」，没有真实命令语义。PRD §12.3 只给了分组条数与例子，缺逐条清单 → 规格项 S-01（T-050）。
+
+## TD-08（PDF 字体未子集化）
+
+Type3 用完整轮廓，`pdffonts` 报 `sub=no`。配合 TD-21 的 CharProc 去重后 139 KiB/页（3 页）/ 40 KiB/页（12 页）。要再降到 ~60 KiB/页需 CFF 子集 + Identity-H（需 ADR）。任务 T-003。
+
+## TD-10（6 个已实现但无生产调用者的 pub fn）
+
+`layout`/`parse`/`ids`/`t`/`registry`/`human_bytes`/`ai_bytes`——都是「等 UI 或 CLI 接线」的门面函数，已挂 `dead-code-allowlist.txt`。随 T-024（桌面壳）逐个接上。
+
+## TD-14（pdfwrite.rs 已无生产调用者但删不掉）
+
+`matia-cli/src/pdfwrite.rs` 的生产路径已改走 `Registry::export(Pdf)`，但它的 3 个测试钉在 G5 清单里，删文件会让 G5 红；删条目需 ADR。记录在案。
+
+## TD-20（生产 tokenizer 允许在拉丁词内部断行）
+
+`line::tokenize_items` 给相邻字符插零宽可伸胶，`Matia` 会被切成 `M|atia`（实测）。`break_paragraph` 的私有 tokenizer 有整词 Box，不受影响——两个 tokenizer 行为不一致，生产那条更差。修它会改断行选择、动基线，需单独评估 + 更新视觉基线。任务 T-004。

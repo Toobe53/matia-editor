@@ -277,7 +277,7 @@ for adr in sorted(ADR_DIR.glob("*.md")):
         fail(f"{adr.relative_to(ROOT)} 缺少 ADR 必备段落：{'、'.join(missing)}")
 
 # F3 台账编号连续
-td_nums = sorted(int(n) for n in re.findall(r"^## TD-(\d+)$", read(TECH_DEBT), re.M))
+td_nums = sorted(int(n) for n in re.findall(r"^## TD-(\d+)", read(TECH_DEBT), re.M))
 if td_nums:
     for a, b in zip(td_nums, td_nums[1:]):
         if b != a + 1:
