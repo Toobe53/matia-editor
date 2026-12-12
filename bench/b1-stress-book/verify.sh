@@ -59,7 +59,7 @@ note "临时目录：$WORK"
 # ---------------------------------------------------------------- 1 容器
 hdr 1 "容器与条目"
 if [ ! -f "$MTA" ]; then
-  ng "找不到 $MTA（先跑 python3 bench/b1-stress-book/build_book.py）"
+  ng "找不到 ${MTA}（先跑 python3 bench/b1-stress-book/build_book.py）"
   printf '\n结论：失败（缺少产物）\n'
   exit 1
 fi
@@ -225,9 +225,9 @@ else
   if matia typeset "$BODY" --font "$FONT" --outdir "$WORK/typeset" >"$WORK/typeset.log" 2>&1; then
     PAGES="$(grep -o '排版完成：[0-9]* 页' "$WORK/typeset.log" | grep -o '[0-9]*' | head -1)"
     if [ -n "${PAGES:-}" ] && [ "$PAGES" -ge "$B1_MIN_PAGES" ] && [ "$PAGES" -le "$B1_MAX_PAGES" ]; then
-      ok "正文实测 $PAGES 页（基线 $B1_BASE_PAGES，容差带 $B1_MIN_PAGES–$B1_MAX_PAGES；A4 / 10.5pt / 1.5 倍行距）"
+      ok "正文实测 ${PAGES} 页（基线 ${B1_BASE_PAGES}，容差带 ${B1_MIN_PAGES}–${B1_MAX_PAGES}；A4 / 10.5pt / 1.5 倍行距）"
     else
-      ng "正文实测 ${PAGES:-?} 页，落在基线容差带 $B1_MIN_PAGES–$B1_MAX_PAGES 之外（基线 $B1_BASE_PAGES）"
+      ng "正文实测 ${PAGES:-?} 页，落在基线容差带 ${B1_MIN_PAGES}–${B1_MAX_PAGES} 之外（基线 ${B1_BASE_PAGES}）"
       note "排版逻辑是共享代码（layout.rs 归 D-P）：若确为有意变更，改 B1_BASE_PAGES 并同步 CHECKLIST.md 的验收结果"
     fi
     # 正文以外的版面占用：按版心 700.16pt/页（A4 减去上下 25mm 边距）折算。
@@ -268,7 +268,7 @@ if python3 "$HERE/build_book.py" --out "$WORK/rebuilt.mta" >"$WORK/rebuild.log" 
   if [ "$A" = "$B" ]; then
     ok "重新生成与提交版本逐字节相同（sha256 ${A:0:16}…）"
   else
-    ng "重新生成与提交版本不同：$A ≠ $B（改过内容模块但没重新打包？）"
+    ng "重新生成与提交版本不同：${A} ≠ ${B}（改过内容模块但没重新打包？）"
   fi
 else
   ng "重新生成失败：$(tail -3 "$WORK/rebuild.log" | tr '\n' ' ')"
