@@ -348,7 +348,7 @@ def _one_col():
                 r"取决于 Hessian 矩阵 $H = (\partial^{2}f/\partial x_{i}\partial x_{j})$ 在 $\boldsymbol{x}_{0}$ 处的正定性："
                 r"$H$ 正定则取极小，负定则取极大，不定则不是极值点，半正定（半负定）则需进一步分析。"
                 r"这正是二次型的正定性判别在微积分里的应用。",
-                m=["math-inline"],
+                m=["math-inline", "cjk-latin-mix"],
             ),
             P(
                 r"以 $f = x^{2} + xy + y^{2}$ 为例。Hessian 矩阵为 "
@@ -358,7 +358,7 @@ def _one_col():
                 r"$\begin{pmatrix} 2 & -1 \\ -1 & 2 \end{pmatrix}$，仍正定；"
                 r"若 $f = xy$，Hessian 为 $\begin{pmatrix} 0 & 1 \\ 1 & 0 \end{pmatrix}$，不定，"
                 r"$(0,0)$ 是鞍点。",
-                m=["math-inline"],
+                m=["math-inline", "cjk-latin-mix"],
             ),
             P(
                 r"本节小结：二次型把「多项式化简」「矩阵对角化」「曲面分类」「极值判别」"

@@ -48,3 +48,9 @@ t                    TD-10 i18n 翻译入口，由 UI 调用（仓内无 UI）
 registry             TD-10 命令表生成入口，由 presenter UI 与 FFI 调用
 human_bytes          TD-10 撤销栈内存查询，由调试面板与测试调用
 ai_bytes             TD-10 同上
+
+# --- TD-11 文本层：多仓 API 由 pdf.rs 与测试使用（检测器把 `text.glyphs()` 计入方法调用，
+#     但调用点在 pdf.rs 的同一 crate 内且已被行级拼接遮蔽，按台账挂账）---
+glyphs               TD-11 TextLayer 全字形列表（pdf.rs 与测试用）
+bank_count           TD-11 仓数查询（pdf.rs 组装对象表用）
+bank_glyphs          TD-11 按仓取字形（pdf.rs 与测试用）

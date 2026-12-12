@@ -78,7 +78,13 @@ impl TextLayer {
         self.next_code += 1;
         self.banks.entry(bank).or_default().insert(
             code,
-            TextGlyph { bank, code, gid, advance, ch },
+            TextGlyph {
+                bank,
+                code,
+                gid,
+                advance,
+                ch,
+            },
         );
         self.by_key.insert((gid, ch), (bank, code));
         (bank, code)
@@ -212,7 +218,11 @@ mod tests {
             let ch = char::from_u32(0x4E00 + gid as u32).expect("汉字");
             t.intern(gid, Length::from_milli(1000), ch);
         }
-        assert!(t.bank_count() >= 3, "600 个字形至少要 3 个仓，实得 {}", t.bank_count());
+        assert!(
+            t.bank_count() >= 3,
+            "600 个字形至少要 3 个仓，实得 {}",
+            t.bank_count()
+        );
         assert_eq!(t.glyphs().len(), 600, "不得有字形被覆写丢失");
         // 每仓码位不重复、且都在 1..=255
         for b in 0..t.bank_count() as u8 {

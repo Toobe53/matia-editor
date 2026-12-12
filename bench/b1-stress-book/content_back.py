@@ -182,7 +182,7 @@ def _appendix_b():
             r"节的栏数）。因此本书同时提供 content.json，按规范第 3 节给出带属性的完整语义树；"
             r"两份内容由同一棵节点树生成，不会出现不一致。"
             r"规范化文档用于校验与比对，语义树用于将来的排版与编辑。",
-            m=["long-word-url"],
+            m=["long-word-url", "cjk-latin-mix"],
         ),
         H2("B.3　复现方式"),
         P(
@@ -215,7 +215,6 @@ def _index():
             r"若发现页号与实际不符，说明索引缓存已过期，需要执行一次完整重排。"
             r"索引的双栏排版将在排版器支持多栏索引区之后启用，"
             r"当前按单栏输出以免页号错位。",
-            m=["struct-single-line-page"],
         )
     )
     return SEC(
@@ -229,4 +228,8 @@ def _index():
 
 
 def blocks():
-    return [_appendix_a(), _appendix_b(), _index()]
+    return [_appendix_a(), _appendix_b()]
+
+
+def index_blocks():
+    return [_index()]

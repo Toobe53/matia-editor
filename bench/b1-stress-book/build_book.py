@@ -3,8 +3,9 @@
 """生成 `bench/b1-stress-book/book.mta`（B1 压力书，任务 A-08）。
 
 用法：
-    python3 bench/b1-stress-book/build_book.py            # 写 book.mta
-    python3 bench/b1-stress-book/build_book.py --stdout   # 只打印统计，不写盘
+    python3 bench/b1-stress-book/build_book.py              # 写 book.mta
+    python3 bench/b1-stress-book/build_book.py --stdout     # 只打印统计，不写盘
+    python3 bench/b1-stress-book/build_book.py --out X.mta  # 写到指定路径（供 verify.sh 复现校验）
 
 产物（zip，STORE，字节可复现）：
     manifest.json          spec §2
@@ -38,7 +39,14 @@ import content_ch5  # noqa: E402
 import content_ch6  # noqa: E402
 import content_ch7  # noqa: E402
 import content_back  # noqa: E402
+import content_sol1  # noqa: E402
+import content_sol2  # noqa: E402
+import content_sol3  # noqa: E402
+import content_sol4  # noqa: E402
+import content_sol5  # noqa: E402
+import content_index  # noqa: E402
 
+#: 全书顺序：前置 → 目录 → 七章 → 附录 A/B → 附录 C/D → 索引
 MODULES = [
     content_front,
     content_ch1,
@@ -49,6 +57,12 @@ MODULES = [
     content_ch6,
     content_ch7,
     content_back,
+    content_sol1,
+    content_sol2,
+    content_sol3,
+    content_sol4,
+    content_sol5,
+    content_index,
 ]
 
 OUT = os.path.join(HERE, "book.mta")
@@ -449,10 +463,13 @@ def main(argv):
         print(f"\n{bad} 类边界不足 2 次", file=sys.stderr)
         return 1
 
+    out_path = OUT
+    if "--out" in argv:
+        out_path = argv[argv.index("--out") + 1]
     if "--stdout" not in argv:
-        with open(OUT, "wb") as f:
+        with open(out_path, "wb") as f:
             f.write(zipdata)
-        print(f"\n已写出 {OUT}")
+        print(f"\n已写出 {out_path}")
     return 0
 
 

@@ -55,10 +55,7 @@ pub fn layout_to_pdf(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
                 let sz = line.glyphs[0].size.to_pt_f64();
                 let (x0, y0) = crate::layout::page_point(res, line.glyphs[0].x, line.baseline);
                 let (_, py) = to_pdf_space(x0, y0, h);
-                let _ = writeln!(
-                    c,
-                    "BT\n3 Tr\n0 0 0 rg\n1 0 0 1 {x0:.3} {py:.3} Tm"
-                );
+                let _ = writeln!(c, "BT\n3 Tr\n0 0 0 rg\n1 0 0 1 {x0:.3} {py:.3} Tm");
                 // 字形可能分布在多个 Type3 仓（每仓最多 255 码位）：
                 // 遇到换仓就断开 TJ，切字体后重新定位，绝不混码。
                 let mut cur_bank: Option<u8> = None;
@@ -133,58 +130,21 @@ pub fn layout_to_pdf(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
     // 之后：字体、N 个 CharProc、ToUnicode
     let page_obj = |i: usize| 3 + i;
     let content_obj = |i: usize| 3 + n + i;
-    let font_obj = 3 + 2 * n;
-    let charproc_base = font_obj + 1;
-    let cmap_obj = charproc_base + text.glyphs().len();
 
-    let mut objs: Vec<String> = Vec::new();
-    objs.push("<< /Type /Catalog /Pages 2 0 R >>".to_string());
-    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", page_obj(i))).collect();
-    objs.push(format!(
-        "<< /Type /Pages /Kids [{}] /Count {} >>",
-        kids.join(" "),
-        n
-    ));
-    for i in 0..n {
-        objs.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.3} {h:.3}] \
-/Resources << /Font << /F1 {font_obj} 0 R >> >> /Contents {} 0 R >>",
-            content_obj(i)
-        ));
-    }
-    for st in &streams {
-        objs.push(format!(
-            "<< /Length {} >>\nstream\n{}\nendstream",
-            st.len(),
-            st
-        ));
-    }
-
-    // Type3 字体：每个仓一套（字体 + CharProc 组 + ToUnicode）
-    let banks = text.bank_count().max(1) as usize;
-    let font_base = 3 + 2 * n;                       // 第一个字体对象号
-    // 每仓占用：1(字体) + charprocs + 1(ToUnicode)
-    let mut bank_first_obj = Vec::with_capacity(banks);
-    let mut cursor = font_base;
-    for _ in 0..banks {
-        bank_first_obj.push(cursor);
-        // 具体条数下面按实际字形数修正
-        cursor += 1 + 1 + 1; // 占位，真实分配在下面重算
-    }
-    // 重算真实对象号：先求每仓字形数
-    let per_bank: Vec<usize> = (0..banks).map(|b| text.bank_glyphs(b as u8).len()).collect();
-    let mut bank_objs = Vec::with_capacity(banks);
-    let mut obj = 3 + 2 * n;
-    for cnt in &per_bank {
-        let font_obj = obj;
+    // 多仓字体：每仓一个 Type3 字体 + N 个 CharProc + 一个 ToUnicode
+    let banks = text.bank_count().max(1);
+    let perf_bank: Vec<usize> = (0..banks)
+        .map(|b| text.bank_glyphs(b as u8).len())
+        .collect();
+    let mut bank_objs: Vec<(usize, usize, usize)> = Vec::with_capacity(banks);
+    let mut obj_no = 3 + n + n;
+    for cnt in &perf_bank {
+        let font_obj = obj_no;
         let proc_base = font_obj + 1;
         let cmap_obj = proc_base + cnt;
         bank_objs.push((font_obj, proc_base, cmap_obj));
-        obj = cmap_obj + 1;
+        obj_no = cmap_obj + 1;
     }
-    let _ = bank_first_obj;
-
-    // 页面 Resources 需要引用全部字体
     let font_res: String = (0..banks)
         .map(|b| format!("/F{b} {} 0 R ", bank_objs[b].0))
         .collect();
@@ -205,11 +165,14 @@ pub fn layout_to_pdf(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
         ));
     }
     for st in &streams {
-        objs.push(format!("<< /Length {} >>\nstream\n{}\nendstream", st.len(), st));
+        objs.push(format!(
+            "<< /Length {} >>\nstream\n{}\nendstream",
+            st.len(),
+            st
+        ));
     }
 
-    for b in 0..banks {
-        let (font_obj, proc_base, cmap_obj) = bank_objs[b];
+    for (b, &(font_obj, proc_base, cmap_obj)) in bank_objs.iter().enumerate().take(banks) {
         let (first, last, widths) = text.widths_array(b as u8);
         let wstr: Vec<String> = widths.iter().map(|v| v.to_string()).collect();
         let procs = text.char_procs(b as u8);
@@ -229,10 +192,18 @@ pub fn layout_to_pdf(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
             wstr.join(" ")
         ));
         for (_, body) in procs {
-            objs.push(format!("<< /Length {} >>\nstream\n{}\nendstream", body.len(), body));
+            objs.push(format!(
+                "<< /Length {} >>\nstream\n{}\nendstream",
+                body.len(),
+                body
+            ));
         }
         let cmap = text.to_unicode_cmap(b as u8);
-        objs.push(format!("<< /Length {} >>\nstream\n{}\nendstream", cmap.len(), cmap));
+        objs.push(format!(
+            "<< /Length {} >>\nstream\n{}\nendstream",
+            cmap.len(),
+            cmap
+        ));
     }
 
     // ---- 3) 组装 ----
