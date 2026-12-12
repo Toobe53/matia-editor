@@ -7,8 +7,9 @@
 #![deny(missing_docs)]
 
 use crate::layout::LayoutResult;
-use crate::outline::to_svg_path;
+use crate::render::GlyphPathCache;
 use skrifa::FontRef;
+use std::fmt::Write as _;
 
 /// 时间轴参数。
 #[derive(Debug, Clone, Copy)]
@@ -45,6 +46,20 @@ pub fn to_single_html(
     res: &LayoutResult,
     font: &FontRef<'_>,
     tl: &Timeline,
+) -> String {
+    to_single_html_with(title, res, font, tl, &mut GlyphPathCache::default())
+}
+
+/// 同 [`to_single_html`]，但用调用方给的 `(gid, 字号)` 轮廓缓存。
+///
+/// **一次导出一个缓存**：所有页共用同一个实例，同一字形在整份文档里只算一次轮廓
+/// （与 `svg`/`pdf` 同一条去重策略，规格 §4.3 措施 1）。
+pub fn to_single_html_with(
+    title: &str,
+    res: &LayoutResult,
+    font: &FontRef<'_>,
+    tl: &Timeline,
+    cache: &mut GlyphPathCache,
 ) -> String {
     let s = &res.setup;
     let w = s.width.to_pt_f64();
@@ -85,15 +100,16 @@ html,body{{margin:0;padding:0;background:#222;font-family:system-ui,-apple-syste
             ));
             for line in &block.lines {
                 for g in &line.glyphs {
-                    let cmds = crate::outline::glyph_path(font, g.gid, g.size);
-                    if cmds.is_empty() {
+                    // d 属性按 (gid, 字号) 从共享缓存取（本文件里唯一的取轮廓点）
+                    let d = cache.svg_d(font, g.gid, g.size);
+                    if d.is_empty() {
                         continue;
                     }
                     let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
-                    out.push_str(&format!(
-                        "<path transform=\"translate({x:.3} {y:.3}) scale(1 -1)\" d=\"{}\"/>\n",
-                        to_svg_path(&cmds)
-                    ));
+                    let _ = writeln!(
+                        out,
+                        "<path transform=\"translate({x:.3} {y:.3}) scale(1 -1)\" d=\"{d}\"/>"
+                    );
                 }
             }
             out.push_str("</g>\n");

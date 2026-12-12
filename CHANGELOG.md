@@ -40,6 +40,20 @@
 - 13 条 ADR、开发手册（入门/日常）、架构图（Mermaid + ASCII）、开发规范（13 组正反例）
 
 ### Changed
+- **SVG/HTML 导出共享 `(gid, 字号)` 字形缓存（纯性能优化，输出逐字节不变）**：`render/mod.rs`
+  新增 `GlyphPathCache`——照 `render/pdf.rs` 的 `/CharProcs` 去重模式，按 **`(gid, 字号毫点)`**
+  缓存轮廓（同字不同字号轮廓不同，键里少了字号会把 21pt 画成 10.5pt）。缓存**不是全局可变状态**：
+  按「一次导出一个实例」以 `&mut` 传进 `all_pages_to_svg_with` / `to_single_html_with` /
+  `page_to_svg_with`，并发导出互不影响。两级：一级 `Vec<PathCmd>`（不 `clone`，返回借用），
+  二级备忘已渲染的 `d` 属性（`to_svg_path` 每个坐标点要 `format!` + 在 `pt()` 里分配一个 `String`，
+  单字形约 140 次小分配）。实测样张 3 页 / 4848 字形实例 / 593 对唯一键（重复率 8.18×）：
+  **`glyph_path` 调用 4848 → 593（−87.8%）**，`to_svg_path` 4848 → 593；SVG 导出 **93.0 → 16.6 ms
+  （−82.1%）**、HTML **134.3 → 16.7 ms（−87.6%）**；端到端 `matia typeset` 3 页密集
+  **312.8 → 132.2 ms（−57.7%）**、22 页 deck **319.7 → 138.3 ms（−56.7%）**。
+  保真：三种形态（pdf/html/svg）改前改后 **sha256 全等**（svg `4267c5…7ebf`、html `dec420…916f`）。
+  证据：`crates/matia-core/tests/export_cache.rs`（`calls == 唯一对数`、`lookups == 实例数`、
+  两个哈希金标、字号负控制、"渲染器不得直调 `glyph_path`/`to_svg_path`"源码守卫）。
+  公开面新增 5 个 `pub fn` 已登记 `tools/api-surface.txt`（非契约，规格 §4.4 V7）
 - **「行号 == 断点号」从隐式假设变成显式契约**（M4 拆分留下的债）：`layout/build.rs` 现在产出
   `BreakToLine`——断点号 ↔ 行号的**双向映射**（首项 0、末项 == 行数、逐项单调，由增量记账**构造保证**，
   不是断言出来的）。`layout/stack.rs` 的孤寡行判据不再把行号当断点号用：`total` 取自映射、

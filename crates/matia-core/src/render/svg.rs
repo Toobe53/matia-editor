@@ -2,12 +2,25 @@
 //! 页面 → SVG（字形为路径，含 `data-block` 以便动效层定位）。
 #![deny(missing_docs)]
 
-use crate::layout::LayoutResult;
-use crate::outline::to_svg_path;
+use crate::layout::{LayoutResult, Line};
+use crate::render::GlyphPathCache;
 use skrifa::FontRef;
+use std::fmt::Write as _;
 
 /// 一页转成 SVG 字符串（含 `<style>`，可独立打开）。
 pub fn page_to_svg(res: &LayoutResult, page_idx: usize, font: &FontRef<'_>) -> String {
+    page_to_svg_with(res, page_idx, font, &mut GlyphPathCache::default())
+}
+
+/// 同 [`page_to_svg`]，但用调用方给的 `(gid, 字号)` 轮廓缓存。
+///
+/// 批量导出时把**同一个** `cache` 连传多页，跨页共享同一份轮廓（规格 §4.3 措施 1）。
+pub fn page_to_svg_with(
+    res: &LayoutResult,
+    page_idx: usize,
+    font: &FontRef<'_>,
+    cache: &mut GlyphPathCache,
+) -> String {
     let s = &res.setup;
     let w = s.width.to_pt_f64();
     let h = s.height.to_pt_f64();
@@ -28,19 +41,7 @@ pub fn page_to_svg(res: &LayoutResult, page_idx: usize, font: &FontRef<'_>) -> S
             "<g class=\"block\" data-block=\"{}\">\n",
             block.id.0
         ));
-        for line in &block.lines {
-            for g in &line.glyphs {
-                let cmds = crate::outline::glyph_path(font, g.gid, g.size);
-                if cmds.is_empty() {
-                    continue;
-                }
-                let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
-                out.push_str(&format!(
-                    "<path transform=\"translate({x:.3} {y:.3}) scale(1 -1)\" d=\"{}\"/>\n",
-                    to_svg_path(&cmds)
-                ));
-            }
-        }
+        push_glyph_paths(&mut out, res, font, &block.lines, cache);
         out.push_str("</g>\n");
     }
     out.push_str("</svg>\n");
@@ -52,6 +53,18 @@ pub fn page_to_svg(res: &LayoutResult, page_idx: usize, font: &FontRef<'_>) -> S
 /// 关键：**白底只画一次**。曾经每页各带一个 `<rect width="100%" height="100%">`，
 /// 而外层 viewBox 高 = h×页数 → 每页把整张画布刷白，最终只剩最后一页可见。
 pub fn all_pages_to_svg(res: &LayoutResult, font: &FontRef<'_>) -> String {
+    all_pages_to_svg_with(res, font, &mut GlyphPathCache::default())
+}
+
+/// 同 [`all_pages_to_svg`]，但用调用方给的 `(gid, 字号)` 轮廓缓存。
+///
+/// **一次导出一个缓存**：整份文档的所有页共用一个实例，所以同一字形在
+/// 第 1 页与第 12 页只算一次轮廓（不是每页各算一次）。
+pub fn all_pages_to_svg_with(
+    res: &LayoutResult,
+    font: &FontRef<'_>,
+    cache: &mut GlyphPathCache,
+) -> String {
     let s = &res.setup;
     let w = s.width.to_pt_f64();
     let h = s.height.to_pt_f64();
@@ -75,7 +88,7 @@ pub fn all_pages_to_svg(res: &LayoutResult, font: &FontRef<'_>) -> String {
             "<g clip-path=\"url(#pg{i})\" transform=\"translate(0 {:.3})\">\n",
             h * i as f64
         ));
-        out.push_str(&page_body(res, i, font));
+        out.push_str(&page_body(res, i, font, cache));
         out.push_str("</g>\n");
     }
     out.push_str("</svg>\n");
@@ -83,7 +96,12 @@ pub fn all_pages_to_svg(res: &LayoutResult, font: &FontRef<'_>) -> String {
 }
 
 /// 单页的图形内容（不含 `<svg>` 外壳与背景），供单页与多页两种输出复用。
-fn page_body(res: &LayoutResult, page_idx: usize, font: &FontRef<'_>) -> String {
+fn page_body(
+    res: &LayoutResult,
+    page_idx: usize,
+    font: &FontRef<'_>,
+    cache: &mut GlyphPathCache,
+) -> String {
     let s = &res.setup;
     let h = s.height.to_pt_f64();
     let mut out = String::new();
@@ -95,21 +113,37 @@ fn page_body(res: &LayoutResult, page_idx: usize, font: &FontRef<'_>) -> String 
             "<g class=\"block\" data-block=\"{}-{}\">\n",
             block.id.0, block.fragment
         ));
-        for line in &block.lines {
-            for g in &line.glyphs {
-                let cmds = crate::outline::glyph_path(font, g.gid, g.size);
-                if cmds.is_empty() {
-                    continue;
-                }
-                let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
-                out.push_str(&format!(
-                    "<path transform=\"translate({x:.3} {y:.3}) scale(1 -1)\" d=\"{}\"/>\n",
-                    to_svg_path(&cmds)
-                ));
-            }
-        }
+        push_glyph_paths(&mut out, res, font, &block.lines, cache);
         out.push_str("</g>\n");
     }
     let _ = h;
     out
+}
+
+/// 把一个块的行序列写成 `<path>` 元素（单页/多页两条路径共用，保证字节一致）。
+///
+/// 轮廓取自 `cache`：同一 `(gid, 字号)` 只调一次 `outline::glyph_path`（本文件里
+/// **没有**第二个调用点——`tests/export_cache.rs` 有源码级守卫测试盯着这一点）。
+fn push_glyph_paths(
+    out: &mut String,
+    res: &LayoutResult,
+    font: &FontRef<'_>,
+    lines: &[Line],
+    cache: &mut GlyphPathCache,
+) {
+    for line in lines {
+        for g in &line.glyphs {
+            // d 属性按 (gid, 字号) 备忘：同一字形出现 8 次只渲染一次
+            let d = cache.svg_d(font, g.gid, g.size);
+            if d.is_empty() {
+                continue;
+            }
+            let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
+            // 直接写进 out：省掉 format! 的临时 String 与一次整段拷贝
+            let _ = writeln!(
+                out,
+                "<path transform=\"translate({x:.3} {y:.3}) scale(1 -1)\" d=\"{d}\"/>"
+            );
+        }
+    }
 }
