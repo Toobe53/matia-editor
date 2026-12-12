@@ -424,6 +424,7 @@ matia-plugin/error.rs	new	非契约
 matia-plugin/error.rs	number	非契约
 matia-plugin/lifecycle.rs	can_execute_hook	非契约
 matia-plugin/lifecycle.rs	transition	非契约
+matia-plugin/loader.rs	load	非契约
 matia-plugin/manifest.rs	as_str	非契约
 matia-plugin/manifest.rs	as_str	非契约
 matia-plugin/manifest.rs	as_str	非契约
