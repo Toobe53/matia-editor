@@ -175,6 +175,25 @@ fn flagged_of(items: &[Item], i: usize) -> bool {
     matches!(items[i], Item::Penalty { flagged: true, .. })
 }
 
+/// 带渐进宽容度的断行：3000 → 6000 → 20000 → 不限。
+///
+/// 用于"短段落在宽栏里 ratio 过大"的场景（如一行标题占不满版心）。
+pub fn break_items_tolerant(items: &[Item], width: Length, tolerance: i32) -> Vec<Break> {
+    let mut last = Vec::new();
+    for tol in [
+        tolerance,
+        tolerance.max(6_000),
+        tolerance.max(20_000),
+        i32::MAX / 2,
+    ] {
+        last = break_items(items, width, tol);
+        if !last.is_empty() {
+            return last;
+        }
+    }
+    last
+}
+
 /// Knuth-Plass 主循环：返回最优断点序列；走不到文末则返回空（交由上层应急处理）。
 pub fn break_items(items: &[Item], line_width: Length, tolerance_permille: i32) -> Vec<Break> {
     let n = items.len();
@@ -201,6 +220,9 @@ pub fn break_items(items: &[Item], line_width: Length, tolerance_permille: i32) 
         }
         let cost = penalty_of(items, j);
         let flagged = flagged_of(items, j);
+        // 文末强制断点等价于 TeX 的 \parfillskip：末行有无限可伸量，
+        // 因此既不受 tolerance 限制，也不计 badness。
+        let is_forced = cost <= -(INF_PENALTY as i64);
 
         let mut best: Option<(i64, usize)> = None;
         let mut next_active: Vec<usize> = Vec::with_capacity(active.len());
@@ -223,10 +245,15 @@ pub fn break_items(items: &[Item], line_width: Length, tolerance_permille: i32) 
             match classify(natural, stretch, shrink, width) {
                 Fit::Overfull => { /* 节点退休：这一行怎么都塞不下 */ }
                 Fit::NoStretch => {
-                    // 内容偏窄且无可伸量：TeX 记为 underfull（badness 10000）。
-                    // 允许它成立，否则窄栏（如 40pt 排 25pt 的词）会完全无解。
+                    // 内容偏窄且无可伸量：TeX 记为 underfull（badness 10000）；
+                    // 末行则视为 parfillskip，代价为 0。
                     next_active.push(ai);
-                    if cost < INF_PENALTY as i64 {
+                    if is_forced {
+                        let dem = a.demerits + LINE_PENALTY.pow(2);
+                        if best.map(|(bd, _)| dem < bd).unwrap_or(true) {
+                            best = Some((dem, ai));
+                        }
+                    } else if cost < INF_PENALTY as i64 {
                         let dem = a.demerits + (LINE_PENALTY + UNDERFULL_BADNESS).pow(2);
                         if best.map(|(bd, _)| dem < bd).unwrap_or(true) {
                             best = Some((dem, ai));
@@ -235,10 +262,12 @@ pub fn break_items(items: &[Item], line_width: Length, tolerance_permille: i32) 
                 }
                 Fit::Ok(ratio) => {
                     next_active.push(ai);
-                    if ratio > tol || cost >= INF_PENALTY as i64 {
+                    let feasible = is_forced || (ratio <= tol && cost < INF_PENALTY as i64);
+                    if !feasible {
                         continue;
                     }
-                    let mut dem = a.demerits + (LINE_PENALTY + badness(ratio)).pow(2);
+                    let bad = if is_forced { 0 } else { badness(ratio) };
+                    let mut dem = a.demerits + (LINE_PENALTY + bad).pow(2);
                     if cost != 0 && cost.abs() < INF_PENALTY as i64 {
                         dem += cost.pow(2);
                     }
@@ -383,5 +412,38 @@ mod tests {
         let br = break_items(&items, Length::from_pt(25), 3000);
         assert_eq!(br.len(), 1, "禁止断点处不得断行（整段应在文末一次断开）");
         assert_eq!(br[0].item, items.len() - 1);
+    }
+}
+
+#[cfg(test)]
+mod diag {
+    use super::*;
+    #[test]
+    fn diag_46_cjk() {
+        // 46 个 10.5pt 汉字，字间 0.5em 可伸胶，行宽 453.6pt
+        let mut items = Vec::new();
+        for _ in 0..46 {
+            items.push(Item::Box {
+                width: Length::from_milli(10_500),
+            });
+            items.push(Item::Glue {
+                width: Length::ZERO,
+                stretch: Length::from_milli(5_250),
+                shrink: Length::ZERO,
+            });
+        }
+        items.push(Item::Penalty {
+            width: Length::ZERO,
+            cost: -INF_PENALTY,
+            flagged: false,
+        });
+        let br = break_items(&items, Length::from_milli(453_600), 3000);
+        eprintln!(
+            "diag breaks: {:?}",
+            br.iter().map(|b| b.item).collect::<Vec<_>>()
+        );
+        assert!(!br.is_empty());
+        // 首行至少用满 80% 行宽（每字 2 项，46 字）
+        assert!(br[0].item >= 73, "首行填充不足：item={}", br[0].item);
     }
 }

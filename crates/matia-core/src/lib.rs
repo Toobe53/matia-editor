@@ -9,7 +9,9 @@
 pub mod doc;
 pub mod font;
 pub mod geom;
+pub mod layout;
 pub mod line;
+pub mod outline;
 pub mod page;
 pub mod render;
 pub mod verify;

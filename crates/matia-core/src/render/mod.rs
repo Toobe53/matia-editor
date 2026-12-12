@@ -3,6 +3,11 @@
 //! 导出层（PDF / SVG / tex）—— 骨架：先落"导出计划"，真实写文件在 M1。
 #![deny(missing_docs)]
 
+pub mod html;
+/// 多页 PDF 写出（字形轮廓）。
+pub mod pdf;
+pub mod svg;
+
 use crate::geom::Length;
 
 /// 导出计划（对一次导出所需能力的声明）。

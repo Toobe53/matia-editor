@@ -18,6 +18,7 @@ fn main() -> ExitCode {
         Some("verify") => cmd_verify(&args[1..]),
         Some("bench-check") => cmd_bench_check(&args[1..]),
         Some("lines") => cmd_lines(&args[1..]),
+        Some("typeset") => cmd_typeset(&args[1..]),
         Some("gates") => cmd_gates(),
         Some("--help") | Some("-h") | None => {
             print_help();
@@ -39,6 +40,7 @@ fn print_help() {
     println!("  matia verify <doc.canonical> --check all  合规检查");
     println!("  matia bench-check [measurements.env]      性能绝对阈值门（G8）");
     println!("  matia lines <text.txt> --width <pt> --em <pt>  查看断行结果（KP）");
+    println!("  matia typeset <text.txt> --font <otf> [--outdir out]  一次排版 → PDF + HTML + SVG");
     println!("  matia gates                               打印 8 道质量门命令");
 }
 
@@ -331,6 +333,111 @@ fn cmd_lines(args: &[String]) -> ExitCode {
         );
     }
     println!("最大 badness = {worst}（0 最好；>200 已偏松，>1000 很难看）");
+    ExitCode::SUCCESS
+}
+
+/// 一次排版，三种输出（验证"一份文件多形态"的核心命令）。
+fn cmd_typeset(args: &[String]) -> ExitCode {
+    let mut input = None;
+    let mut font_path = None;
+    let mut outdir = "out".to_string();
+    let mut size_pt = 10.5f64;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--font" => {
+                font_path = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--outdir" => {
+                outdir = args.get(i + 1).cloned().unwrap_or(outdir);
+                i += 2;
+            }
+            "--size" => {
+                size_pt = args
+                    .get(i + 1)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(size_pt);
+                i += 2;
+            }
+            other => {
+                input.get_or_insert_with(|| other.to_string());
+                i += 1;
+            }
+        }
+    }
+    let (Some(input), Some(font_path)) = (input, font_path) else {
+        eprintln!("用法：matia typeset <text.txt> --font <otf> [--outdir out] [--size 10.5]");
+        return ExitCode::from(2);
+    };
+    let text = match std::fs::read_to_string(&input) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("MT-1002 读不到 {input}：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let font_bytes = match std::fs::read(&font_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("MT-3001 读不到字体 {font_path}：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let font = match skrifa::FontRef::new(&font_bytes) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("MT-3001 字体解析失败：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut setup = matia_core::layout::PageSetup::a4_default();
+    setup.body_size = matia_core::geom::Length::from_milli((size_pt * 1000.0) as i32);
+    let blocks = matia_core::layout::paragraphs_from_text(&text);
+    let res = matia_core::layout::layout_blocks(&blocks, &font, &setup);
+
+    std::fs::create_dir_all(&outdir).ok();
+    let stem = std::path::Path::new(&input)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "doc".into());
+
+    let pdf = matia_core::render::pdf::layout_to_pdf(&res, &font);
+    let html = matia_core::render::html::to_single_html(
+        &stem,
+        &res,
+        &font,
+        &matia_core::render::html::Timeline::default(),
+    );
+    let svg = matia_core::render::svg::all_pages_to_svg(&res, &font);
+
+    let p_pdf = format!("{outdir}/{stem}.pdf");
+    let p_html = format!("{outdir}/{stem}.html");
+    let p_svg = format!("{outdir}/{stem}.svg");
+    let outs: [(&String, &[u8]); 3] = [
+        (&p_pdf, pdf.as_slice()),
+        (&p_html, html.as_bytes()),
+        (&p_svg, svg.as_bytes()),
+    ];
+    for (path, data) in outs {
+        if let Err(e) = std::fs::write(path, data) {
+            eprintln!("写出 {path} 失败：{e}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let blocks_n: usize = res.pages.iter().map(|p| p.blocks.len()).sum();
+    println!(
+        "排版完成：{} 页 / {} 块 / {} 个字形",
+        res.pages.len(),
+        blocks_n,
+        res.glyph_count
+    );
+    println!("  {p_pdf:<28} {:>9} 字节", pdf.len());
+    println!("  {p_html:<28} {:>9} 字节", html.len());
+    println!("  {p_svg:<28} {:>9} 字节", svg.len());
+    println!("\n三份输出来自**同一次 layout**（同一字形位置），可直接对比。");
     ExitCode::SUCCESS
 }
 
