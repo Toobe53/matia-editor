@@ -788,7 +788,7 @@ pub trait Exporter {
 | **PDF** | M2 | 逐页等同编辑器预览 | `pdf-writer` + 自管字体子集；ToUnicode、书签、出血、CMYK | 坐标对比 ≤ 0.01pt；三种阅读器不缺字 |
 | **SVG** | M2 | 单页/单图矢量 | 文本可选转路径 | 用 Illustrator/Figma 打开无错 |
 | **`.tex`** | M2 | 能编译，不承诺像素等同 | `ctex` + `graphicx`/`amsmath`/`booktabs`/`hyperref`；图转 TikZ | `xelatex` 一次编译通过 |
-| **单文件 HTML** | M3 | 视觉等同 PDF | 资源全 data URI 内联（**不用 MHTML**） | 双击即开、断网可看、iOS Safari 正常 |
+| **单文件 HTML（含动效）** | M3 | 视觉等同 PDF，且按时间轴分块呈现 | 资源全 data URI 内联（**不用 MHTML**）；时间轴 = 布局的时间采样（ADR-0015） | 双击即开、断网可看、iOS Safari 正常；**同一文档的 PDF 与 HTML 块坐标逐一相同** |
 | **`.docx`** | M4 | **"尽量像"**：结构/样式/图都在，换行分页可能不同 `〔D52〕` | 直接写 OOXML（`docx-rs`）；段落/表格/图片/题注/页码映射 | Word 打开可编辑；差异报告自动生成 |
 | **`.pptx`** | M4 | **可编辑对象**（标题/正文/图片是原生对象） `〔D53〕` | 每页幻灯片 = 一个 Matia 页面；文本框位置取排版结果 | PowerPoint 可改字；布局不炸 |
 | **EPUB** | M4 | 双模式 `〔D54〕` | 流式：内容流 + CSS；固定版式：每页 SVG | 多看/Apple Books/Kindle 预览均正常 |
@@ -804,6 +804,18 @@ pub trait Exporter {
 ```
 
 这份报告随 `.docx` 一起给用户——**把"不完美"变成"可解释"**，这是口碑的关键。
+
+### 16.3.1 动效模型（ADR-0015，恢复 v1 规格）
+
+> **动效不是动画，是布局在时间上的采样。**
+
+```
+时间轴 = 有序的 (时间戳, 可见性规则) 列表     ← 存在 .mta 里，是文档数据
+渲染(t) = LayoutResult 应用"截至 t 可见的块"    ← 与 PDF 共用同一份 LayoutResult
+PDF     = 渲染(∞)；HTML = 用 CSS 变量表达同一个 t
+```
+
+三条硬约束：① 禁止在 render 之外另写布局；② 时间轴只描述"块的出现/高亮/位移"，插值交给 CSS；③ 导出 PDF 时**忽略**时间轴。
 
 ### 16.4 EPUB 双模式
 
