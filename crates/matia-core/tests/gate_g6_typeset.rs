@@ -104,8 +104,9 @@ fn lines_by_block(res: &LayoutResult) -> Vec<(u32, Vec<&matia_core::layout::Line
 }
 
 #[test]
-#[ignore = "PDF 文本层（Type3 + ToUnicode）落地前 /Font 数为 0；由 ci.yml 的 g6 job 显式 --ignored 运行"]
 fn test_gate_g6_typeset_invariants() {
+    // 2026-12-12：PDF 文本层（Type3 + ToUnicode）已落地，/Font 与 /ToUnicode 均非 0，
+    // 本门由 `#[ignore]` 转正，进入 `make gates` 与 CI 的常规路径。
     let bytes = font_bytes();
     let font = FontRef::new(&bytes).expect("字体解析");
     let setup = PageSetup::a4_default();

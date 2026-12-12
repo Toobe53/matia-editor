@@ -21,6 +21,7 @@ gates:
 	python3 tools/check-dead-code.py
 	python3 tools/check-assert-strength.py
 	bash tools/check-verify-manifest.sh
+	bash tools/gate-g6-typeset.sh
 
 test:
 	cargo test --workspace
@@ -44,6 +45,7 @@ std:
 	python3 tools/check-dead-code.py
 	python3 tools/check-assert-strength.py
 	bash tools/check-verify-manifest.sh
+	bash tools/gate-g6-typeset.sh
 
 clean:
 	cargo clean

@@ -23,7 +23,7 @@ cd "$ROOT"
 
 echo "== G6 · 排版不变量（行宽误差 / 禁则 / 可排性 / 文本层）=="
 
-OUT="$(cargo test -p matia-core --test gate_g6_typeset -- --ignored --nocapture 2>&1)"
+OUT="$(cargo test -p matia-core --test gate_g6_typeset -- --nocapture 2>&1)"
 RC=$?
 
 # 度量原样输出（只做展示，不参与判定）
