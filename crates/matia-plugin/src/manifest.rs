@@ -8,8 +8,10 @@
 //!
 //! 一条硬规则（§9.2）：**`runtime` 枚举之外的取值一律拒绝**，不许当"未知值"放过；
 //! `native`/`builtin` 是 `plugin-harmony-plan.md` 里的同义词，**同义词不许进 manifest**。
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
+
+use matia_presenter::plugin_cmds::PluginCommandTable;
 
 use crate::error::{PluginError, PluginErrorCode};
 use crate::permission::{Permission, PermissionSet};
@@ -365,65 +367,45 @@ impl Platform {
     }
 }
 
-/// `[[commands]]` 的一项（命令 ID 由宿主拼成 `plugin.<id>.<name>`，T-064）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommandDecl {
-    /// 命令名（`plugin.<id>.<name>` 的 `<name>` 段）
-    pub name: String,
-    /// 标题（locale → 文案；`"*"` 为回落）
-    pub title: BTreeMap<String, String>,
-    /// 分组
-    pub group: Option<String>,
-    /// 快捷键（壳层解析）
-    pub shortcut: Option<String>,
-    /// 声明式可见性谓词（解释器在 T-064；本轮只做形状占位）
-    pub when: Option<String>,
-}
+/// `[[commands]]` 的一项。**类型已下沉到 presenter**（R-09）：
+/// `plugin-spec.md` §8.3「一份描述符，两个渲染器」——egui 与 ArkTS 吃同一份数据，
+/// 而 presenter 不能反向依赖本 crate。这里保留 `CommandDecl` 别名，清单侧的
+/// 公开名字不变（避免下游按类型名迁移）。
+pub use matia_presenter::plugin_desc::PluginCommandDecl as CommandDecl;
 
-impl CommandDecl {
-    /// 命令名形状：`[a-z][a-z0-9_.-]{0,47}`（保证拼进 T-064 的命令 id 仍合法）。
-    fn valid_name(name: &str) -> bool {
-        let mut chars = name.chars();
-        match chars.next() {
-            Some(first) if first.is_ascii_lowercase() => {
-                name.len() <= 48
-                    && chars.all(|c| {
-                        c.is_ascii_lowercase()
-                            || c.is_ascii_digit()
-                            || c == '_'
-                            || c == '.'
-                            || c == '-'
-                    })
-            }
-            _ => false,
+/// 从 `[[commands]]` 表构造一条命令声明（把归属插件 id 一并写进描述符）。
+///
+/// 形状与 `when` 语法**不在本函数校验**：清单 `validate()` 会走 presenter 的
+/// [`PluginCommandTable::register_all`]，与运行期注册**同一套校验**（单一真源）。
+fn command_decl_from_table(
+    table: &RawTable,
+    plugin_id: &PluginId,
+) -> Result<CommandDecl, PluginError> {
+    let name = table.require_str("name", "[[commands]]")?.to_string();
+    let title = match table.value("title") {
+        None => BTreeMap::new(),
+        Some(RawValue::InlineMap(map)) => map.clone(),
+        Some(_) => {
+            return Err(manifest_err(
+                "[[commands]] `title` 必须是内联表（locale → 文案）",
+            ))
         }
-    }
-
-    /// 从 `[[commands]]` 表构造。
-    fn from_table(table: &RawTable) -> Result<Self, PluginError> {
-        let name = table.require_str("name", "[[commands]]")?.to_string();
-        let title = match table.value("title") {
-            None => BTreeMap::new(),
-            Some(RawValue::InlineMap(map)) => map.clone(),
-            Some(_) => {
-                return Err(manifest_err(
-                    "[[commands]] `title` 必须是内联表（locale → 文案）",
-                ))
-            }
-        };
-        let group = table.opt_str("group", "[[commands]]")?.map(str::to_string);
-        let shortcut = table
-            .opt_str("shortcut", "[[commands]]")?
-            .map(str::to_string);
-        let when = table.opt_str("when", "[[commands]]")?.map(str::to_string);
-        Ok(Self {
-            name,
-            title,
-            group,
-            shortcut,
-            when,
-        })
-    }
+    };
+    let group = table.opt_str("group", "[[commands]]")?.map(str::to_string);
+    let icon = table.opt_str("icon", "[[commands]]")?.map(str::to_string);
+    let shortcut = table
+        .opt_str("shortcut", "[[commands]]")?
+        .map(str::to_string);
+    let when = table.opt_str("when", "[[commands]]")?.map(str::to_string);
+    Ok(CommandDecl {
+        plugin_id: plugin_id.as_str().to_string(),
+        name,
+        title,
+        group,
+        icon,
+        shortcut,
+        when,
+    })
 }
 
 /// `[limits]`：钩子超时、内存配额、网络主机白名单（§9.2 / §5.6 / §3.9）。
@@ -573,7 +555,7 @@ impl PluginManifest {
         let commands = doc
             .all_tables("commands")
             .into_iter()
-            .map(CommandDecl::from_table)
+            .map(|table| command_decl_from_table(table, &id))
             .collect::<Result<Vec<_>, _>>()?;
 
         let (mut timeout_ms, mut memory_mb, mut net_allow) =
@@ -682,21 +664,12 @@ impl PluginManifest {
                 )));
             }
         }
-        let mut command_names = BTreeSet::new();
-        for command in &self.commands {
-            if !CommandDecl::valid_name(&command.name) {
-                return Err(manifest_err(format!(
-                    "commands[].name `{}` 不合法（要求 [a-z][a-z0-9_.-]{{0,47}}）",
-                    command.name
-                )));
-            }
-            if !command_names.insert(command.name.as_str()) {
-                return Err(manifest_err(format!(
-                    "commands[].name `{}` 重复",
-                    command.name
-                )));
-            }
-        }
+        // T-064：命令 ID 形状 / `when` 声明式谓词语法 / 同插件内重名，
+        // 全部走 presenter 的命令表校验——运行期注册与清单校验是**同一套**规则。
+        let mut command_table = PluginCommandTable::new();
+        command_table
+            .register_all(&self.commands)
+            .map_err(|error| manifest_err(format!("[[commands]]: {error}")))?;
         if self.limits.timeout_ms == 0 || self.limits.timeout_ms > MAX_HOOK_TIMEOUT_MS {
             return Err(manifest_err(format!(
                 "limits.timeout_ms={} 越界（要求 1..={MAX_HOOK_TIMEOUT_MS}）",
