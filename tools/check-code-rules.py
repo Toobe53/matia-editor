@@ -358,11 +358,19 @@ fails = []
 infos = []
 
 # R1
+#
+# 两条分支缺一不可（A-15 的负控制抓出来的）：
+#   · `\bf32\b` 管**类型位置**（`let a: f32`、`x as f64`）；
+#   · `\d(?:f32|f64)\b` 管**字面量后缀**（`1.0f32`、`0f64`）。
+#     仅仅加 `\b` 是不够的：`1.0f32` 里 `0` 与 `f` 都是词字符，中间**没有词边界**，
+#     所以 `\bf32\b` 对最常见的写法视而不见。这个洞是「注入 1.0f32 必须红」的
+#     负控制当场暴露的——没有那条夹具，R1 会一直半瞎着却显示绿。
+R1_FLOAT = re.compile(r'\bf32\b|\bf64\b|\d(?:f32|f64)\b')
 for f in glob.glob("crates/matia-core/src/line/**/*.rs", recursive=True) + \
          glob.glob("crates/matia-core/src/page/**/*.rs", recursive=True):
     for ln, line in enumerate(open(f, encoding="utf-8"), 1):
         code = line.split("//")[0]
-        if re.search(r'\bf32\b|\bf64\b', code):
+        if R1_FLOAT.search(code):
             fails.append(f"R1 {f}:{ln} 出现浮点类型：{line.strip()}")
 
 # R2

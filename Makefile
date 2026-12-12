@@ -15,6 +15,8 @@ gates:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
 	bash tools/check-code-rules.sh
+	bash tools/fixtures/r1-float/run.sh
+	bash tools/fixtures/r2-unwrap/run.sh
 	bash tools/fixtures/r3-continuation/run.sh
 	cargo test --workspace
 	bash tools/check-verify-list.sh
@@ -24,6 +26,7 @@ gates:
 	bash tools/fixtures/r8-api-negative.sh
 	python3 tools/check-assert-strength.py
 	bash tools/check-verify-manifest.sh
+	bash tools/fixtures/manifest-negative.sh
 	bash tools/gate-g6-typeset.sh
 
 test:
