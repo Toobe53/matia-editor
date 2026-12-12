@@ -1,0 +1,31 @@
+[package]
+name = "matia-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Matia 桌面壳（egui/eframe）：打开 .mta → 看排版 → 导出 PDF"
+
+# 依赖纪律（`deny.toml` + `rust-toolchain.toml` 决定，不是口味问题）：
+#
+# 1. eframe **钉 0.34.3**，不是最新 0.38.0。两条硬约束把上限卡在这里：
+#    · `rust-toolchain.toml` 钉 1.92.0（ADR-0003 §5，默认不改）；eframe 0.36+ 要 rustc 1.95；
+#    · eframe 0.35+ 的 `epaint` 依赖 **harfrust**，而 `deny.toml` 的 `[bans]` 明确禁
+#      harfrust/rustybuzz/swash（ADR-0001：字体 shaping 自研）。
+#    0.34.3 是「MSRV ≤ 1.92」且「不引 shaping 库」的最高版本。升版要先改那两条，各有 ADR。
+# 2. `default-features = false`：eframe 的默认后端是 **wgpu**（拖进 naga/ash/egui-wgpu）。
+#    壳只需要一块纹理，用 `glow`（OpenGL）即可，少 40+ 个 crate。
+# 3. 不单独依赖 `egui`：一律走 `eframe::egui`，从根上排除两份 egui 版本并存。
+# 4. `skrifa` 必须与 `matia-core` 同一条版本线（0.50）：`Registry::export` 的入参是
+#    `&skrifa::FontRef`，两处不同版本 = 类型不同 = 编译不过。
+[dependencies]
+matia-core.workspace = true
+matia-presenter.workspace = true
+matia-i18n = { path = "../matia-i18n" }
+skrifa = "0.50"
+eframe = { version = "=0.34.3", default-features = false, features = [
+  "glow",
+  "default_fonts",
+  "wayland",
+  "x11",
+] }
+png = "0.17"
