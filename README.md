@@ -1,5 +1,9 @@
 # Matia
 
+> **开发仓库**：`github.com/Toobe53/matia-editor`（private）
+> `matia-core` 以 Apache-2.0 开源，其余为商业代码；对外发布走 `bash tools/mirror-core.sh`（ADR-0016）。
+> 上手先读 [`AGENTS.md`](AGENTS.md) 与 [`docs/dev/ready-to-develop.md`](docs/dev/ready-to-develop.md)。
+
 > 一个"会自己排版"的文档编辑器：你只管写字，版面由引擎算；同一份文档在电脑、平板、手机上打开，排出来一模一样，导出能直接送印刷厂。
 
 **当前状态**：仓库骨架可编译、可测试、8 道质量门可运行（55 个测试全绿）。真实排版在 M1 实现。
