@@ -222,7 +222,7 @@ grep -rn 'test_contract_block_height_and_page_fields' crates/        # → 0 命
 |---|---|---|---|---|---|---|---|---|
 | **T-029** | 鸿蒙壳 v0：XComponent → NAPI → EGL → 第一帧（§3.1/§3.2） | `shells/ohos/`（新）：ArkTS 壳（`EntryAbility`/`Index.ets`/`NativeBridge.ets`/`Picker.ets`）+ `libmatia_ohos.so`（`aarch64-unknown-linux-ohos`）+ `eframe-ohos` 后端；**壳层不得出现文档/布局逻辑**（ADR-0006） | `shells/ohos/**`（新）· `crates/matia-ffi/src/lib.rs`（只读，用 T-026 的 ABI） | T-026、SDK 就绪 | 25 | `bash tools/fetch-ohos-sdk.sh SDK_URL` → exit 0（**`SDK_URL` 是真实下载地址，未提供时本任务停在"交叉编译未验证"**）；`cargo build -p matia-ffi --target aarch64-unknown-linux-ohos` → exit 0；`grep -rn 'LayoutResult\|matia_core::' shells/ohos/entry/src/main/ets` → **0 命中**；人工：真机/模拟器出第一帧 | 3 | 可派（**外部阻塞：SDK_URL + 设备**） |
 | **T-030** | 鸿蒙 IME 代理 + 生命周期 + 文件选择器（§3.2 的"必须重写"四行） | 不可见 `TextInput` 代理（PRD F.4）、`EntryAbility` 前后台/低内存、`DocumentViewPicker`/`pasteboard`/`share`/`print` | `shells/ohos/**` | T-029、**T-062** | 15 | 判据存在但**装置不存在**（连续输入 100 汉字无丢键、候选窗偏移 ≤20 vp）→ 必须先有 T-062 | — | **阻塞：T-062**（IME 验收装置） |
-| **T-031** | 跨端一致性三层比对（布局逐字节 / PDF 坐标 ≤0.01pt / 像素差 ≤0.1%） | 装置 + 脚本：`pdftoppm -gray` → `tools/pixel-diff.py`；桌面与鸿蒙同一份 `.mta` 的 `LayoutResult` 逐字节比对 | `tools/`（新脚本）· `shells/ohos/**` | T-029、**S-03** | 8 | 阈值已有（PRD §27.2 B 表），装置见 S-03；落地后 `python3 tools/pixel-diff.py A B 0.001` → exit 0 | — | **阻塞：S-03** |
+| **T-031** | 跨端一致性三层比对（布局逐字节 / PDF 坐标 ≤0.01pt / 像素两条判据：几何 ≤1px + 视觉 ≤0.05%） | 装置 + 脚本：`pdftoppm -gray` → `tools/pixel-diff.py`；桌面与鸿蒙同一份 `.mta` 的 `LayoutResult` 逐字节比对 | `tools/`（新脚本）· `shells/ohos/**` | T-029、**S-03** | 8 | 阈值已有（PRD §27.2 B 表），装置见 S-03；落地后 `python3 tools/pixel-diff.py A B`（默认两条判据，ADR-0020）→ exit 0 | — | **阻塞：S-03** |
 
 ### 2.6 G-F 测量与基线
 

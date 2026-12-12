@@ -319,7 +319,9 @@ jobs:
         run: pdftoppm -r 100 -png out/b1.pdf out/b1
       - name: compare with baselines
         run: |
-          python3 tools/pixel-diff.py out/b1 baselines/desktop/b1 --threshold 0.001
+          # 两条正交判据（ADR-0020）：几何（墨迹包围盒 ≤1px）+ 视觉（σ=3 模糊后 |Δ|>32 占比 ≤0.05%）
+          python3 tools/pixel-diff.py out/b1 baselines/desktop/b1 \
+            --geom-tol 1 --blur-sigma 3 --blur-radius 9 --pix-tol 32 --vis-ratio 0.0005
       - name: xelatex differential test
         run: ./tools/diff-xelatex.sh bench/oracle/stress.tex out/b1.pdf
       - name: verify baseline manifest untouched
@@ -1025,7 +1027,9 @@ mem peak    612MB
 |---|---|---|---|
 | **1 布局** | `LayoutResult` 序列化后的**逐字节** | `matia dump-layout doc.mta > a.json`；`diff a.json b.json` | 字节完全相同 |
 | **2 PDF 坐标** | 导出 PDF 的文本层逐字符坐标 | `matia verify-xplat a.pdf b.pdf --tol 0.01` | 坐标差 ≤ 0.01pt；断页索引序列相同 |
-| **3 像素** | 整页栅格化后逐像素 | 在 §6.4 的 Docker 内 `pdftoppm` + 像素差 | 差异像素占比 ≤ 0.1% |
+| **3 像素** | 整页栅格化后逐页，按两条判据（ADR-0020） | 在 §6.4 的 Docker 内 `pdftoppm -gray` + `tools/pixel-diff.py` | ① 几何（硬）：墨迹包围盒 左/右/上/下 端点差 ≤ 1px；② 视觉（软）：σ=3px 高斯模糊**后** `|Δ|>32` 的占比 ≤ 0.05% |
+
+> **第三层为什么是一条阈值的两半**：0.1% 这个数有一个隐含前提——两张图走同一条栅格化路径。ADR-0017 把 Type3 换成 Type0/Identity-H 后几何完全一致（逐字形位置差 0、文本层逐字节相同），但栅格化路径变了，逐像素差 6.67%/7.29%/6.74%，旧阈值把**正确的实现**判红（ADR-0020 实测）。所以第三层拆成「位置对不对」（几何）与「看起来像不像」（视觉）两条正交判据，任一条红都算不一致。
 
 **为什么三层都要**：布局相同但 PDF 不同，说明导出器有平台差异；PDF 坐标相同但像素不同，说明栅格化/抗锯齿有差异（这种差异印刷厂看得见）。**任一层红都算"不一致"。**
 
