@@ -6,22 +6,35 @@
 
 ---
 
-## 一、仓库真实构成
+## 一、仓库真实构成（2026-12-12 晚复核，数字已更新）
 
 ```
-crates/matia-core        9071 行  排版引擎（断行/KP/分页/轮廓/渲染器）
-crates/matia-cli         1792 行  命令行（typeset/build/verify/dump-doc/bench/gates）
+crates/matia-core       16589 行  排版引擎（断行/KP/分页/轮廓/渲染器/容器）
+crates/matia-desktop     2664 行  桌面壳（egui/eframe 0.34.3，打开 .mta → 看排版 → 导出 PDF）
+crates/matia-cli         2017 行  命令行（typeset/build/verify/dump-doc/bench/gates）
+crates/matia-ffi         1760 行  C ABI（帧缓冲）
 crates/matia-i18n         568 行  五语言文案（256 键 × 5）
 crates/matia-presenter    546 行  撤销栈、命令表
-crates/matia-ffi          308 行  C ABI（帧缓冲）
                           ─────
-                         12285 行
-GUI（egui / eframe / ArkTS）      0 行
+                        24144 行
+crates/matia-core/src/shape/      0 行   ★待建（HarfBuzz 适配，ADR-0018）
+crates/matia-plugin/              0 行   ★待建（插件引擎，ADR-0019）
 ```
 
-**没有 `crates/matia-desktop`，没有 `harmony/` 目录，Cargo.toml 里没有 egui/eframe 依赖。**
+**复算**：`for d in crates/*/; do printf "%-24s %s 行\n" "$(basename $d)" "$(find $d -name '*.rs' | xargs wc -l | tail -1 | awk '{print $1}')"; done`
 
-也就是说：**引擎做了一半，编辑器一行没写。**
+**与上一版（本文件初稿）的三处差异，逐条更正**：
+
+| 项 | 初稿写的 | 今天实测 | 说明 |
+|---|---|---|---|
+| GUI | 「0 行，没有 `crates/matia-desktop`」 | **`crates/matia-desktop` 2664 行**，eframe 0.34.3 + glow | **初稿这一条已过期**。壳存在，但 `shells/` 目录仍不存在、`harmony/` 仍不存在 |
+| 总行数 | 12285 | **24144** | 引擎与壳都在长 |
+| shaping | 「只有 cmap + advance」 | **仍只有 cmap + advance**（`harfbuzz` 0 命中） | 未变，但**天花板已移除**（ADR-0018） |
+
+**eframe 版本里藏着一个与本次转向直接相关的钉子**：`crates/matia-desktop/Cargo.toml` 把 eframe **钉在 0.34.3**，
+原因写在注释里——「eframe 0.35+ 的 `epaint` 依赖 **harfrust**，而 `deny.toml` 的 `[bans]` 明确禁 harfrust/rustybuzz/swash」。
+**ADR-0018 移除了这四个 ban（T-20）**，所以这条钉子**有可能拔掉**；但另一条钉子还在：
+`rust-toolchain.toml` 钉 1.92.0，而 eframe 0.36+ 要 rustc 1.95。→ **升级仍是"要改两条、各有 ADR"的事，不是顺手升。**
 
 ---
 
@@ -38,10 +51,15 @@ GUI（egui / eframe / ArkTS）      0 行
 |---|---|
 | 表格 / 图 / 公式 / 目录 / 脚注 / 索引 | `layout::paragraphs()` 只认 4 类节点；B1 的 2363 节点里 1560 个（66%）被丢弃 |
 | 打开含上述内容的文档 | 报 `MT-1005`（诚实拒绝，2026-12-12 起） |
-| 阿拉伯文 / 印度文正文 | 自研 shaping 只有 cmap+advance，**无 GPOS/GSUB** → 阿拉伯文会排成散字母 |
-| 西文 kerning / 连字 | 同上 |
-| 竖排 | `vertical_metrics` 有，排版逻辑无，且需 `vert`/`vrt2`（GPOS/GSUB 范畴） |
-| 数学公式 | 需要数学语义层，不是排版问题 |
+| ~~阿拉伯文 / 印度文正文~~ | **限制已解除，但没实现**：ADR-0018 改用 HarfBuzz → 见 T-21…T-23。今天仍排成散字母（`harfbuzz` 0 命中） |
+| ~~西文 kerning / 连字~~ | **限制已解除，但没实现**：同上 → T-22 |
+| ~~竖排~~ | **限制已解除一半**：HarfBuzz 提供 `vert/vrt2`，但**坐标轴模型仍是我们的活**（T-40），且卡 props 通道 |
+| 段落级 bidi（UAX#9） | **HarfBuzz 不负责**（它只按 run 整形）→ 要接 `unicode-bidi`（T-41） |
+| 数学公式 | 需要数学语义层，不是排版问题（**转向不影响这条**） |
+| **插件能力** | **0 行**：`crates/matia-plugin` 不存在，`grep -rni plugin crates/` = 0 命中 → ADR-0019 五条验收一条都不过 |
+
+> **一句话**：`shaping` 三行从「不能做」变成了「能做但没做」。
+> 这个区别很大——**「不能做」是天花板，「能做但没做」是工期**。别把第二列读成第一列。
 
 ---
 
@@ -70,15 +88,32 @@ S1–S5 全做完 → 2028-06（吃掉 24 个月资金的 73%）
 
 **钱在第 24 个月用完时，产品大概做到 S3。**
 
+### 四之二、2026-12-12 转向给这些数字加了多少（**待决策**）
+
+| 组 | 原始人日 | 按 PRD 系数放大（算法 1.1× / 非算法 2.5× / 40% 返工） |
+|---|---|---|
+| HarfBuzz 接入（T-20…T-25，ADR-0018） | 38 | ≈ 59 |
+| 插件引擎第一阶段（T-30…T-34，ADR-0019） | 46 | ≈ 161 |
+| 竖排 + bidi（T-40/T-41，可推迟） | 35 | ≈ 54 |
+| **合计** | **119** | **≈ 274 人日 ≈ 12.5 人月** |
+
+**净增 = 274 −（PRD §26.1 里原本给「自研 shaping」的人月）**。原预算本轮没有逐项核对，
+所以这里**只给口径、不下结论**（详见 `docs/dev/product-boundary.md` §5.5）。
+
+**但有一条可以现在就定**：**插件引擎的 46 人日（放大后 161）是净新增**，
+没有对应的旧预算可扣——它是 ADR-0019 新开的战线。
+
 ---
 
 ## 五、三个必须由人拍板的问题
 
 在回答之前，**后续开发不应该继续加功能**。
 
-### 问题 1：GUI 由谁做、什么时候做？
+### 问题 1：GUI 由谁做、什么时候做？——**已部分回答：壳有了，编辑器还没有**
 
-现状：0 行。这是唯一能把"引擎"变成"产品"的一步，而 work-split 的 32 个任务里**没有一个 GUI 任务**。
+现状（2026-12-12 晚更正）：`crates/matia-desktop` **2664 行**，能打开 `.mta` → 看排版 → 导出 PDF（eframe 0.34.3 + glow）。
+**但"编辑器"仍然没有**：`hit_test` / `DocCtx` / `CommandHandler` 全仓 0 命中，`shells/` 与 `harmony/` 目录不存在。
+所以准确说法是「**只读预览壳已有，可编辑的编辑器 0 行**」——初稿写的「GUI 0 行」已过期，别再引。
 
 选项：
 - A. 先做 GUI 最小可用版（编辑区 + 工具栏 + 导出），3–4 个月，期间引擎不加新能力
@@ -89,11 +124,19 @@ S1–S5 全做完 → 2028-06（吃掉 24 个月资金的 73%）
 
 不修则没有一个正式用户能用。修法（CFF 子集化）约 20 人日，但需先确认 `skrifa` 能否子集。
 
-### 问题 3：13.4 个月缺口怎么补？
+### 问题 3：13.4 个月缺口怎么补？——**转向后要重算，缺口只会更大**
 
-- 砍范围（做出取舍清单）
+原口径 13.4 个月不变，但 2026-12-12 加了两条新战线（§四之二）：
+
+| 新战线 | 原始人日 | 放大后 |
+|---|---|---|
+| HarfBuzz 接入（ADR-0018） | 38 | ≈ 59 |
+| 插件引擎第一阶段（ADR-0019，**净新增**） | 46 | ≈ 161 |
+
+三条路仍然只有那三条，但**每条的量都变大了**：
+- 砍范围（做出取舍清单）——现在要加一条："插件引擎是否推迟到 M2 之后？"（ADR-0019 说它是灵魂，推迟等于承认第一阶段不做差异化）
 - 延期（钱够不够）
-- 加人（协同基础设施已验证能支持 6 agent 并行）
+- 加人（协同基础设施已验证能支持 6 agent 并行；**但 `line/` 与 `presenter/commands.rs` 各只能一个 worker**，见 architecture-review §8.6）
 
 ---
 
@@ -111,6 +154,16 @@ time ./target/release/matia-cli typeset /tmp/big.txt --font assets/fonts/SourceH
 ls -la /tmp/perf/big.pdf
 # 节点丢弃率
 ./target/release/matia-cli build bench/b1-stress-book/book.mta -o /tmp/x.pdf   # 必须报 MT-1005
+
+# 转向的两条事实（2026-12-12 实测：都是 0 / 不存在）
+grep -rn 'harfbuzz\|harfrust\|rustybuzz' crates/ --include=*.rs | wc -l    # → 0
+ls crates/matia-core/src/shape 2>/dev/null || echo "shape/ 不存在"
+grep -rni 'plugin' crates/ --include=*.rs | wc -l                            # → 0
+ls crates/matia-plugin 2>/dev/null || echo "matia-plugin 不存在"
+
+# eframe 与 ban 的耦合（转向后有可能解开，但 toolchain 仍卡着）
+grep -n 'harfrust\|eframe' crates/matia-desktop/Cargo.toml
+grep -n 'bans' -A8 deny.toml
 ```
 
 ---
@@ -119,6 +172,9 @@ ls -la /tmp/perf/big.pdf
 
 - **后续 agent 开工前必读**，不要假设"这是个成熟编辑器"
 - 任务卡里提到的"编辑器"一律指"待建的 GUI"，不是已存在的代码
-- 任何"我们已经支持 X"的说法，先在 `docs/dev/engine-capability-spec.md` 的能力矩阵里找到对应行
+- 任何「我们已经支持 X」的说法，先在 `docs/dev/engine-capability-spec.md` 的能力矩阵里找到对应行
+- **「已决定采用」不算「已支持」**：HarfBuzz（ADR-0018）与插件引擎（ADR-0019）都是**决定在先、代码 0 行在后**。
+  写文档/写 PR/口头汇报，一律用「已决定采用，接入见 T-xx」，不许用「已支持」
+- 本文的**数字会过期**（初稿的 GUI=0 行已过期）。引用前先跑 §六 的复算命令，别引旧数
 
 

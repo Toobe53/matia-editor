@@ -1,7 +1,11 @@
 # ADR-0001: 为什么自研排版引擎而不是嵌入 TeX/Typst / Why We Build Our Own Typesetting Engine
 
-> **部分条款已被 ADR-0018 取代（2026-12-12）**：文字整形改用 HarfBuzz。
-> 原文保留以记录决策历史——排版算法自研、长度定点这两条**仍然有效**。
+> **已被 ADR-0018 取代（2026-12-12）**
+> **部分条款已被 ADR-0018 取代（2026-12-12）**：文字整形（shaping）改用 HarfBuzz（ADR-0018）。
+> 原文保留以记录决策历史——**排版算法自研（KP 断行/分页/禁则/网格）、长度定点这两条仍然有效**。
+> 具体被取代的是"连文字整形也自研"这一扩大解释（原写的"禁用 HarfBuzz 系"），
+> 落实动作：`deny.toml` 的四个 ban 由 `docs/dev/product-boundary.md` 的 **T-20** 移除。
+> 依据：`docs/adr/0018-adopt-harfbuzz.md`。现状：**接入 0 行**（`grep harfbuzz crates/` = 0）。
 
 
 - **日期 / Date**：2026-12-11
@@ -14,7 +18,7 @@
 
 The one thing we cannot outsource is typesetting quality. Embedding XeTeX or Typst saves 10–25 person-years, but every typographic detail would be dictated by an upstream we cannot control.
 
-**不在本 ADR 解决**：不涉及字体 shaping（见 ADR-0002 与 PRD §9）、不涉及公式排版（公式复用 `ratex`，见 PRD §10.1）。
+**不在本 ADR 解决**：不涉及字体 shaping（~~见 ADR-0002 与 PRD §9~~ → **该部分已于 2026-12-12 由 ADR-0018 接管：shaping 改用 HarfBuzz**）、不涉及公式排版（公式复用 `ratex`，见 PRD §10.1）。
 
 ## 2. 选项 / Options
 
@@ -30,6 +34,12 @@ The one thing we cannot outsource is typesetting quality. Embedding XeTeX or Typ
 > **We build our own engine, and we treat TeX/Typst only as test oracles (ADR-0004), never as runtime dependencies.**
 
 选 **D**。理由：产品定位是“排出来能付印、能过审”，这句话只有在引擎属于自己时才敢承诺。同时接受两个约束：① 公式不重写（用 `ratex`）；② TeX 只作测试真值（ADR-0004），不进产品。
+
+> **2026-12-12 注（不删原文）**：选 D 的**理由仍然成立**，但"自研"的**边界**被 ADR-0018 收窄了：
+> 自研的是**排版算法**（断行/分页/禁则/网格/两端对齐），**不是**文字整形。
+> 文字整形（GSUB/GPOS/kerning/连字/附标/竖排变体/变体选择）改由 HarfBuzz 提供，并针对本项目做 6 项改造
+> （见 `docs/dev/engine-capability-spec.md` §3.3）。
+> 一句话：**"排版引擎不许套壳"仍然是铁律；"整形器也不许用现成的"这条已经不成立。**
 
 ## 4. 后果 / Consequences
 

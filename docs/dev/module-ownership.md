@@ -48,6 +48,13 @@
   │  matia-core  ──► skrifa 0.50                       │   │  ✔ layout/outline/pdf 等  │
   │      ✘ 不依赖任何 UI crate（ADR-0006 仍成立）        │   │                          │
   └────────────────────────────────────────────────────┘   └──────────────────────────┘
+
+  ★2026-12-12 转向新增（**全部待建，今天没有这条边**）：
+  matia-plugin ──► matia-core {doc, facade, error}
+       └────────► matia-presenter {undo, commands, plugin_api}
+  matia-core/src/shape ──► harfbuzz_rs（或 harfrust）, geom, font
+  matia-presenter ✘ 不许 ──► matia-plugin   ← 环检测点：presenter 一旦依赖 plugin，
+                                              cli/ffi 全被迫背 Python 运行时
 ```
 
 **IN-1 / IN-2（真实缺陷，不是笔误）**：
@@ -89,6 +96,14 @@
  L2  ┌──┴───────────────────────────────────────────────────────────────┐
      │  font/mod.rs ──► geom, line::is_han     ◄── 唯一出口 is_han       │
      └──────────────────────────────────────────────────────────────────┘
+        │
+ L2.5┌──┴───────────────────────────────────────────────────────────────┐
+  ★  │  shape/mod.rs ──► geom, font, harfbuzz_rs   ◄── 唯一碰 harfbuzz  │
+ 待建│  shape/cache.rs ──► geom, shape                                   │
+     │  shape/features.rs ──► (无 crate:: 依赖，只出 bitset)              │
+     └──────────────────────────────────────────────────────────────────┘
+        │  读方向：line/mod.rs 只吃 shape::ShapedRun，**不直接 use harfbuzz**
+        ▼  （这条约束让"换整形库"只影响 shape/ 一个目录）
         │
  L3  ┌──┴───────────────────────────────────────────────────────────────┐
      │  layout.rs ──► doc::Tree                                        │
@@ -173,8 +188,13 @@
 | **D-X** | 平台边界 | `ffi/lib.rs`, `cli/src/main.rs`, `cli/src/zipread.rs`, `cli/src/pdfwrite.rs` | C ABI、CLI 子命令、集成 |
 | **D-I** | 文案 | `i18n/lib.rs` | 五语言键表 |
 | **D-T** | 测试 / 示例 / 门禁资产 | `tests/*.rs`（8 个）, `examples/*.rs`（3 个） | 契约、proptest、e2e、G6 |
+| **D-H** ★ | **shaping 适配（HarfBuzz）** | `shape/*.rs`（3 个，**待建**） | 26.6↔1/1000pt 整数换算、`ShapedRun`、缓存键、features bitset | 
+| **D-G** ★ | **插件引擎** | `matia-plugin/*.rs`（4 个，**待建**）+ `presenter/plugin_api.rs`、`plugin_cmds.rs`（**待建**） | `plugin.toml` 清单、权限检查、CPython 嵌入、隔离/超时、宿主文档 API |
 
-### 2.2 逐文件所有权表（38 个 `.rs` 全覆盖）
+> ★ = 2026-12-12 转向（ADR-0018 / ADR-0019）新增。**这两个域今天没有任何文件**，
+> 列出来的目的是"开工前先占域"，避免插件与 shaping 两摊活落到同一个 worker（它们抢 `line/mod.rs` 与 `presenter/`）。
+
+### 2.2 逐文件所有权表（47 个 `.rs`：38 个已有 + 9 个 ★待建）
 
 图例：
 - **写模式**：`W-EX` = 单写者（需全局写租约，同时只一个 worker）；`W-DM` = 域内独占（只需域内不撞车）；`RO` = 只读共享（任何域可读，**只有 owner 在协议下可写**）
@@ -221,11 +241,24 @@
 | 36 | `crates/matia-core/examples/layout_dump.rs` | D-T | W-DM | 0 | D-T | `layout.rs` | **唯一读 `Block.top` 的地方**（见 §6 陷阱 3） |
 | 37 | `crates/matia-core/examples/font_probe.rs` | D-T | W-DM | 0 | D-T | `assets/fonts/*` | 与 #38 可并行 |
 | 38 | `crates/matia-core/examples/cff_probe.rs` | D-T | W-DM | 0 | D-T | `assets/fonts/*` | 与 #37 可并行 |
+| **39★** | `crates/matia-core/src/shape/mod.rs`（待建） | D-H | **W-EX** | 0（今天） | D-H | `line/mod.rs`、`layout/build.rs`、`lib.rs` | **换算函数唯一实现地**（STD-A16）。建目录那一刻必须同时把 `shape/` 加进 G2b R1 的扫描目录表（T-21），否则定点铁律有洞 |
+| **40★** | `crates/matia-core/src/shape/cache.rs`（待建） | D-H | W-DM | 1（shape/mod） | D-H | 无 | 缓存键必须**确定性**（无指针/时间/迭代序，STD-T02）；与增量重排（T-09）串行 |
+| **41★** | `crates/matia-core/src/shape/features.rs`（待建） | D-H | W-DM | 2（shape/mod, layout） | D-H | 无 | `FeatureBits` 用 u64 位图，**不用 `Vec<String>`**（Hash 顺序不稳会破 STD-T02） |
+| **42★** | `crates/matia-plugin/src/lib.rs`（待建） | D-G | **W-EX** | 0 | D-G | 无 | 依赖方向单向：`plugin → {core, presenter}`；**presenter/core 不许反向依赖**（环检测点） |
+| **43★** | `crates/matia-plugin/src/manifest.rs`（待建） | D-G | W-DM | 1 | D-G | 无 | `plugin.toml` 解析：缺 `api_version` 必须报 MT-7001，不许默认成 1 |
+| **44★** | `crates/matia-plugin/src/perm.rs`（待建） | D-G | W-DM | 1 | D-G | 无 | 权限检查是**唯一**的授权点；未授权 `net` 调 `requests` 必须 MT-7003（ADR-0019 验收第 3 条） |
+| **45★** | `crates/matia-plugin/src/py.rs`（待建） | D-G | W-DM | 1 | D-G | 无 | CPython 嵌入 + 超时/崩溃处理；**隔离模型（线程 vs 进程）未定**（`product-boundary` S-15）→ 这条不定，行数估不出来 |
+| **46★** | `crates/matia-presenter/src/plugin_api.rs`（待建） | D-S | W-DM | 1（仓外插件运行时） | D-S | `doc/mod.rs`（读 Tree 做快照） | 唯一允许插件碰文档的端口；**`pub` 签名里不得出现 `Tree`/`Node`/`*mut`**（STD-A17 / B-1） |
+| **47★** | `crates/matia-presenter/src/plugin_cmds.rs`（待建） | D-S | W-DM | 1 | D-S | `commands.rs`（**必须同一 worker**） | 插件命令进 `dynamic` 表，**不进** `COMMAND_COUNT`；与 T-06（命令表真实 id）同文件域 → 必须排队 |
 
 **统计**：`W-EX` = **14**（#1,2,3,4,7,8,9,11,13,14,15,23,24,28）；
 其中同时是 `RO`（只读共享，外域可读不可写）的 = **11**（#2,3,4,7,8,9,11,13,15,28 + #23 按 ABI 契约计）；
 `W-EX \ RO` = 3（#1 `lib.rs`、#14 `render/mod.rs`、#24 `cli/main.rs`——**写冲突但没人读**的汇点）；
 `W-DM` = **24**（#5,6,10,12,16,17,18,19,20,21,22,25,26,27,29…38）。
+
+**★待建的 9 个文件（#39–#47）的写模式**：`W-EX` = **2**（#39 `shape/mod.rs`、#42 `matia-plugin/src/lib.rs`）；
+`W-DM` = **7**（#40,41,43,44,45,46,47）。**它们今天不存在，占租约没有意义**——
+租约在 T-21 / T-30 开工那一刻才生效；在那之前写"我占了 `shape/`"是空占。
 
 ### 2.3 公开 API 文件：必须逐个列出
 
@@ -318,6 +351,10 @@ crates/matia-core/src/render/registry.rs   ← 唯一扩展点
 crates/matia-core/tests/contracts.rs       ← 契约测试本体
 crates/matia-ffi/src/lib.rs                ← 跨语言 ABI
 crates/matia-cli/src/main.rs               ← 集成汇点
+
+★ 2026-12-12 转向后将成为单写者（**待建，建目录那天才生效**）：
+crates/matia-core/src/shape/mod.rs         ← 唯一换算实现地（STD-A16）
+crates/matia-plugin/src/lib.rs             ← 插件 ABI 门面（对外只有一个入口）
 ```
 
 **租约占用的最小实践**：

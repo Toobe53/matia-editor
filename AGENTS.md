@@ -5,15 +5,93 @@
 ## 你是谁、在什么项目里
 
 Matia：一个自研排版引擎的中文文档编辑器（Rust + egui + 鸿蒙）。
-**排版引擎不许套壳**（ADR-0001）；**功能只写在 presenter**（ADR-0006）；**长度一律定点整数**（ADR-0002）。
 
-## 三条硬禁令（违反即失败）
+## 地基（2026-12-12 转向后，先看这张表再动手）
 
-| 禁令 | 检查 |
-|---|---|
-| `core` 非测试代码出现 `unwrap/expect/panic!/println!` | G2b R2 |
-| `line/`、`page/` 出现 `f32/f64` | G2b R1 |
-| `render/` 里自己写 `h - y`（应调 `layout::page_point`） | G2b R6 |
+| 层 | 谁来做 | 依据 | 现状 |
+|---|---|---|---|
+| **图像引擎**：栅格化 / 排版几何（KP 断行、分页、禁则、网格、两端对齐） | **自研**（不变） | ADR-0001（核心主张未变） | 已有代码 |
+| **文字整形 shaping**（GSUB/GPOS/kerning/连字/附标/竖排变体/变体选择） | **HarfBuzz**（不再自研） | **ADR-0018** | **0 行，接入见 T-20…T-25** |
+| **插件引擎**（Python 先行，C# 第二阶段） | **新子系统，项目最核心的差异化能力** | **ADR-0019** | **0 行，见 T-30…T-34** |
+| **功能层** | 只写在 presenter | ADR-0006 | 已有（546 行） |
+| **长度** | 一律定点整数 `Length(i32)`，1/1000pt | ADR-0002（不变） | 已有 |
+
+**新原则一句话**：**能用成熟开源方案的地方都用，但都要针对本项目改造；只有图像引擎自研。**
+
+> **口径纪律（最容易犯的错）**：**"已决定" ≠ "已支持"。**
+> 仓库里今天 `grep -rn 'harfbuzz\|harfrust\|rustybuzz' crates/ --include=*.rs` = **0 命中**，
+> `ls crates/matia-plugin` = **不存在**。所以文档、PR、口头汇报里**只许**写
+> "已决定采用 HarfBuzz，接入工作见 T-20…T-25" / "插件引擎已立项，见 T-30…T-34"，
+> **不许**写"我们已经支持 HarfBuzz""插件系统已可用"。
+
+## 四条硬禁令（违反即失败）
+
+| # | 禁令 | 检查 |
+|---|---|---|
+| **H1** | `core` 非测试代码出现 `unwrap/expect/panic!/println!` | G2b R2 |
+| **H2** | `line/`、`page/` 出现 `f32/f64` | G2b R1 |
+| **H3** | `render/` 里自己写 `h - y`（应调 `layout::page_point`） | G2b R6 |
+| **H4** | **插件直接碰文档内存**（把 `&mut Tree` / `&mut Node` 交给插件、插件侧跨 FFI 持有节点指针）——只许经文档 API | 见 H4 细则 |
+
+### H2 的 HarfBuzz 边界（必须读懂，否则一定写错）
+
+H2 保留，并**因为 HarfBuzz 而更严格**。两套单位系统在边界相遇：
+
+| 系统 | 单位 | 载体 |
+|---|---|---|
+| HarfBuzz 内部 | **26.6 定点**（1/64 px），`hb_position_t = int32` | `hb_glyph_position_t.x_advance/y_advance/x_offset/y_offset` |
+| Matia 内部 | **1/1000 pt 定点**，`Length(i32)` | `geom::Length` |
+
+**铁律**：边界换算**只用整数**，**不许过 `f64`/`f32`**（哪怕只有一次除法）。
+
+```rust
+// ✅ 正例：i64 中间量 + 半格进位，两位小数都不丢
+pub fn hb266_to_milli(v: i32) -> Length {
+    let n = i64::from(v);
+    let scaled = if n >= 0 { (n * 1000 + 32) / 64 } else { (n * 1000 - 32) / 64 };
+    Length::from_milli(scaled as i32)
+}
+// ❌ 反例：HarfBuzz 的输出先转 f32 再乘 —— 中文/阿拉伯文长行会跨端差 1ulp，断点漂移
+let adv = Length::from_milli((pos.x_advance as f32 / 64.0 * 1000.0).round() as i32);
+```
+
+`shape/` 目录目前**不受 G2b R1 扫描**（R1 只扫 `line/`、`page/`）。在 T-21 把 `shape/`
+纳入扫描之前，**换算函数必须放在 `line/` 或 `page/` 之下**（现有唯一合法的浮点→定点通道是
+`outline.rs::q()`，别再造第二个）。此条在 01-api 的 STD-A16 有编号。
+
+### H4 细则（插件边界）
+
+- 插件能看到的只有**文档 API 的视图类型**（只读 `NodeView`）与**命令式写接口**
+  （`doc.set_props(id, key, value)`），不是 `doc::Node` / `doc::Tree`。
+- **宿主不给插件 `&mut` 任何东西**；插件跨进程/跨语言不持有节点引用，只用 `NodeId` 字符串。
+- 一次插件调用 = 一个事务 = 一个 `Patch`（`PatchSource::Plugin(id)`），
+  **由宿主在事务边界算 diff**，插件自己回传"我做完了"，不自己拼 patch。
+- 违反表现：`matia-plugin` 暴露 `fn tree(&self) -> &Tree`、插件侧出现 `*mut Node`、
+  在 Python 里 `doc._raw` 之类。检查方式见 `docs/dev/standards/01-api.md` §2.1（尚未机械化，靠评审）。
+
+## HarfBuzz 接入：6 项改造（ADR-0018 的清单落到文件与函数）
+
+明细见 `docs/dev/engine-capability-spec.md` §3.3（含签名与验收判据）。这里只给**索引**：
+
+| # | 改造 | 碰哪 | 任务号 | 状态 |
+|---|---|---|---|---|
+| 1 | 26.6 ↔ 1/1000pt 整数换算 | 新 `shape/`（或 `line/` 下的换算函数） | T-21 | **待做** |
+| 2 | advance 与位置分离（`Token` 吃 `x_offset/y_offset`） | `line/mod.rs::Token`、`layout/build.rs::place_line` | T-22 | **待做** |
+| 3 | 禁则按**簇**判定（cluster 是字节索引） | `line/mod.rs::tokenize_items`、`BreakToLine` 映射 | T-23 | **待做** |
+| 4 | shaping 结果缓存（键 + 失效） | 新 `shape/cache.rs`、`layout` 增量重排 | T-24 | **待做** |
+| 5 | features 开关（中文默认 kern/liga；阿语强制 init/medi/fina/isol/rlig） | `PageSetup`（字段只增不删）、新 `shape/features.rs` | T-25 | **待做** |
+| 6 | **不接管排版**（shape 只出字形+位置，不做断行/分页/对齐） | `shape/` 的公开面 | T-25 | **待做** |
+
+`deny.toml` 的 `bans` 里 `harfbuzz-rs`/`rustybuzz`/`harfrust`/`swash` 四项由 **T-20** 移除
+（ADR-0018 已裁决）——这是"默认不改 `deny.toml`"的**唯一**例外窗口，改它必须在 PR 里引用 ADR-0018。
+
+## 插件引擎：三条不许越过的线
+
+| 线 | 内容 | 谁负责 |
+|---|---|---|
+| **依赖方向** | `matia-plugin → {core, presenter}`；**`presenter` 不得依赖 `matia-plugin`**（否则 CLI/FFI 全部被迫背 Python 运行时） | T-30 |
+| **独立撤销栈** | 每个插件一个桶，撤销/重做不跨插件、不跨来源（`undo.rs::mergeable` 用 `discriminant` 比较 → 加 `Plugin(String)` 后**必须改成精确比较**，否则两个插件的改动会被误合并） | T-32 |
+| **命令命名空间** | 插件命令 ID 一律 `plugin.<plugin_id>.<name>`，**不进**内置 230 条 `COMMAND_COUNT` | T-31 |
 
 ## 改完必须跑（顺序固定）
 
@@ -21,6 +99,7 @@ Matia：一个自研排版引擎的中文文档编辑器（Rust + egui + 鸿蒙�
 cargo fmt --all --check        # 只查不写：`cargo fmt --all` 会重排别人未提交的文件
 cargo clippy --workspace --all-targets -- -D warnings
 bash tools/check-code-rules.sh
+python3 tools/check-standards.py      # G2c：改文档/ADR/规范族后必跑（本文件也在它的射程内）
 cargo test --workspace
 bash tools/check-verify-list.sh
 bash scripts/sample.sh          # 出样张，肉眼确认版面没坏
@@ -33,11 +112,12 @@ bash scripts/sample.sh          # 出样张，肉眼确认版面没坏
 ## 文档地图
 
 `Matia-产品需求文档-v2.0.md`（做什么）· `Matia-产品开发文档-v1.1.md`（怎么建）
-`docs/adr/`（为什么）· `docs/dev/`（坐标/双版式/输出契约等专题）· `docs/verify/`（不变量清单）
+`docs/adr/`（为什么，**0018/0019 是本次转向的原始决策**）· `docs/dev/`（坐标/双版式/输出契约等专题）·
+`docs/dev/engine-capability-spec.md`（能力边界 + HarfBuzz 6 项改造 + 插件接口）· `docs/verify/`（不变量清单）
 
 ## 禁止
 
-**默认不改**：`baselines/`、`rust-toolchain.toml`、`deny.toml`。
+**默认不改**：`baselines/`、`rust-toolchain.toml`、`deny.toml`（**唯一例外**：T-20 按 ADR-0018 移除 HarfBuzz 系 bans）。
 
 **改之前必须在 PR 里写明理由**（这三类会影响所有人和 CI）：
 - `docs/verify/*.verify.md` 加条目 → 必须同时加测试并跑 `bash tools/check-verify-manifest.sh --bless`
@@ -51,7 +131,10 @@ bash scripts/sample.sh          # 出样张，肉眼确认版面没坏
 
 **永远不要**：
 - 为了让测试变绿而改断言或放宽阈值（改阈值需 ADR，见 `docs/adr/0012`）
-- 新增输出形态或文档节点类型（M2 前冻结，见开发文档 §25）
+- 新增输出形态或文档节点类型（M2 前冻结，见开发文档 §25；**插件运行期导出不算"新增输出形态"**，
+  它不进 `Registry`/`ExporterId`，见 01-api 的 STD-A09 澄清）
+- 为了让 HarfBuzz 跑起来而把浮点引进 `line/`/`page/`（那是把 ADR-0002 换掉了，不是"适配"）
+- 让插件拿到 `&mut Tree` / `&mut Node` / `*mut Node`（H4）
 - **跑 `git clean -fd` / `git checkout -- .` / `git reset --hard`** —— 会毁掉别人未提交的工作
   （真的发生过：一次 `git clean -fd` 抹掉了另一个 agent 的两个未跟踪文件）
 - **`git add -A` / `git add .`** —— 会卷进别人在途的文件

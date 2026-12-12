@@ -9,6 +9,20 @@
 > **硬约束（继承）**：不推翻现有结构，只做增量扩展。每条结论都给出文件:行。
 > 写不出可机检判据的，在 §7 明写"需先补规格"，本文**不发明**阈值。
 
+> ## ⚠️ 2026-12-12 架构转向（本篇已按此改写，读前必看）
+>
+> 老板拍板两项（原文 `docs/adr/0018-adopt-harfbuzz.md`、`docs/adr/0019-plugin-engine.md`）：
+> 1. **shaping 改用 HarfBuzz**，不再自研。本文 **§3.4 原来的"永远不做"6 项全部作废**，
+>    改为"**由 HarfBuzz 提供**"，接法见 **§3.3（6 项改造，逐文件+签名+验收判据）**。
+> 2. **插件引擎立项**，定位为项目最核心的差异化能力。对引擎侧的接口要求见 **§9**。
+>
+> **口径**：本文所有"能/不能"仍是**今天的实测**（`grep`/`cargo test` 可复算）。
+> HarfBuzz 与插件引擎**都还没有一行代码**——本文只写"已决定采用 + 怎么接 + 判据"，
+> **不写"已支持"**。判断"改了没有"的唯一方法：`grep -rn 'harfbuzz\|harfrust\|rustybuzz' crates/ --include=*.rs`
+> 与 `ls crates/matia-plugin`（今天分别是 0 命中 / 不存在）。
+>
+> 仍然不变：排版算法自研（KP 断行、分页、禁则、网格）、长度定点（`Length(i32)`，1/1000pt）、输出契约。
+
 ---
 
 ## 0. 实测证据表（本文所有数字的来源）
@@ -81,6 +95,10 @@
 > 覆盖 `Matia-产品需求文档-v2.0.md` §5.2 枚举的全部节点。**该表自称"共 40 种"，实际枚举 55 种**（见 §7-①）。
 > 「pass1 盒」写的是**必须产出什么**；「pass2 分页」写的是**要不要特殊规则**（`—` = 走今天的分页判据，不新增）。
 > 工作量：**S** ≤ 100 行且 0 新依赖；**M** ≤ 400 行或 1 个新文件；**L** > 400 行或需新数据结构；**XL** 需新 crate / 新 ADR / 跨 crate 接口变更。
+>
+> **2026-12-12 转向对本矩阵的影响**：本表按**节点类型**分类，shaping 能力不在行内；
+> 受 HarfBuzz 影响的是"行内文字怎么变成字形"这一层，逐行影响见 **§1.7**。
+> **本表里没有任何一行因为转向而工作量为 0**——HarfBuzz 只解锁"字形整形"，不解锁"节点排版"。
 
 #### 结构（6）
 
@@ -257,6 +275,24 @@ pub(crate) fn rule_for(node_type: &str) -> Option<&'static NodeRule>;
 ```
 
 判据：`grep -c '"Heading"\|"Paragraph"\|"Exercise"\|"Table"' crates/matia-core/src/layout*` 必须 ≤ 1（今天 4）。
+
+---
+
+### 1.7 shaping 解锁对矩阵的影响（逐行，2026-12-12）
+
+**先纠正一个容易有的误解**：HarfBuzz 只把"文本 → 字形序列 + 位置"这一段做好。
+**它不解锁任何一个节点类型的排版**——表格还是没盒、图还是没资源管线、公式还是没语义层。
+所以 §1.3 的 55 行里**没有一行因为转向变成 0**。真正变化的是下面 4 行：
+
+| 节点 | 转向后的变化 | 工作量变化 | 任务号 |
+|---|---|---|---|
+| `Paragraph`（已排） | **"已排"的判据多一条回归门**：同一段中文语料走 HarfBuzz 与走今天 cmap 路径，在无 kerning/连字的条件下**布局几何逐字节相同**（ADR-0018 验收第 2 条）。差一个 milli 就说明 26.6 换算出错 | 0（加门，不加功能） | T-21、T-22 |
+| `Text`（行内片段，已排\*） | **契约被打破**：今天是"一字符 = 一 token = 一 Box"。连字让多个码点共用一个字形 → token 数 ≠ 字符数。`BreakToLine` 的行号空间要改成**簇下标**，并保留 `cluster→char` 映射给 ToUnicode | **S → M**（原表写 S 的那一行升级） | T-23 |
+| `Section` | **必须新增一个属性位** `props.writing_mode`（`horizontal-tb` / `vertical-rl`）。这不是"新增节点类型"（不改 `format_version` 语义，只加 props 键），但 `props` 通道本身还不存在（**P1**）→ 竖排卡在 P1 + 坐标轴模型两处 | 竖排 **XL**（原 N-03 的"不做"变成"要做，但先解 P1"） | T-23、T-40 |
+| `FootnoteRef` | 上标抬升量可由 HarfBuzz 的 `sups` 特性给出（替代手工"缩小字号 + 抬升基线"）。但注区与两 pass 收敛（**P5**）没解决，这一行仍是 L | 不变（**L**） | 不在本轮 |
+
+> 结论一句话：**转向把"不可能"变成"可能"，但没有把任何一个"L"变成"S"。**
+> 谁把 §1.3 的工作量按"shaping 有了"整体下调，谁的排期就是假的。
 
 ---
 
@@ -555,9 +591,13 @@ fn test_three_line_block_over_two_page_capacity_terminates() {
 
 ---
 
-## 3. shaping 能力的真实边界
+## 3. shaping：今天的边界 + HarfBuzz 接入方案（★2026-12-12 已转向）
 
-### 3.1 现在**能**做什么（逐函数，无一遗漏）
+> 本节结构（改写后）：
+> **3.1** 今天能做什么（**接入前实测**，函数级）· **3.2** 今天不能做什么（**接入前的缺口清单**，每条在 3.4.1 有去向）
+> **3.3** 已决定采用 HarfBuzz：**6 项改造**（文件/签名/判据）· **3.4** 原"永远不做"6 项**全部作废**，改由 HarfBuzz 提供
+
+### 3.1 今天（HarfBuzz 接入前）**能**做什么（逐函数，无一遗漏）
 
 | 能力 | 实现 | 语义 |
 |---|---|---|
@@ -588,39 +628,193 @@ fn test_three_line_block_over_two_page_capacity_terminates() {
 | 11 | **中西文间距可配置** | 需要 1/4 em 以外间距的版式（教辅常用 1/8 em）| 硬编码 250‰（`line/mod.rs:55`）|
 | 12 | **标点挤压** | 连续 `，。、` 与 `……` 在两端对齐行里出现大洞 | 函数在、未接线（TD-04）|
 
-> 第 6、7、8 三条是**实测出来的缺陷**，不是"能力缺失"——它们有 `S` 级修法（见 3.3），应优先于任何新特性。
+> 第 6、7、8 三条是**实测出来的缺陷**，不是"能力缺失"——它们有 `S` 级修法（见 §3.3.7），应优先于任何新特性。
+>
+> **本表第 1–5、9、10 行的去向（2026-12-12 转向后）**：全部由 HarfBuzz 提供，接法与"我们仍要做什么"见 **§3.4.1**。
+> 第 6/7/8/11/12 行与 HarfBuzz **无关**，仍是我们的活（§3.3.7）。
 
-### 3.3 在"禁 HarfBuzz"前提下，每一项**能不能自己实现**、代价多大
+### 3.3 已决定采用 HarfBuzz：6 项改造（文件 / 签名 / 验收判据）
 
-**先校准一条引用**：HarfBuzz 禁令的来源是 **`Matia-决策记录-38条.md` D12 / ADR-0001（"排版引擎不许套壳"）+ `deny.toml:8-13`**（禁 `harfbuzz-rs`/`rustybuzz`/`harfrust`/`swash`），**不是 ADR-0002**（ADR-0002 是定点整数，与本议题无关）。任务书里的"ADR-0002（禁 HarfBuzz）"应更正为"ADR-0001 / D12"。
+> 本节**取代**原 §3.3"在禁 HarfBuzz 前提下，每一项能不能自己实现"。
+> 依据：**ADR-0018**（`docs/adr/0018-adopt-harfbuzz.md`）。原表与 §3.4 的"永远不做"原文留在 §3.4.2（不删）。
+> 状态：**全部 6 项都是"待做"**，仓库里 `grep -rn 'harfbuzz\|harfrust\|rustybuzz' crates/ --include=*.rs` = 0。
 
-| # | 项 | 自研可行？ | 代价 | 判据/前提 |
-|---|---|---|---|---|
-| 1 | 连字 `liga` | 可（GSUB LookupType 4 单表） | **M**（~300 行）但**不建议**：PDF 靠子集嵌入后由阅读器渲染字形，不会自己跑 GSUB；要正确就得在 shape 期替换字形，而替换会改变**字→字形**的 1:1 假设（`line/mod.rs:99-110` 的 `Token` 是 1 字符 1 字形；`BreakToLine` 的行/断点记账也建立在"一 token 一 Box"上，`line/mod.rs:115-119`）→ 需整套重映射 | 见 3.4：**不做** |
-| 2 | 字偶距 `PairPos` format 1 | **可，且便宜** | **S/M**（~150 行：读 `GPOS` PairPos 1 → `(gid,gid)→x_advance` 表 → 在 `build.rs` 的 `advance` 处加一次查表）| **依赖已在树里**：`read-fonts 0.47.0`（`skrifa` 的传递依赖）已带 `src/tables/gpos.rs` + `src/tables/kern.rs`，直接 `read-fonts = "0.47"` 进 `matia-core/Cargo.toml` 即可（Apache-2.0/MIT，过 G3）。**只做 format 1（明确字对）**，不做 format 2（class-based）|
-| 3 | 附标定位 | 可但**极贵** | **XL**（attachment 解析 + 基线堆叠 + 每个脚本一套规则）| 不做 |
-| 4 | 复杂脚本 | 否（等于重写 HarfBuzz） | **不可估** | 不做 |
-| 5 | 竖排变体 | 是（`vmtx` + `vert` GSUB + 轴交换） | **L**（要动 layout 的整个坐标模型：`x/y` 语义互换）| 不做（M6 才有产品需求）|
-| 6 | 空格分类宽度 | **可，且最小** | **S**（< 30 行：`between_gap` 扩成 `space_width(c, em)`，U+3000→1 em、U+00A0→0.25 em 不可断、U+2009→1/5 em…）| 不动 `Item`/`Token` 契约（只改胶宽）→ **零结构风险，建议立刻做** |
-| 7 | 缺字不静默 | **可，最小** | **S**（< 20 行：`build.rs:222-233` 的 `measure` 返回 `None` 时累加计数 → 块末 `if missing > 0 { return Err(MT-3003) }`）| 需要决定"缺字是硬错还是警告"→ 见 §7-⑩ |
-| 8 | 词内不断行 | **可，小** | **S**（~20 行：只在 `between_gap > 0` 或 `is_han(p) != is_han(c)` 时插 Glue，拉丁词内**不插**）| **行为变更**（会改断行结果）→ 必须独立成批 + 负控制（`tools/fixtures/` 风格：改前后 `cmp` PDF 必须不同）|
-| 9 | 变体选择 | 可（查 `GSUB` FeatureList） | **M** | 不做 |
-| 10 | RTL/bidi | 可（UAX#9 + 镜像字形） | **XL** | 不做（M6）|
-| 11 | 中西文间距可配置 | 可 | **S**（`between_gap` 的 250 变参数，参数进 `PageSetup` → 走 §32）| 需产品值（§7-⑥）|
-| 12 | 标点挤压接线 | 函数已有 | **S**（`compress_consecutive` 在 token 层对连续标点替换胶宽）| 需产品规则（哪些标点算、挤压到几成）→ §7-⑪ |
+#### 3.3.0 前置：依赖与禁令（T-20）
 
-### 3.4 明确建议：**永远不做**
+| 项 | 决定 | 落地 |
+|---|---|---|
+| 绑定 | 优先 `harfbuzz_rs`（FFI 到 C++ libharfbuzz，能力最全，含 `vert/vrt2`）；构建/分发受限时退 `harfrust`（fontations 纯 Rust）；**不许**退到自研 shaping | `matia-core/Cargo.toml` 加依赖 |
+| `deny.toml` | 移除 `bans` 里的 `harfbuzz-rs` / `rustybuzz` / `harfrust` / `swash` 四项 | 唯一允许改 `deny.toml` 的窗口；PR 必须引用 ADR-0018 |
+| 交叉编译 | 鸿蒙目标需预编译 `libharfbuzz.so` 或 vendor 源码；**这是 T-20 的真正风险项**，不是 `cargo add` 一下 | `docs/dev/desktop-shell.md` 的鸿蒙章节同步 |
 
-| 项 | 一句话理由（技术，不是"没时间"） |
+判据：`cargo tree -p matia-core | grep -c harfbuzz` ≥ 1；`cargo deny check bans` exit 0；
+`bash tools/check-code-rules.sh` 仍 exit 0（R1/R2 不因新依赖放松）。
+
+#### 3.3.1 单位系统：26.6 定点 ↔ 1/1000pt，**整数换算，不过 f64**
+
+- **改哪个文件**：新增 `crates/matia-core/src/shape/mod.rs`（待建）。在 `shape/` 被纳入 G2b R1 扫描（T-21）之前，
+  换算函数放 **`line/` 或 `page/` 之下**（唯一现存的浮点→定点通道是 `outline.rs::q()`，不许造第二个）。
+- **签名**：
+
+  ```rust
+  /// HarfBuzz 的 hb_position_t（26.6 定点，1/64 px）→ Length（1/1000pt）。全整数。
+  pub fn hb266_to_milli(v: i32) -> Length;
+  /// 反向：Length → 26.6（只用于把 our 期望值喂给 HarfBuzz 做对拍）
+  pub fn milli_to_hb266(v: Length) -> i32;
+  ```
+- **验收判据**：
+  1. `grep -n 'f32\|f64' crates/matia-core/src/shape/` = 0（T-21 后由 G2b R1 强制；之前靠 STD-A16 的人工判据）；
+  2. 性质测试：抽样 1e5 个 `i32`，`|hb266_to_milli(v) − v·1000/64| ≤ 0.5 milli`；
+     `hb266_to_milli(milli_to_hb266(x))` 在 `|x| ≤ 16e6` 时往返误差 ≤ 1 milli；
+  3. 溢出：`i32::MIN`/`i32::MAX` 输入不 panic、结果饱和到 `Length` 可表示范围（对应 `test_outline_quantization_roundtrip` 的 NaN/Inf 处理风格）。
+
+#### 3.3.2 advance 与位置分离：`Token` 吃 `x_offset/y_offset`
+
+- **改哪个文件**：`line/mod.rs:100`（`Token`）、`layout/build.rs:231`（回填 gid 处）、`layout/build.rs:357`（`place_line`）、
+  `layout/build.rs:456-489`（两端对齐的余量摊派）。
+- **签名/结构**（**只增字段，不删**，STD-A06）：
+
+  ```rust
+  pub struct Token {
+      pub ch: char,        // 主码点（簇首码点；连字时簇内其余码点进 cluster 表）
+      pub gid: u32,
+      pub adv: Length,     // 来自 hb_glyph_position_t.x_advance
+      pub size: Length,
+      pub x_off: Length,   // ★新增：来自 x_offset（mark 定位/复合字形）
+      pub y_off: Length,   // ★新增：来自 y_offset
+  }
+  // place_line 内：字形落点 = pen_x + tok.x_off；pen_x += tok.adv（不是 += cmap 宽度）
+  ```
+- **验收判据**：
+  1. `test_line_tokenize_items_boxes_match_tokens_and_kinsoku` **仍绿**（加字段不许破"一 token 一 Box"契约）；
+  2. 新增断言：构造 `x_off ≠ 0` 的用例（可用组合声调或 `locl`），断言字形 x = `pen_x + x_off`，
+     而**行宽只由 `adv` 决定**（把 `x_off` 算进行宽 = 类内挤压，会与 G6 行宽门冲突）；
+  3. 两端对齐后末字右边缘**精确**等于版心宽（`test_layout_justify_fills_measure` 仍绿）。
+
+#### 3.3.3 禁则按**簇**判定（cluster 是字节索引）
+
+- **改哪个文件**：`line/mod.rs:128`（`tokenize_items`）、`layout/build.rs::BreakToLine`（行/断点记账）、
+  `render/pdf_text.rs`（ToUnicode 的 字→字形 映射）。
+- **签名变化**（新旧并存一轮，旧签名保留给中文单码点路径的回归测试）：
+
+  ```rust
+  /// 现状：一字符一问宽度
+  pub fn tokenize_items(text: &str, em: Length, available: Length,
+                        measure: &mut dyn FnMut(char) -> Option<Length>) -> (Vec<Item>, Vec<Token>);
+
+  /// 接入后：直接吃 shaping 结果（簇 = HarfBuzz 的 cluster 分组）
+  pub struct ShapedRun { pub glyphs: Vec<ShapedGlyph>, pub clusters: Vec<ClusterSpan> }
+  pub struct ShapedGlyph { pub gid: u32, pub adv: i32, pub x_off: i32, pub y_off: i32, pub cluster: u32 }
+  pub struct ClusterSpan { pub byte_start: u32, pub byte_end: u32, pub token_range: std::ops::Range<usize> }
+  pub fn tokenize_items_shaped(run: &ShapedRun, em: Length, available: Length)
+        -> (Vec<Item>, Vec<Token>, Vec<ClusterSpan>);
+  ```
+- **禁则判定的语义变更**：`is_head_forbidden(c)` / `is_tail_forbidden(c)` 改为吃**簇的首码点/末码点**
+  （`text[cluster_start..cluster_end].chars()` 的首尾），否则一个 `，` 只要与前一字符连成簇就绕过了禁则。
+- **验收判据**：
+  1. `test_shape_cluster_never_splits_ligature`：含 `fi`/`ffi` 的英文段，任意行宽（8 档）下断点**不落在连字内部**；
+  2. `test_line_kinsoku_not_at_line_start` / `test_line_tokenize_items_boxes_match_tokens_and_kinsoku` **仍绿**（中文路径不许退化）；
+  3. `BreakToLine` 的行号空间改为簇下标后，**行数守恒**不变量（§6.4 I1）仍成立，且 `total_lines()` 与 `lines.len()` 的等价关系有测试；
+  4. PDF 文本层：`pdftotext` 取回的字符序列与源文本**逐字符相同**（连字不许把 `fi` 变成不可复制）。
+
+#### 3.3.4 shaping 结果缓存（命中率决定增量重排能不能 <5ms）
+
+- **改哪个文件**：新增 `crates/matia-core/src/shape/cache.rs`（待建）；失效键接进 `layout` 的增量重排（T-24，前置是 M4 两 pass）。
+- **结构**：
+
+  ```rust
+  pub struct ShapeKey {
+      pub font_hash: u64,     // 字体字节哈希（换字体 = 全失效，对齐 STD-T12 的"字体哈希"失效键）
+      pub size_milli: i32,    // Length.milli()，不用 f32
+      pub script: u16,        // ISO 15924（HarfBuzz hb_script_t 的 tag）
+      pub dir: u8,            // LTR/RTL/TTB/BTT
+      pub features: FeatureBits,   // u64 bitset，★不用 Vec<String>：Hash 顺序不稳会破 STD-T02
+      pub run_hash: u64,      // 该 run 的文本字节哈希（不用 &str 做键：省内存、可跨进程）
+  }
+  pub struct ShapeCache { /* 双向 LRU，容量按"字形数"而非"run 数"计 */ }
+  ```
+- **验收判据**：
+  1. `test_shape_cache_hit_rate_above_95`：200 段语料二次排版，命中率 > 95%（ADR-0018 验收第 3 条）；
+  2. `test_shape_cache_key_is_deterministic`：同输入两次运行 key 逐字节相同（键里不许有指针/时间/迭代序）；
+  3. 失效正确性：改 `PageSetup` 字号 → 命中率归零但不崩；改字体文件（模拟哈希变）→ 全失效；
+  4. 端到端仍 <30ms/页（ADR-0018 验收第 4 条，口径见 §4.4）。
+
+#### 3.3.5 features 开关（中文默认 kern/liga；阿语强制 init/medi/fina/isol/rlig）
+
+- **改哪个文件**：`layout.rs:18`（`PageSetup`，**字段只增不删**）、新增 `shape/features.rs`（待建）、
+  `doc` 侧的样式继承（依赖 **P1 props 通道**，今天不存在）。
+- **签名**：
+
+  ```rust
+  pub struct FeatureBits(u64);           // 位图，不是字符串集合
+  pub const ZH_DEFAULT: FeatureBits;     // kern | liga
+  pub const AR_MANDATORY: FeatureBits;   // init | medi | fina | isol | rlig（模板不许关掉）
+  // PageSetup 新增字段（只增不删）：
+  pub shape_features: FeatureBits,
+  ```
+- **验收判据**：
+  1. `test_shape_arabic_mandatory_features_always_on`：构造 `PageSetup { shape_features: 空 }` + 阿拉伯文段落，
+     断言实际生效的 features 仍含 5 项（**静默关掉 = 阿语散字母，比报错更坏**）；
+  2. `test_shape_ss01_only_when_requested`：不请求 `ss01` 时输出字形序列与不开特性的基线相同；
+  3. `test_contract_page_setup_fields` 更新（新字段进契约，STD-Q02 要求先绿）。
+
+#### 3.3.6 **不接管排版**（HarfBuzz 只出字形 + 位置）
+
+- **改哪个文件**：`shape/` 的公开面（新增模块的红线，不改任何现有文件）。
+- **约定**：`shape/` 只暴露 `shape_run(...) -> ShapedRun`；断行、分页、禁则惩罚点、两端对齐**一律不进来**。
+- **验收判据**：`grep -n 'fn break_\|fn paginate\|fn justify\|Infinity\|badness' crates/matia-core/src/shape/` = **0**。
+  （今天靠人工；T-25 落地时把这条写成静态规则，见 `docs/dev/standards/01-api.md` §2.1 的 B-3。）
+
+#### 3.3.7 与 HarfBuzz **无关**、仍然必须做的 4 项 S 修法（不许被"接了 HarfBuzz"冲掉）
+
+原 §3.3 的 #6 #7 #8 #12 是**实测缺陷**，HarfBuzz 一个都不解决：
+
+| # | 项 | 为什么 HarfBuzz 不解决 | 判据（不变） |
+|---|---|---|---|
+| 6 | **空格分类宽度**（U+0020 vs U+3000 vs TAB） | 空格是"胶"不是字形，HarfBuzz 只给字形 advance；三类空格我们全映射成 0.25em 胶（实测 E-7 三份 PDF 内容流 sha256 相同） | 三种空格产出的 PDF 内容流**必须不同**；U+3000 = 1em |
+| 7 | **缺字不静默**（MT-3003） | HarfBuzz 的 `.notdef` 也是"一个字形"，它不会替我们决定"缺字是硬错还是警告" | `中文😀测试` → 必须报 `MT-3003`，不得静默出 4 字形（实测 E-8） |
+| 8 | **词内不断行**（`typesett/ing`） | 这是 **KP 的胶建模**问题（每对相邻字符之间插零宽胶 → 处处可断），与整形无关 | 词内断行 0 处（实测 E-9） |
+| 12 | **标点挤压接线**（`compress_consecutive` 未接线，TD-04） | 挤压是行内几何规则，HarfBuzz 不管 | G6 的连续标点用例进样张且不再出现大洞 |
+
+> 优先级：**这 4 项高于任何 HarfBuzz 工作**——它们不动 `Item`/`Token`/`BreakToLine` 契约，
+> 而 §3.3.1–§3.3.5 每一项都在动契约。
+
+### 3.4 原"永远不做"6 项：**全部作废**，改由 HarfBuzz 提供
+
+> **作废依据**：ADR-0018（2026-12-12 老板拍板）。原 §3.4 的六条理由**技术上都还成立**，
+> 但它们成立的前提是"shaping 自研"——前提没了，结论就没了。
+> 原文保留在 **§3.4.2**，供后人知道"为什么曾经这么定"。
+
+#### 3.4.1 逐项：原来"永不做" → 现在"由 HarfBuzz 提供" → **我们还要做什么**
+
+| # | 原"永不做" | 原理由（摘要，原文见 3.4.2） | HarfBuzz 给什么 | **我们仍要做**（这才是真工作量） | 任务 |
+|---|---|---|---|---|---|
+| 1 | **OpenType 连字（GSUB 全部）** | 它改变字形数，而行/断点记账建立在"一字符一 token 一 Box" | `liga`/`dlig`/`clig` 由 `GSUB` 查表 + cluster 归并 | **契约改造**：token 数 ≠ 字符数 → `cluster→char` 映射表、`BreakToLine` 行号空间、禁则按簇、ToUnicode、**子集收集必须用整形后的 gid**（否则连字 gid 不在子集里 → PDF 出豆腐块） | T-22、T-23 |
+| 2 | **附标定位（MarkBase/MarkMark/mkmk）** | 只有复杂脚本需要，且没有 oracle | `GPOS` attachment 直接给 `x_offset/y_offset` | `Token` 吃 `x_off/y_off`（T-22）；**行高不能再用字面 ascent/descent 拍**，附标可能超出 → 行距取 `max(名义, 墨迹)`（已在 STD-T16） | T-22 |
+| 3 | **复杂脚本整形（阿拉伯/天城文/泰文）** | 等于重写 HarfBuzz 核心 | 阿拉伯 `init/medi/fina/isol` + `rlig`；天城文 reordering 全内置 | **不要当它免费**：① 脚本/语言要正确传（`hb_buffer_set_script/language/direction`），否则阿拉伯文照样散字母；② 行宽/坏行判定要按簇；③ **段落级 bidi（UAX#9）不是 HarfBuzz 的职责**——它只按 run 整形，重排要我们自己接 `unicode-bidi` | T-23、T-41 |
+| 4 | **竖排（`vert`/`vrt2`/`vmtx`/标点竖排）** | 要交换 layout 的 x/y 语义 | `vert/vrt2` 特性 + `vmtx` 度量（选 `harfbuzz_rs` 的理由之一） | **坐标轴模型还得我们做**：`page_point`、`Grid`、`Baseline` 各要一套竖排语义；`Section.props.writing_mode` 要新字段（卡 **P1** props 通道） | T-40 |
+| 5 | **变体选择（`ssXX`/`cvXX`/`locl`/`onum`/`tnum`）** | 需要字体 UI + 样式继承模型 | features 直接透传 | **样式继承模型仍是我们的**：`PageSetup.shape_features` + 块级覆盖（卡 P1）；字体 UI 是壳层活 | T-25 |
+| 6 | **RTL / bidi（UAX#9）** | 会打破"逻辑顺序 = 排版顺序"的隐含前提 | **只**做 RTL **run 内**整形（`direction=RTL`） | **段落级 bidi 重排仍是我们的**：接 `unicode-bidi` 做 UAX#9 → 得到视觉 run 序列 → 再逐 run 送给 HarfBuzz；`paragraphs()` 的顺序扫描假设（`layout.rs:292`）要改成"按视觉顺序遍历 run" | T-41 |
+
+> **一句话**：这 6 项从"永远不做"变成"能做"，但**没有一项变成"不用做"**。
+> 真正省下来的是"写一个正确的 OpenType 整形器"（HarfBuzz 十年 + 全脚本测试集），
+> 换上去的是"把整形结果接进一条以字符下标为记账单位的排版管线"（§3.3 的 6 项）。
+
+#### 3.4.2 原文保留（2026-12-12 之前的结论，**已作废**，仅作历史）
+
+| 项 | 当时的理由（技术，不是"没时间"） |
 |---|---|
-| **OpenType 连字（GSUB 全部）** | 它**改变字形数**，而本引擎的行/断点记账建立在"一字符一 token 一 Box"（`line/mod.rs:115-119` + `BreakToLine`）。引入 GSUB 要把 `BreakToLine` 的行号空间再映射一层，收益（西文连字）与"中文为主的 95% 场景"不匹配。**代价不是写不出来，是整条不变量链要重新证明一遍。** |
-| **附标定位（MarkBase / MarkMark / mkmk）** | 只有复杂脚本需要；中英混排不需要；实现成本 = 一套 attachment 引擎 + 每个脚本一套锚点规则，且**没有可对拍的 oracle**（`bench/oracle/` 只有 `plain-han.tex` 与 `plain-latin.tex` 两份，都不含附标）。 |
-| **复杂脚本整形（阿拉伯/天城文/泰文）** | 等于重写 HarfBuzz 的核心；PRD §4.2 已把它排除到 M6 之外；`deny.toml` 的存在就是为了防止"哪天顺手引进"。 |
-| **竖排（`vert`/`vrt2`/`vmtx`/标点竖排）** | 需要交换 layout 的 x/y 语义 → `page_point`、`Grid`、`Baseline` 全部要再定义一套；PRD §4.2 明确 M6，且"中英混排覆盖 95%"的产品判断已经做出。 |
-| **变体选择（`ssXX`/`cvXX`/`locl`/`onum`/`tnum`）** | 需要字体 UI + 样式继承模型；单字体、固定字面（`assets/fonts/` 只有 Regular，52 MB LFS，`docs/dev/module-ownership.md` §3.8 明写"换字体 = 6 条断言失效"）。 |
-| **RTL / bidi（UAX#9）** | 同上；且会改变"逻辑顺序 = 排版顺序"这条当前成立的隐含前提（`paragraphs()` 是顺序扫描，`layout.rs:292`）。 |
+| ~~OpenType 连字（GSUB 全部）~~ | 它**改变字形数**，而本引擎的行/断点记账建立在"一字符一 token 一 Box"。引入 GSUB 要把 `BreakToLine` 的行号空间再映射一层，收益（西文连字）与"中文为主的 95% 场景"不匹配。**代价不是写不出来，是整条不变量链要重新证明一遍。** |
+| ~~附标定位（MarkBase / MarkMark / mkmk）~~ | 只有复杂脚本需要；中英混排不需要；实现成本 = 一套 attachment 引擎 + 每个脚本一套锚点规则，且**没有可对拍的 oracle**。 |
+| ~~复杂脚本整形（阿拉伯/天城文/泰文）~~ | 等于重写 HarfBuzz 的核心；PRD §4.2 已把它排除到 M6 之外；`deny.toml` 的存在就是为了防止"哪天顺手引进"。 |
+| ~~竖排（`vert`/`vrt2`/`vmtx`/标点竖排）~~ | 需要交换 layout 的 x/y 语义 → `page_point`、`Grid`、`Baseline` 全部要再定义一套；PRD §4.2 明确 M6。 |
+| ~~变体选择（`ssXX`/`cvXX`/`locl`/`onum`/`tnum`）~~ | 需要字体 UI + 样式继承模型；单字体、固定字面。 |
+| ~~RTL / bidi（UAX#9）~~ | 会改变"逻辑顺序 = 排版顺序"这条当前成立的隐含前提（`paragraphs()` 是顺序扫描）。 |
 
-> 反过来，**必须做**的是 3.3 的 #6 #7 #8 #12 —— 全是 `S`，全是**已实测的缺陷**，且都不动 `Item`/`Token`/`BreakToLine` 契约。
+> **为什么留着**：上面每一条的技术判断今天仍然成立（尤其第 1 条的"整条不变量链要重新证明一遍"——
+> 它正是 §3.3.3 要做的事）。变的不是技术判断，是**要不要自己写整形器**这个前置决策。
+
+---
 
 ---
 
@@ -1055,13 +1249,191 @@ pub struct TableSlice {
 分页：PageCursor{used, has_content, frag_lines}(§2.3) + PageMark 回滚(§2.5)
 段距：grid.pitch × space_rows(§2.4)，不是 line_height(size)
 
-shaping 只有：cmap + hmtx advance + hhea 度量 + 0.25em 中西文胶 + 禁则惩罚点
-shaping 没有：GSUB/GPOS/kern/liga/mark/竖排/变体/RTL/回退链
-   → 永远不做：ligature、附标定位、复杂脚本、竖排、变体选择、bidi
-   → 必须补（全是 S）：空格分类宽度、缺字报错、词内不断行、标点挤压接线
+shaping（★2026-12-12 已转向 HarfBuzz，ADR-0018）：
+  今天（接入前）：cmap + hmtx advance + hhea 度量 + 0.25em 中西文胶 + 禁则惩罚点
+  之后（T-21…T-25）：HarfBuzz 出 (gid, x_advance, y_advance, x_offset, y_offset, cluster)
+     → 26.6 定点换 1/1000pt 只许整数（STD-A16）；Token 吃 x_off/y_off
+     → 禁则按**簇**（连字 1 字形 N 码点）；BreakToLine 行号空间 = 簇下标
+     → 缓存键 {font_hash, size, script, dir, features(bitset), run_hash}，命中率 >95%
+  仍是我们做（与 HarfBuzz 无关，S 级）：空格分类宽度、缺字报错 MT-3003、词内不断行、标点挤压接线
+  仍是我们做（HarfBuzz 给了原料，但活没少）：段落级 bidi（UAX#9）、竖排坐标轴、变体选择的样式继承
+  不许做：shape/ 里出现 break_/paginate/justify（不接管排版，§3.3.6）
+
+插件引擎（★ADR-0019，0 行）：
+  边界：插件只碰 NodeId + NodeView + 命令式写接口；不碰 Tree/Node 指针（H4）
+  钩子：before_layout（可改文档）/ after_layout（只回注解，不许改几何 —— 否则三形态同源失效）
+  presenter：546 行 → 约 1,000–1,150 行（plugin_api / plugin_cmds / undo 三处）
+  命令：内置 230 条不动；插件命令一律 plugin.<id>.name，不进 COMMAND_COUNT
+  撤销：PatchSource::Plugin(id) 独立桶；mergeable 的 discriminant 比较必须改成精确比较
+  错误码：MT-7xxx + category_key 加 error.cat.plugin + 5 语言（STD-P13 会硬红）
+  前置卡点：Node 没有 props（P1）→ 题目编号/参考文献/条款编号这 3 类插件今天写不出来
 
 导出：PDF 1.82MB/页（98.7% 是可见轮廓，同字重复 8.43×）
   级1 Type3 CharProc 携带轮廓  → 228KB/页（无新依赖、0 ADR）
   级2 Flate                   → 71KB/页（+1 依赖）
   级3 CFF 子集 + Identity-H   → 58KB/页（3 页密集）/ 7.8KB/页（100 页）  [skrifa 不能子集]
 ```
+
+---
+
+## 9. 插件引擎对引擎侧的接口要求（ADR-0019）
+
+> **定位**（ADR-0019）：插件是**项目最核心的差异化能力**，不是附属功能。
+> 本节只回答一个问题：**为了给插件当宿主，`core` / `presenter` / `render` 各自要长成什么样。**
+> 插件 ABI 的 Python 侧细节不在这里（见 ADR-0019 与 T-30 的规格产出）。
+> 状态：**全部待做**。今天 `ls crates/matia-plugin` = 不存在，`grep -rn 'plugin' crates/ --include=*.rs` = 0 命中。
+
+### 9.1 三层边界（一句话说清"插件能碰什么"）
+
+| 层 | 谁拥有 | 插件能碰 | 插件**不能**碰 |
+|---|---|---|---|
+| 文档模型 | `core::doc` | `NodeId` 字符串 + 只读 `NodeView` 快照 + 命令式写接口（`set_props`/`insert`/`remove`） | `Tree` / `Node` 的引用或指针（AGENTS.md **H4**） |
+| 排版几何 | `core::{line,page,layout}` | 只在 **before/after layout 两个钩子**上收发"请求与注解" | `GlyphBox` 的坐标、`Block.top`、断点序列 |
+| 视图 / 命令 | `presenter` | 注册菜单项 / 工具栏按钮 / 面板；执行命令 | 直接改 `UndoStack` 的内部队列、抢内置 230 条命令 ID |
+
+**依赖方向硬约束**：`matia-plugin → {matia-core, matia-presenter}`；**`presenter` / `core` 不得依赖 `matia-plugin`**
+（否则 CLI 与 FFI 全被迫背 Python 运行时，`docs/dev/module-ownership.md` 的依赖图会变成环）。
+
+### 9.2 对 `core` 的要求
+
+#### 9.2.1 只读快照（今天可做的最小接口）
+
+```rust
+// 放 crates/matia-core/src/facade.rs（已有 DocumentCodec/ 门面，不新开文件）
+pub struct NodeView<'a> { pub id: &'a str, pub kind: &'a str, pub text: &'a str, pub parent: Option<&'a str> }
+pub trait DocumentSnapshot {
+    fn root(&self) -> &str;
+    fn children(&self, id: &str) -> Vec<NodeView<'_>>;
+    fn select(&self, kind: &str) -> Vec<NodeView<'_>>;      // ADR-0019 示例里的 doc.select(kind="Exercise")
+}
+```
+
+**注意一个真实卡点**：ADR-0019 的示例插件写 `q.props["number"] = ...`，而 `doc::Node` **没有 `props` 字段**
+（本文 §1.2 的 **P1**，实测 E-14）。所以**第一阶段的插件只能改 `text` / 插入删除节点，改不了属性**；
+要支持"题目编号/参考文献格式"这类核心场景，**P1 必须先解决**——这不是插件引擎的活，是文档模型的活。
+排期必须把这条单列（见 §9.7）。
+
+#### 9.2.2 排版钩子（ADR-0019 的"before/after layout"）
+
+```rust
+pub struct LayoutRequest<'a> { pub setup: &'a PageSetup, pub doc: &'a dyn DocumentSnapshot }
+// after_layout 只能回"注解"，不能回几何
+pub struct LayerAnnotations { pub highlights: Vec<(BlockId, Range<usize>, u8)>, pub warnings: Vec<String> }
+
+pub trait LayoutHooks {
+    fn before_layout(&mut self, req: &mut LayoutRequest<'_>) -> Result<(), Box<dyn std::error::Error>>;
+    fn after_layout(&mut self, res: &LayoutResultView<'_>) -> Result<LayerAnnotations, Box<dyn std::error::Error>>;
+}
+```
+
+**红线（必须写成测试）**：`after_layout` 的返回值**不得**改变任何 `GlyphBox` 的坐标/字形/页归属。
+理由：三个渲染器共用同一份 `LayoutResult`（STD-T03），一旦允许插件改几何，而 PDF/SVG/HTML 各自已渲染完，
+"三形态同源"当场失效。插件想改版面 → 改文档 + 重新跑 `layout`，不是 patch 结果。
+
+判据：`test_layout_hook_cannot_change_geometry`——钩子返回注解后，`LayoutResult` 的
+`(page, block, line, gid, x, y)` 五元组序列**逐字节相同**；`test_layout_hook_annotations_do_not_break_exports`——
+三形态导出的字节与"无插件"时相同（注解只进 GUI 叠加层，不进 PDF）。
+
+#### 9.2.3 与 shaping 缓存的关系（容易被忽略）
+
+插件在 `before_layout` 里改文本 → 需要让 shaping 缓存失效。**天然满足**：`ShapeKey.run_hash` 变了键就变了（§3.3.4）。
+但**不许**给插件一个"清空缓存"的接口——那会让"增量重排 <5ms"变成不可证明的承诺
+（`budget.rs` 的 `INCREMENTAL_RELAYOUT = 16ms` 是产品阈值，改它要 ADR）。
+
+### 9.3 对 `presenter` 的要求（逐项，含行数估算）
+
+现状：`presenter` 共 **546 行**（`lib.rs` 11 / `commands.rs` 107 / `undo.rs` 428，实测 `wc -l`）。
+插件接入后**估 1,000–1,150 行**（+85%~110%）。这个数字是**估算**，判据是落地后 `wc -l` 实测，别把它当承诺。
+
+| # | 改什么 | 现状 | 改成 | 估算行数 | 验收判据 | 任务 |
+|---|---|---|---|---|---|---|
+| 1 | **文档 API（端口）** | 无 | 新增 `presenter/plugin_api.rs`：`DocumentApi` trait（`select`/`get_props`/`set_props`/`insert`/`remove`/`txn`）+ `NodeView` 转发 | +250~350 | 插件侧**只能**拿到这个 trait 对象；`grep -n 'Tree\|&mut Node' crates/matia-presenter/src/plugin_api.rs` 只允许出现在 `impl` 内部、不出现在 `pub` 签名（B-1，人工判据） | T-33 |
+| 2 | **动态命令表** | `commands.rs`：`GROUPS` + `COMMAND_COUNT=230` + `OnceLock<Vec<Command>>`，`Command{id:&'static str, title_key:&'static str}` | 拆成 `CommandTable { builtin: &'static [Command], dynamic: BTreeMap<CommandId, DynCommand> }`；`DynCommand{ id: Box<str>, title: Box<str>, plugin: Box<str> }` | 107 → ~170~200 | ① `registry()` **仍是 230 条**（`test_command_registry_is_platform_independent` 不许改）；② 新增 `test_plugin_command_id_prefixed`（ID 必须 `plugin.<id>.` 开头）；③ 新增 `test_plugin_commands_never_enter_builtin_registry` | T-31 |
+| 3 | **撤销栈加 `PatchSource::Plugin`** | `PatchSource{Human, Ai(String), Import}`；`UndoStack{human, ai}` 两桶 | 加 `Plugin(String)` 变体 + `plugin: BTreeMap<String, VecDeque<Patch>>` 按插件分桶；新增 `undo_plugin(&str)` / `redo(&mut self, p: Patch)` | 428 → ~470~490 | 见下方"撤销栈的三个坑" | T-32 |
+| 4 | **`lib.rs` 挂模块** | 11 行 | +2 行 `pub mod plugin_api; pub mod plugin_cmds;`（**末尾追加**，不重排） | +2 | `#![deny(unsafe_code)]` 仍在（G2b R5） | T-31 |
+
+#### 撤销栈的三个坑（这一节比行数重要）
+
+**坑 1：`mergeable()` 用 `discriminant` 比较来源，加 `Plugin(String)` 后会串味。**
+
+```rust
+// 现状（undo.rs:100）：只看"变体种类"是否相同
+if std::mem::discriminant(&self.source) != std::mem::discriminant(&next.source) { return false; }
+// Plugin("A") 与 Plugin("B") 的 discriminant 相同 → 两个插件的改动会被误合并成一步
+```
+
+必须改成**精确来源比较**（`PartialEq` 已有 derive；`Ai`/`Plugin` 比名字）。
+判据：`test_undo_does_not_merge_across_plugins`——两个插件在 500ms 内各改同一节点，`undo_plugin("A")` 只撤销 A 的那一次。
+
+**坑 2：`redo_human()` 会把 patch 塞进人类栈。**
+
+```rust
+// 现状注释（undo.rs:200-203）已经说清"不按 source 分发"，但实现是 push 进 human
+pub fn redo_human(&mut self, p: Patch) { self.human.push_back(p); /* … */ }
+// 插件改动撤销后走到这里 → 它变成"人类改动"，下一次 undo_human 会把插件的改动撤掉
+```
+
+必须新增 `pub fn redo(&mut self, p: Patch)`：按 `p.source` 回**原来的桶**；`redo_human` 保留给壳层兼容（STD-A06 不删公开项）。
+
+**坑 3：插件事务边界与 patch 生成。**
+
+一次插件调用 = 一个事务 = 一个 `Patch`，**由宿主在事务边界算 diff**（`Patch::from_diff(before, after, PatchSource::Plugin(id), now)`），
+不是插件自己拼 patch。理由：插件进程崩溃/超时时，宿主手里必须有"调用前"的快照才能回滚；
+插件自报 patch 等于让崩溃的进程决定宿主状态。
+
+判据：`test_plugin_txn_rolls_back_on_crash`——模拟插件在事务中途 panic，`Tree` 与调用前**逐字段相等**，`UndoStack` 深度不变。
+
+### 9.4 对 `render` 的要求
+
+| 项 | 要求 | 判据 |
+|---|---|---|
+| 导出钩子 | 插件只拿到 **只读** `LayoutResultView` + `ExportOpts`，返回"要不要继续"或者"我自己写完了"；**不许**注册 `Exporter`、不许拿 `ExporterId` | `grep -c 'ExporterId' crates/matia-plugin/` = 0；`test_registry_has_three_builtin_exporters` 仍绿 |
+| 自定义输出 | 插件要写 `.docx`/自定义格式，**自己写文件**（走了 `fs.write` 权限），不经过 `Registry` | M7 冻结只约束**内置**形态（见 `00-index.md` §4） |
+| 三形态一致性 | 插件导出**不**参与 STD-T03（"三形态同源"只约束 PDF/SVG/HTML） | 文档不新增不变量，只澄清范围 |
+
+### 9.5 错误码与 i18n（会立刻红的两处）
+
+插件新增错误段 **MT-7xxx**。**注意 `Code::category_key()` 的 `match` 是 `number()/1000`**，
+今天只覆盖 1/2/3/4，**5 与 7 全部落到 `_ => "error.cat.internal"`**：
+
+| 编号 | 语义 | 触发面 |
+|---|---|---|
+| MT-7001 | 插件清单非法（`plugin.toml` 解析失败 / 缺 `api_version`） | 安装/加载 |
+| MT-7002 | `api_version` 不兼容（宿主 1，插件要求 2） | 加载 |
+| MT-7003 | 权限未授予（`net`/`fs.*`/`exec` 未授权就被调用） | 运行期 |
+| MT-7004 | 插件超时（默认 5s，可配上限 30s） | 运行期 |
+| MT-7005 | 插件崩溃（进程异常退出 / Python 异常） | 运行期 |
+| MT-7006 | 插件事务被拒（越权改节点 / 改几何） | 事务边界 |
+
+两处必改（不改就红）：
+1. `error.rs` 的 `category_key()` 加 `7 => "error.cat.plugin"`（并按 §28 规则 3 只给 key、不写中文文案）；
+2. `crates/matia-i18n/i18n/` **五个语言文件**都要加 `error.cat.plugin` 键——`test_i18n_key_sets_equal` 是构建期硬门，
+   漏一个语言的 key 就直接编不过（这是**好事**：它证明 i18n 的键集合契约仍然有效）。
+
+### 9.6 插件明确**不做**的（写死，防止后期发散）
+
+| 不做 | 理由 |
+|---|---|
+| 插件改排版几何 | 三形态同源（STD-T03）当场失效；要改版面就改文档再重排（§9.2.2） |
+| 插件给 `.mta` 引入新节点类型 | `format_version` 与向后兼容是全局契约（STD-D03/D04）；M7 冻结（STD-R02） |
+| 插件注册 `Exporter` / 占用 `ExporterId` | 内置形态冻结（§9.4）；插件自有格式自己写文件 |
+| 插件命令进 `COMMAND_COUNT` | 三端命令表必须相等（STD-P08 的适用范围见 `00-index.md` §4） |
+| 插件直接碰文档内存 | AGENTS.md **H4**；`01-api.md` STD-A17 的公开面登记会把它暴露出来 |
+| 插件在渲染管线里拦截字形 | 那等于让插件决定"印出来是什么"，与"能付印、能过审"的产品承诺冲突 |
+
+### 9.7 工作量（第一阶段，估；判据是落地后实测）
+
+| 工作 | 人日 | 备注 |
+|---|---|---|
+| `matia-plugin` 骨架 + `plugin.toml` 解析 + 权限模型 | 8 | 权限枚举第一批 7 个（`doc.read`/`doc.write`/`ui.menu`/`fs.read`/`fs.write`/`net`/`exec`，来自 ADR-0019；**细化粒度以 `docs/dev/plugin-spec.md` 为准**，本文不重复它） |
+| CPython 嵌入（pyo3）+ `matia` 宿主模块 + 异常/超时 | 12 | GIL 与"插件卡死不卡界面"必须一起解决（ADR-0019 验收第 2 条） |
+| `presenter` 的 `plugin_api` + 动态命令表 + 撤销栈（§9.3 四项） | 10 | 含 §9.3 的三个坑 |
+| `LayoutHooks`（§9.2.2）+ 注解层 | 4 | 只做"注解"，不做"改几何" |
+| 3 个示例插件（题目编号 / 参考文献 GB/T 7714 / Excel 导入） | 9 | ADR-0019 验收第 5 条硬要求 |
+| 错误码 + 5 语言文案 + 文档 | 3 | §9.5 |
+| **合计** | **46 人日** | 不含 **P1 props 通道**（那是文档模型的活，见 §9.2.1 的真实卡点） |
+
+> **不要把这 46 人日当成"插件就做完了"**：§9.2.1 指出的 **P1（`Node` 没有 props）** 是插件核心场景
+> （题目编号、参考文献格式、条款编号）的**前置**。P1 不做，3 个示例插件里 2 个写不出来。
+
+---

@@ -293,7 +293,8 @@ let layout = unsafe { &*(ptr as *const LayoutResult) };
 | 规则 | 说明 |
 |---|---|
 | 许可证白名单 | MIT / Apache-2.0 / BSD-2 / BSD-3 / ISC / Unicode-3.0 / Zlib |
-| 禁止 | GPL / AGPL 系；`HarfBuzz` / `rustybuzz` / `harfrust` / `swash`（ADR-0001、0002 的边界） |
+| 禁止 | GPL / AGPL 系 |
+| **采用（允许）** | `HarfBuzz`（ADR-0018）；`rustybuzz`/`harfrust` 备选。边界换算禁过 `f64` |
 | 引入前 | 写一行理由进 PR：为什么现有依赖不够 |
 | 版本 | 用 workspace 统一版本；升级走月度窗口 |
 | 传递依赖 | 同样受 `cargo-deny` 约束 |

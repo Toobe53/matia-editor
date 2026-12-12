@@ -62,6 +62,8 @@
 | STD-A13 | MUST | 库 crate 的 lib.rs（matia-cli 为 main.rs）必须有 #![de… | G2b R5 |
 | STD-A14 | MUST | Box::leak 必须同行或上一行有 LEAK-OK 标记，否则视为泄漏 | G2b R4 |
 | STD-A15 | SHOULD | 错误 detail 只放路径/字段名/数值，不得含用户文档正文（§28 规则 2） | REVIEW |
+| STD-A16 | MUST | HarfBuzz 边界只许整数换算（ADR-0018 第 1 项）：hb_position_… | G2b R1 |
+| STD-A17 | MUST | 插件宿主 API 的每个 pub fn 必须登记公开面：matia-plugin 暴露给插件… | G2b R8 |
 | STD-T01 | MUST | 渲染器只允许调 layout::page_point() 拿页面坐标；y 翻转只有 rend… | G2b R6 |
 | STD-T02 | MUST | 同一输入两次生成必须字节相同：不得依赖时间戳、随机、HashMap 遍历序 | G4 test_e2e_deterministic_across_runs |
 | STD-T03 | MUST | PDF/SVG/HTML 共享同一份 LayoutResult，字形数相同；不得各排一遍 | G4 test_e2e_three_outputs_share_one_layout |
@@ -133,3 +135,25 @@
 | STD-R10 | MUST | 五个幻灯片预设尺寸必须与 docs/dev/dual-layout.md §2 表一致（16… | G4 test_slide_preset_sizes |
 | STD-R11 | MUST | PR 描述必须用模板回答"五个必答"并逐项勾 8 道门（§13.3 / §33 C） | DOC `.github/pull_request_template.md` 必答与门禁段校验 |
 <!-- END rule-table -->
+
+## 4. 2026-12-12 转向后的适用性澄清（非规则，不进总览表）
+
+> 本节**不新增规则**，只澄清两条既有规则在 ADR-0018 / ADR-0019 之后的**适用范围**。
+> 加在这里而不是改 `03-platform.md` / `06-delivery.md`：本轮是文档重写，族文件条文只动 `01-api.md`；
+> 等 T-30…T-34 落地时再把下面三条升成正式条文（届时同步改族文件 + PR 模板勾选项）。
+
+| 既有规则 | 原文（节选） | 转向后怎么理解 |
+|---|---|---|
+| **STD-P08** | "命令表总数钉死且三端一致：命令表不得含平台条件编译" | **只约束内置命令表**（`COMMAND_COUNT = 230`）。插件命令走独立命名空间 `plugin.<plugin_id>.<name>`，**不进** `COMMAND_COUNT`、**不进** `registry()`。`test_command_registry_is_platform_independent` 的断言（`len() == 230`）保持不变——它是"插件没污染内置表"的证据 |
+| **STD-R02** | "M2（2028-12）前不得新增输出形态或文档节点类型" | **只约束内置输出形态**（`Registry` 里的 `Exporter`）与**文档模型节点类型**。插件运行期导出（自有格式、自有文件写出）不算新增输出形态；但插件**不得**给 `.mta` 引入新节点类型（那会破格式兼容） |
+| **STD-A09** | "新导出格式 = 实现 `Exporter` + 注册一行" | 见 `01-api.md` 的同名澄清：插件导出不走 `Registry`，也不算"第 4 种内置形态" |
+
+**新增条文的落点**（本轮已写进 `01-api.md`）：
+
+| 编号 | 一句话 | 为什么能机械化 |
+|---|---|---|
+| **STD-A16** | HarfBuzz 26.6 定点换算只许整数、且必须落在 `G2b R1` 扫描范围内 | `R1` 扫 `line/`/`page/`；`shape/` 纳入扫描是 T-21 的前置条件 |
+| **STD-A17** | 插件宿主 API 的 `pub fn` 必须登记公开面；签名里不得出现 `Tree`/`Node`/`*mut` | `R8` 会强制每个新 `pub fn` 出现在 `tools/api-surface.txt` |
+
+**尚未机械化的三条边界**（`01-api.md` §2.1 的 B-1/B-2/B-3）：插件内存边界、依赖方向、`shape/` 不接管排版。
+它们的机械化任务号是 **T-33**；在此之前**靠评审**，不许写成"已有门禁"。

@@ -379,7 +379,8 @@ total   = Σ penalty + 断点惩罚
 | 字体子集化 | 自研 |
 | 字形缓存 | 自研 |
 
-禁止引入：`HarfBuzz` / `rustybuzz` / `harfrust` / `swash`（仅熔断时启用）。
+**采用** `HarfBuzz` 作为文字整形引擎（ADR-0018，2026-12-12 拍板）；
+`rustybuzz` / `harfrust` 作为构建受限时的备选。**排版算法仍自研**（ADR-0001 核心主张不变）。
 
 ### 9.2 shaping pipeline（M1：中英混排）
 
@@ -1190,7 +1191,7 @@ matia-core + matia-presenter（与桌面同一份代码）
 | 无障碍 | `accesskit` | MIT/Apache-2.0 |
 | 鸿蒙工具链 | `ohos-rs`（`ohrs`） | MIT/Apache-2.0 |
 | 鸿蒙 NAPI | `napi-rs`（ohos 分支） | MIT |
-| **禁止** | `HarfBuzz` / `rustybuzz` / `harfrust` / `swash` | 与铁律 2 冲突 |
+| **采用（需改造）** | `HarfBuzz`（ADR-0018）；`rustybuzz`/`harfrust` 为备选 | 26.6↔1/1000pt 边界禁过 f64（ADR-0002 更严了） |
 | **禁止** | GPL/AGPL 系 | 与开源策略冲突 |
 
 ---
@@ -1441,7 +1442,7 @@ matia-core + matia-presenter（与桌面同一份代码）
 | 〔D09〕 | 资金 | 24 个月 | §26.1 |
 | 〔D10〕 | 完成定义 | 能做出一本书 | §2.1 |
 | 〔D11〕 | V1 功能 | 全要（含批注/修订/历史） | §19 |
-| 〔D12〕 | 字体 shaping | 自研，禁 HarfBuzz 系 | §9.1 |
+| 〔D12〕 | 字体 shaping | **已改：采用 HarfBuzz**（ADR-0018，2026-12-12） | §9.1 |
 | 〔D13〕 | 中文排版 | 避头尾+标点挤压+中西文间距+基线网格 | §8.2–8.5 |
 | 〔D14〕 | 100 页验收 | 六项全要 | §7.6 |
 | 〔D15〕 | 引擎/界面顺序 | 并行 | §26.2 |

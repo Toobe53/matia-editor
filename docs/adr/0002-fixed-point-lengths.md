@@ -1,7 +1,11 @@
 # ADR-0002: 为什么所有排版长度用 1/1000pt 定点整数 / Fixed-Point Lengths Instead of Floats
 
-> **部分条款已被 ADR-0018 取代（2026-12-12）**：文字整形改用 HarfBuzz。
-> 原文保留以记录决策历史——排版算法自研、长度定点这两条**仍然有效**。
+> **已被 ADR-0018 取代（2026-12-12）**
+> **部分条款已被 ADR-0018 取代（2026-12-12）**：文字整形改用 HarfBuzz（ADR-0018），
+> 因而本 ADR 里"与 HarfBuzz 系不可共存"的那部分推论不再适用（`deny.toml` 的四个 ban 由 **T-20** 移除）。
+> 原文保留以记录决策历史——**长度定点这条铁律仍然有效，而且因为 HarfBuzz 而更严格**：
+> HarfBuzz 的 `hb_position_t` 是 **26.6 定点 `int32`**（1/64 px），与我们的 1/1000pt **不同单位**，
+> 边界换算**只许整数、不许过 f64/f32**（编号条文：`docs/dev/standards/01-api.md` 的 **STD-A16**）。
 
 
 - **日期 / Date**：2026-12-11
@@ -27,6 +31,12 @@ Floating-point results can differ by 1 ulp across architectures. Over 100 pages 
 ## 3. 决定 / Decision
 
 > **All layout lengths are i32 fixed-point at 1/1000 pt. No f32/f64 allowed under matia-core/src/{line,page}.**
+
+> **2026-12-12 注（不删原文）**：这句话**一字不改仍然有效**。ADR-0018 引入 HarfBuzz 后多了一条推论：
+> 整形器给的 26.6 定点值进入本引擎时必须**整数换算**（`(v*1000 ± 32) / 64`，`i64` 中间量），
+> **不得**先转 `f32`/`f64` 再乘——那正是本条 ADR 当初要防的 1ulp 跨端漂移。
+> 换算的**唯一实现地**是 `shape/`（或 T-21 之前的 `line/`/`page/` 之下），
+> 判据是 `grep -n 'f32\|f64' crates/matia-core/src/shape/` = 0。
 
 选 **B**。定义 `Length(i32)`，单位 1/1000pt；mm/pt 转换用常量乘法；`f64` 只允许出现在渲染边界（`to_pt_f64()`）。CI 静态检查禁止 `crates/matia-core/src/{line,page}/` 出现 `f32`/`f64`。
 
