@@ -544,10 +544,24 @@ impl PageCursor {
 
     /// 换页：游标回到版心顶、页变空、片段号 +1。
     ///
-    /// **不**清 `frag_lines`（E-6 的一部分，归 T-009；本轮零行为）。
+    /// T-009 起**同时**清 `frag_lines`（E-6 的结构修复，§2.3 规则 3）：
+    /// 换页后"本片段已收进本页的行数"必须归零，否则 `frag_lines > 0` 的残值会让
+    /// 空页看起来"有内容"——那正是 TD-23 里 `page_empty` 双条件的第二半。
+    ///
+    /// 行为等价性：`frag_lines` 的唯一用途是（a）孤寡行回退时 `min(bi-at, frag_lines)`
+    /// 的防御与（b）块末"本页是否还有本块的行"。换页归零后（a）的 `min` 仍不约束
+    /// （`at >= frag_start` 保证 `bi-at <= 本页片段行数`），（b）在块收口时本块必有
+    /// 落页行——所以对合法文档逐行等价，由 `tests/two_pass_identity.rs` 与样张 sha 兜底。
+    ///
+    /// 注意：这里**不**处理 `RetreatBudget`。§2.5 字面写的是"`open_page()` 清空额度"，
+    /// 但撤回本身就会调用本方法换页，字面照做等于"每次撤回后重新获得额度"，
+    /// E-6 的 3 行块/2 行容量会无限退到闸 2，额度形同虚设。实际语义见
+    /// [`RetreatBudget`] 的文档：额度在**块**级累计，由 `plan_placements` 在
+    /// "正常换页（非撤回引起）"时显式 `reset()`（批准过的偏离，见 T-009 报告）。
     pub(crate) fn open_page(&mut self) {
         self.used = Length::ZERO;
         self.has_content = false;
+        self.frag_lines = 0;
         self.fragment += 1;
     }
 
@@ -572,11 +586,140 @@ impl PageCursor {
         self.used += h;
     }
 
-    /// 页是否为空（= 旧实现的 `!page_has_block && frag_lines == 0`）。
+    /// 一个单位（行/表片/图/分隔线）放进本页后是否越出版心——**唯一分页判据**（§2.3）。
     ///
-    /// 语义逐字保留：两个条件都读，E-6 的简化（只看 `has_content`）属 T-009。
-    pub(crate) fn page_empty(&self) -> bool {
-        !self.has_content && self.frag_lines == 0
+    /// `has_content == false` 时恒为假：空页必须能放下第一个单位（版心连一行都放不下
+    /// 的输入由 `stack.rs` 的闸 1 在进循环前拒绝），这取代了旧 `page_empty` 的换页豁免。
+    pub(crate) fn overflows(&self, item_bottom: Length, content_height: Length) -> bool {
+        item_bottom > content_height && self.has_content
+    }
+
+    /// 本页是否已有**本块**的片段行（块收口时决定要不要加段后距）。
+    pub(crate) fn has_fragment_lines(&self) -> bool {
+        self.frag_lines > 0
+    }
+
+    /// 撤回 `n` 行：计划截断与片段记账必须**成对**做（§2.5 的"五项全还"里
+    /// `plan.truncate` 与 `frag_lines` 是同一笔账的两半）。
+    pub(crate) fn withdraw_lines(&mut self, n: usize) {
+        debug_assert!(n <= self.frag_lines, "撤回的行数不能超过本页片段行数");
+        self.frag_lines -= n;
+    }
+}
+
+/// 一页（准确说是"当前片段"）的可回滚状态快照（`engine-capability-spec.md` §2.5，T-009）。
+///
+/// 快照必须包含**全部五项**，少还一项就是 TD-23 那种"半回滚"：
+/// `plan` 截了、`frag_lines` 减了，但游标没退 → 下一轮把同样的行再放一遍 → 零进展。
+///
+/// 与 §2.5 签名的对应关系：T-008 把旧实现散落的 `cursor_y` 收进了 [`PageCursor::used`]，
+/// 所以 `cursor_y` 与 `pc` 是**同一份状态的两个视图**；本结构仍显式保留
+/// `cursor_y` 字段（§2.5 的快照字段集 + 后继 (b)"留本页"需要直接读它），
+/// 恢复时由 `pc` 一并还回去，并在 `restore` 里断言两者同源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PageMark {
+    /// `cursor_y`：已占用高度（= 快照时刻的 `pc.used`）
+    cursor_y: Length,
+    /// 分页游标（`used` / `has_content` / `frag_lines` / `fragment`）
+    pc: PageCursor,
+    /// 本片段起点（块内行号）
+    frag_start: usize,
+    /// `plan.len()`：回滚时 truncate 回这个长度（不截的话被撤回的行会在下页重复落页）
+    plan_len: usize,
+    /// 本块已排行数（块内行号）
+    bi: usize,
+}
+
+impl PageMark {
+    /// 在"行放不下、准备做分页决策"这一刻打快照。
+    pub(crate) fn new(pc: &PageCursor, plan_len: usize, frag_start: usize, bi: usize) -> Self {
+        Self {
+            cursor_y: pc.used,
+            pc: *pc,
+            plan_len,
+            frag_start,
+            bi,
+        }
+    }
+
+    /// **五项全还**：`plan.truncate(plan_len)`、`cursor_y`（经 `pc.used`）、`pc`、
+    /// `frag_start`、`bi`。调用方在这之后才能施加"退到 `at`"这一步（见
+    /// `layout/stack.rs::plan_placements`）。
+    ///
+    /// `P` 是计划项类型（pass 2 的 `Placement` 是 `stack.rs` 私有类型；本结构只关心
+    /// `plan.len()`，不需要知道元素类型——这也让 `PageMark` 不必反向依赖 stack 的私有类型）。
+    pub(crate) fn restore<P>(
+        self,
+        plan: &mut Vec<P>,
+        pc: &mut PageCursor,
+        frag_start: &mut usize,
+        bi: &mut usize,
+    ) {
+        plan.truncate(self.plan_len);
+        debug_assert_eq!(
+            self.cursor_y, self.pc.used,
+            "PageMark 的 cursor_y 必须与 pc.used 同源（T-008 已把两者收成一份状态）"
+        );
+        *pc = self.pc;
+        *frag_start = self.frag_start;
+        *bi = self.bi;
+    }
+}
+
+/// 每块允许的**撤回**次数上限（跨页累计）——T-009 的结构终止保证，§2.5 的"撤回额度"。
+///
+/// 取值依据（写死常量的理由，模板规格未定前不开放配置）：
+/// - **上界 1**：§2.5 原文"每个 (块, 页) 只允许撤回一次"的块级收紧版。E-6 的
+///   3 行块 / 2 行容量正是"撤回不产生进展"的最小反例：撤回一次后新页状态与上一页
+///   逐位相同（相同 `split_allowed` 裁决 + 相同容量），所以**第二次**撤回必然重复
+///   第一次，数学上不可能带来进展。额度 1 已足够覆盖所有正常的一让步（孤行下推 /
+///   寡行回拉各一次，且它们不会在同一块的同一片连续发生）。
+/// - 取 1 而不是 0：正常文档确实需要"整块下推一页"（`widow_orphan_trigger` 的寡行
+///   夹具、A4 样张的页边界），0 会把正常分页变成硬切。
+/// - 取 1 而不是更大：再大的额度只会把病态输入多拖几页才硬切，不改变可终止性，
+///   却扩大了"正常路径"与"硬切路径"的行为差。
+///
+/// 语义（**与 §2.5 字面的一处偏离，已批准**）：额度在**块**级跨页累计；
+/// `open_page()` 不清空它（清空 = E-6 无限退，见 [`PageCursor::open_page`] 的文档），
+/// 由 `plan_placements` 在**正常换页**（非撤回引起）时显式 [`RetreatBudget::reset`]。
+pub(crate) const RETREAT_BUDGET_PER_BLOCK: usize = 1;
+
+/// 撤回额度（§2.5）：本次排版里**当前块**还可以撤回几次。
+///
+/// 结构性终止判据：`plan_placements` 的每次循环要么让 `bi` 前进（落一行）、要么
+/// 消耗一次额度撤回、要么正常换页（随后必然能落行）。额度为常量且撤回不增加可行状态，
+/// 所以每个块的回退次数 ≤ [`RETREAT_BUDGET_PER_BLOCK`]，总循环步数 ≤
+/// `O(总行数 + 换页次数)`，不可能退化成旧实现的 65536 轮。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct RetreatBudget {
+    /// 已用次数（块级跨页累计）
+    used: usize,
+}
+
+impl RetreatBudget {
+    /// 新块：额度满格。
+    pub(crate) fn new() -> Self {
+        Self { used: 0 }
+    }
+
+    /// 正常换页（非撤回引起）：重新获得一次额度（§2.5 规则 1 的块级实现）。
+    pub(crate) fn reset(&mut self) {
+        self.used = 0;
+    }
+
+    /// 额度是否用尽。
+    pub(crate) fn exhausted(&self) -> bool {
+        self.used >= RETREAT_BUDGET_PER_BLOCK
+    }
+
+    /// 花一次额度；用尽时返回 `false`（调用方据此改走硬切兜底，**不再回退**）。
+    pub(crate) fn try_spend(&mut self) -> bool {
+        if self.exhausted() {
+            false
+        } else {
+            self.used += 1;
+            true
+        }
     }
 }
 

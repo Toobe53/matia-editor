@@ -79,8 +79,10 @@ matia-core/layout.rs	advance_block_tail	非契约
 matia-core/layout.rs	begin_block	非契约
 matia-core/layout.rs	content_height	契约
 matia-core/layout.rs	content_width	契约
+matia-core/layout.rs	exhausted	非契约
 matia-core/layout.rs	first_baseline	非契约
 matia-core/layout.rs	from_props	非契约
+matia-core/layout.rs	has_fragment_lines	非契约
 matia-core/layout.rs	heading_level	非契约
 matia-core/layout.rs	is_chapter_start_page	非契约
 matia-core/layout.rs	is_heading	非契约
@@ -93,7 +95,10 @@ matia-core/layout.rs	line_height	契约
 matia-core/layout.rs	line_pitch	非契约
 matia-core/layout.rs	line_pitch_at	非契约
 matia-core/layout.rs	new	非契约
+matia-core/layout.rs	new	非契约
+matia-core/layout.rs	new	非契约
 matia-core/layout.rs	open_page	非契约
+matia-core/layout.rs	overflows	非契约
 matia-core/layout.rs	page_empty	非契约
 matia-core/layout.rs	page_point	契约
 matia-core/layout.rs	paragraphs	非契约
@@ -101,10 +106,14 @@ matia-core/layout.rs	paragraphs_from_text	非契约
 matia-core/layout.rs	paragraphs_indexed	非契约
 matia-core/layout.rs	paragraphs_styled	非契约
 matia-core/layout.rs	place_line	非契约
+matia-core/layout.rs	reset	非契约
+matia-core/layout.rs	restore	非契约
 matia-core/layout.rs	slide_16x9	契约
 matia-core/layout.rs	style_for	非契约
 matia-core/layout.rs	style_from_kind	非契约
+matia-core/layout.rs	try_spend	非契约
 matia-core/layout.rs	validate	契约
+matia-core/layout.rs	withdraw_lines	非契约
 matia-core/layout/build.rs	build_blocks	非契约
 matia-core/layout/build.rs	build_flows	非契约
 matia-core/layout/build.rs	identity	非契约
