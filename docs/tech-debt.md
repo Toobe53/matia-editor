@@ -143,3 +143,31 @@
   中间那次断点若留下 1 行，只会把该行拉回本片段——已能保证不出现 1 行片段，
   但"页面利用率"不是最优（理论上可以让上一页多排一行）。
 - `table_split_allowed` / `float_area_ok` / `balance_columns` 仍未接线，各自等表格 / 浮动体 / 分栏。
+
+## TD-15（验证缺口，2026-12-12 lead 手测）
+
+**TD-01a 的孤寡行接线，我没能用生产路径证明它生效。**
+
+代码确实接了（`layout.rs:477,480` 调 `page::para_split_allowed`），
+`tools/dead-code-allowlist.txt` 里的 TD-01 那一行也删了（死代码门验证它被调用），
+测试 `test_fragments_have_no_widow_or_orphan` 也绿。
+
+但我做的**负控制**没能区分"规则未触发"和"规则失效"：
+
+```bash
+# 造 4 段 × 16 行（必然跨页），对比 WIDOW/ORPHAN = 2 与 = 0 的输出
+matia typeset /tmp/wo_xl.txt --outdir /tmp/xA     # widow=2
+# 临时改 const WIDOW_LINES=0 / ORPHAN_LINES=0
+matia typeset /tmp/wo_xl.txt --outdir /tmp/xB     # widow=0
+cmp /tmp/xA/wo_xl.pdf /tmp/xB/wo_xl.pdf           # → 相同
+```
+
+两者字节相同。可能是：① 这 4 个块的断点恰好都没落在 `at<2` 或 `total-at<2`；
+② 规则在某条分支上不生效。**无法从外部区分。**
+
+**要做的事**：造一个**必然触发**的夹具——精确控制版心高度使断点落在 1 行处
+（如 `content_height` 恰好 = 41×行高 + 半行，使某块的断点落在第 1 行后），
+断言"改前该块被拆成 1 行 + 15 行（孤行），改后整块下移"。
+
+**教训**（与 A-15 同源）：**测试变绿不等于规则可达**。门禁夹具必须能构造出触发条件，
+否则它和"永远绿的门"没有区别。
