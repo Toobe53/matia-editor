@@ -78,5 +78,30 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), n, "命令 ID 必须唯一");
+
+        // 内容断言 1：title_key 必须由 id 派生（`{id}.title`）。
+        // 只比唯一性的话，把 230 条全改成 cmd0001…cmd0230 也照样能过。
+        for c in registry() {
+            assert_eq!(
+                c.title_key,
+                format!("{}.title", c.id),
+                "title_key 必须跟随 id，否则 i18n 会取不到标题"
+            );
+        }
+        // 内容断言 2：ID 的形状由 GROUPS 契约（开发文档 §12.3）决定——期望值来自常量表，
+        // 不来自 registry() 的返回值。
+        let ordered: Vec<&str> = registry().iter().map(|c| c.id).collect();
+        assert_eq!(
+            ordered.first().copied(),
+            Some("file.cmd00"),
+            "首条命令必须是 file 组第 0 条"
+        );
+        let (last_group, last_n) = GROUPS[GROUPS.len() - 1];
+        let want_last = format!("{last_group}.cmd{:02}", last_n - 1);
+        assert_eq!(
+            ordered.last().map(|s| s.to_string()).as_deref(),
+            Some(want_last.as_str()),
+            "末条命令必须是最后一个分组的最后一条"
+        );
     }
 }

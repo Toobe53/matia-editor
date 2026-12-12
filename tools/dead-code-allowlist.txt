@@ -29,7 +29,6 @@ undo_human           TD-05 由壳层调用的撤销入口（FFI/egui 侧接线�
 redo_human           TD-05 同上
 peek_human           TD-05 同上
 is_rtl               TD-05 i18n 能力查询，由 UI 调用
-within_ratio         TD-05 容差判定工具，由布局校准调用
 
 # --- TD-06 presenter 撤销的 AI 通道与事务：由 AI 面板调用，仓内无调用者是预期 ---
 undo_ai              TD-06 AI 撤销通道，由 AI 面板接线（PRD D36）
@@ -40,4 +39,3 @@ apply_txn            TD-06 patch 事务应用，由 presenter 命令处理器调
 
 # --- TD-07 单页 SVG 与测试辅助：单页导出由多页入口内部使用/测试直接调用 ---
 page_to_svg          TD-07 单页 SVG 导出（多页入口复用其 page_body；单页 API 供 M1 图表导出）
-emergency_breaks     TD-07 无断点兜底（已由 layout 调用；检测器按名称误报，见下）

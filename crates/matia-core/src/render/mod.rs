@@ -6,6 +6,8 @@
 pub mod html;
 /// 多页 PDF 写出（字形轮廓）。
 pub mod pdf;
+/// PDF 文本层（不可见 Type3 + ToUnicode）。
+pub mod pdf_text;
 /// 导出器注册表（唯一扩展点）。
 pub mod registry;
 pub mod svg;

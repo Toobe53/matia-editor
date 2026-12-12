@@ -149,7 +149,7 @@ impl Prefixes {
 }
 
 /// 断点之后那一行的起始项：若断在胶上，胶被丢弃（TeX 行为）。
-fn line_start(items: &[Item], break_item: usize) -> usize {
+pub(crate) fn line_start(items: &[Item], break_item: usize) -> usize {
     match items.get(break_item) {
         Some(Item::Glue { .. }) => break_item + 1,
         _ => break_item,
@@ -175,23 +175,125 @@ fn flagged_of(items: &[Item], i: usize) -> bool {
     matches!(items[i], Item::Penalty { flagged: true, .. })
 }
 
-/// 带渐进宽容度的断行：3000 → 6000 → 20000 → 不限。
+/// 行宽误差容差（千分比）：非末行必须把行填到版心的 0.5% 以内。
 ///
-/// 用于"短段落在宽栏里 ratio 过大"的场景（如一行标题占不满版心）。
-pub fn break_items_tolerant(items: &[Item], width: Length, tolerance: i32) -> Vec<Break> {
-    let mut last = Vec::new();
+/// 这是 ADR-0012 的排版不变量之一，也是 `Length::within_ratio` 的唯一现实调用点：
+/// 断行解只有在**每一条非末行都收敛**时才算可用。
+pub const LINE_WIDTH_TOL_PER_MILLE: i32 = 5;
+
+/// 带渐进宽容度 **且带收敛判据** 的断行：3000 → 6000 → 20000 → 不限。
+///
+/// 旧实现只判"能否排完"（`break_items` 非空即接受），于是"排得松得离谱"的解也算成功；
+/// 现在多一条：若存在**有可伸量却没填到版心 0.5%**的非末行，视为未收敛，换更宽的宽容度重排。
+/// 超长词被硬切开的那一行没有可伸量（物理上填不满），不算未收敛。
+///
+/// 返回第一个收敛解；都不收敛时返回第一个可行解（排版不该因为"不够漂亮"而丢内容）。
+pub fn break_items_converged(items: &[Item], width: Length, tolerance: i32) -> Vec<Break> {
+    let mut first: Option<Vec<Break>> = None;
     for tol in [
         tolerance,
         tolerance.max(6_000),
         tolerance.max(20_000),
         i32::MAX / 2,
     ] {
-        last = break_items(items, width, tol);
-        if !last.is_empty() {
-            return last;
+        let cand = break_items(items, width, tol);
+        if cand.is_empty() {
+            continue;
+        }
+        if lines_converged(items, &cand, width) {
+            return cand;
+        }
+        if first.is_none() {
+            first = Some(cand);
         }
     }
-    last
+    first.unwrap_or_default()
+}
+
+/// 收敛判据：每个非末行要么没有可伸量，要么实现宽度落在 `width` 的 0.5% 内。
+fn lines_converged(items: &[Item], breaks: &[Break], width: Length) -> bool {
+    (0..breaks.len()).all(|i| {
+        let m = line_metrics(items, breaks, i);
+        i + 1 == breaks.len()
+            || m.stretch == Length::ZERO
+            || m.realized.within_ratio(width, LINE_WIDTH_TOL_PER_MILLE)
+    })
+}
+
+/// 一行在给定断点序列下的度量。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineMetrics {
+    /// 自然宽度（胶取自然宽）
+    pub natural: Length,
+    /// 本行胶的总可伸量（0 = 不可两端对齐，例如超长词被硬切开）
+    pub stretch: Length,
+    /// 按断点记录的伸缩比实现后的宽度；末行不伸缩，等于 `natural`
+    pub realized: Length,
+}
+
+/// 计算第 `i` 个断点所结束的那一行的度量。
+///
+/// `i + 1 == breaks.len()` 视为段末最后一行：TeX 的 `\parfillskip` 给末行无限可伸量，
+/// 所以末行**不做两端对齐**，实现宽 = 自然宽。
+pub fn line_metrics(items: &[Item], breaks: &[Break], i: usize) -> LineMetrics {
+    let Some(b) = breaks.get(i) else {
+        return LineMetrics {
+            natural: Length::ZERO,
+            stretch: Length::ZERO,
+            realized: Length::ZERO,
+        };
+    };
+    let from = match i {
+        0 => line_start(items, 0),
+        _ => line_start(items, breaks[i - 1].item),
+    };
+    let (natural, stretch, shrink) = measure(items, from, b.item);
+    let realized = if i + 1 == breaks.len() {
+        natural
+    } else {
+        adjust(natural, stretch, shrink, b.ratio_permille)
+    };
+    LineMetrics {
+        natural,
+        stretch,
+        realized,
+    }
+}
+
+/// 把一个宽度按伸缩比调整（定点：正比用可伸量，负比用可缩量）。
+///
+/// 行级的"实现宽度"与胶级的"实现宽度"用同一口径，保证字形位置之和 == 行宽。
+pub fn adjust(natural: Length, stretch: Length, shrink: Length, ratio_permille: i32) -> Length {
+    let basis = if ratio_permille >= 0 {
+        stretch.0 as i64
+    } else {
+        shrink.0 as i64
+    };
+    let delta = basis.saturating_mul(ratio_permille as i64) / 1000;
+    let total = natural.0 as i64 + delta;
+    Length(total.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+}
+
+/// 一段项区间的 `(自然宽, 可伸量, 可缩量)`。
+fn measure(items: &[Item], from: usize, to: usize) -> (Length, Length, Length) {
+    let (mut w, mut s, mut h) = (0i64, 0i64, 0i64);
+    for it in items.get(from..to).unwrap_or(&[]) {
+        match *it {
+            Item::Box { width } => w += width.0 as i64,
+            Item::Glue {
+                width,
+                stretch,
+                shrink,
+            } => {
+                w += width.0 as i64;
+                s += stretch.0 as i64;
+                h += shrink.0 as i64;
+            }
+            Item::Penalty { width, .. } => w += width.0 as i64,
+        }
+    }
+    let c = |v: i64| Length(v.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
+    (c(w), c(s), c(h))
 }
 
 /// Knuth-Plass 主循环：返回最优断点序列；走不到文末则返回空（交由上层应急处理）。

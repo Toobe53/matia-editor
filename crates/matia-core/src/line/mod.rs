@@ -8,7 +8,7 @@
 pub mod kp;
 
 use crate::geom::Length;
-use kp::{Break, Item, INF_PENALTY};
+use kp::{Item, INF_PENALTY};
 
 /// 行首禁则字符（不能出现在行首）。
 pub const FORBIDDEN_HEAD: &str = "，。、；：？！）〕］｝〉》」』】”’%‰℃・～…—,.;:?!)]}>";
@@ -26,7 +26,7 @@ pub fn is_tail_forbidden(c: char) -> bool {
 }
 
 /// 是否为汉字（CJK 统一表意文字基本区）。
-pub fn is_han(c: char) -> bool {
+pub(crate) fn is_han(c: char) -> bool {
     matches!(c as u32,
         0x3400..=0x4DBF   | // CJK 扩展 A
         0x4E00..=0x9FFF   | // 基本区
@@ -38,7 +38,7 @@ pub fn is_han(c: char) -> bool {
 }
 
 /// 是否为拉丁字母或数字。
-pub fn is_latin_or_digit(c: char) -> bool {
+pub(crate) fn is_latin_or_digit(c: char) -> bool {
     c.is_ascii_alphanumeric()
 }
 
@@ -48,7 +48,7 @@ fn is_fullwidth_punct(c: char) -> bool {
 }
 
 /// 两个相邻字符之间应插入的间距（0.25em 规则）。
-pub fn between_gap(prev: char, next: char, em: Length) -> Length {
+pub(crate) fn between_gap(prev: char, next: char, em: Length) -> Length {
     let mixed =
         (is_han(prev) && is_latin_or_digit(next)) || (is_latin_or_digit(prev) && is_han(next));
     if mixed {
@@ -87,8 +87,105 @@ pub struct LineSpan {
     pub end: usize,
     /// 该行自然宽度（未拉伸）。
     pub width: Length,
+    /// 该行胶的总可伸量（0 = 物理上不可两端对齐，例如超长词被硬切开）。
+    pub stretch: Length,
+    /// 按断行伸缩比实现后的宽度；段末最后一行不伸缩，等于 `width`。
+    pub justified: Length,
     /// 该行 badness（0 = 完美；越大越难看）。
     pub badness: i64,
+}
+
+/// 一个排版字符：字形层的最小单元（**空白不是 token**，它只贡献一根胶）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Token {
+    /// 原始字符（文本层按它写 ToUnicode，不必反查 cmap）
+    pub ch: char,
+    /// 字体字形号；`line/` 不认识字体，由调用方回填（0 = 未解析）
+    pub gid: u32,
+    /// 步进
+    pub adv: Length,
+    /// 字号
+    pub size: Length,
+}
+
+/// 把文本切成"KP 项序列 + 字形 token"——**唯一的** tokenizer，禁则在此落地。
+///
+/// 调用方（layout）依赖这三条约定，缺一条都无法把断点映射回字形：
+/// 1. **每个 token 恰好对应一个 `Item::Box`**，且顺序一致 → 按序消费即可；
+/// 2. 空白**不是** token：它产生一根 `Glue`（可断/可伸/可缩），所以行尾空白不留位；
+/// 3. 断点合法性在 token 层判定：行首禁则字符**前**、行尾禁则字符**后**放
+///    `Penalty{cost: INF_PENALTY}`（禁断）；合法断点放 `Glue`，自然宽取
+///    [`between_gap`]（中西文之间 0.25em，其余 0）。
+///
+/// `measure` 返回 `None` 表示该字缺字（cmap 未覆盖）：整字跳过、不产盒子，
+/// 也不影响前后字符的断点关系（M1 由字体回退链处理，PRD §9.4）。
+/// `available` 是断行带宽；超宽词的预切由 `kp::emergency_breaks` 兜底。
+pub fn tokenize_items(
+    text: &str,
+    em: Length,
+    available: Length,
+    measure: &mut dyn FnMut(char) -> Option<Length>,
+) -> (Vec<Item>, Vec<Token>) {
+    // 带宽为 0 时 KP 会退化成"每项一行"，属于调用方的错，不该静默产出怪版面
+    debug_assert!(available.milli() > 0, "断行带宽必须 > 0");
+
+    let mut items: Vec<Item> = Vec::with_capacity(text.len() * 2 + 2);
+    let mut tokens: Vec<Token> = Vec::with_capacity(text.len());
+    let mut prev: Option<char> = None;
+
+    for c in text.chars() {
+        if c.is_whitespace() {
+            // 空白：一根可断可伸的胶（TeX 里空格本来就是 glue）
+            items.push(Item::Glue {
+                width: Length::from_em_per_mille(em, 250),
+                stretch: Length::from_em_per_mille(em, 500),
+                shrink: Length::from_em_per_mille(em, 100),
+            });
+            prev = None; // 空白两侧不再叠中西文间距
+            continue;
+        }
+        let Some(adv) = measure(c) else {
+            continue; // 缺字：跳过，且不改 prev（断点关系仍按可见字符算）
+        };
+        if let Some(p) = prev {
+            let gap = between_gap(p, c, em);
+            if is_tail_forbidden(p) || is_head_forbidden(c) {
+                // 禁则：此处不得断行——行首禁则不会被顶到行首，行尾禁则不会被留在行尾
+                items.push(Item::Penalty {
+                    width: gap,
+                    cost: INF_PENALTY,
+                    flagged: false,
+                });
+            } else {
+                items.push(Item::Glue {
+                    width: gap,
+                    stretch: Length::from_em_per_mille(em, 500),
+                    shrink: Length::ZERO,
+                });
+            }
+        }
+        items.push(Item::Box { width: adv });
+        tokens.push(Token {
+            ch: c,
+            gid: 0,
+            adv,
+            size: em,
+        });
+        prev = Some(c);
+    }
+
+    // 段末强制断点：末行据此识别（\parfillskip）
+    items.push(Item::Glue {
+        width: Length::ZERO,
+        stretch: Length::ZERO,
+        shrink: Length::ZERO,
+    });
+    items.push(Item::Penalty {
+        width: Length::ZERO,
+        cost: -INF_PENALTY,
+        flagged: false,
+    });
+    (items, tokens)
 }
 
 /// 拉丁字符的近似宽度（无真实字体度量时的占位：0.5em/字符）。
@@ -147,18 +244,47 @@ fn tokenize(text: &str, em: Length, available: Length) -> (Vec<Item>, Vec<usize>
             continue;
         }
         if c.is_whitespace() {
-            // 空格：自然宽 0.25em，可伸 0.5em，可缩 0.1em
+            // 整段空白一次并入（相邻胶语义上等价于一根更宽的胶）。
+            // 断点合法性看**空白两侧的非空白字符**：行首禁则不能被空白顶到行首，
+            // 行尾禁则也不能被空白留在行尾。不合法时在胶后插一个禁止断点的惩罚——
+            // 胶的宽度/伸缩量保留，只是此处不得断行。
+            let start = i;
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+            let n = (i - start) as i32;
+            let prev = chars[..start]
+                .iter()
+                .rev()
+                .copied()
+                .find(|c| !c.is_whitespace());
+            let next = chars.get(i).copied();
             push(
                 &mut items,
                 &mut char_at,
                 Item::Glue {
-                    width: Length::from_em_per_mille(em, 250),
-                    stretch: Length::from_em_per_mille(em, 500),
-                    shrink: Length::from_em_per_mille(em, 100),
+                    width: Length::from_em_per_mille(em, 250 * n),
+                    stretch: Length::from_em_per_mille(em, 500 * n),
+                    shrink: Length::from_em_per_mille(em, 100 * n),
                 },
-                i,
+                start,
             );
-            i += 1;
+            let breakable = match (prev, next) {
+                (Some(p), Some(nx)) => !is_head_forbidden(nx) && !is_tail_forbidden(p),
+                _ => false,
+            };
+            if !breakable {
+                push(
+                    &mut items,
+                    &mut char_at,
+                    Item::Penalty {
+                        width: Length::ZERO,
+                        cost: INF_PENALTY,
+                        flagged: false,
+                    },
+                    i,
+                );
+            }
             continue;
         }
         if is_han(c) || is_fullwidth_punct(c) {
@@ -242,7 +368,27 @@ fn tokenize(text: &str, em: Length, available: Length) -> (Vec<Item>, Vec<usize>
         } else {
             let mut off = 0usize;
             while off < len {
-                let take = max_chars.min(len - off);
+                // 禁则：硬切点也不能把行尾禁则留在行尾、或把行首禁则顶到行首。
+                // 优先偏离最近的合法切点（切点多在词的内部，偏差 ≤ 几个字符）。
+                let ok_cut = |t: usize| -> bool {
+                    if t == 0 || t > len - off {
+                        return false;
+                    }
+                    let last = chars[start + off + t - 1];
+                    let nxt = chars.get(start + off + t).copied();
+                    !is_tail_forbidden(last) && !nxt.map(is_head_forbidden).unwrap_or(false)
+                };
+                let want = max_chars.min(len - off);
+                let take = if ok_cut(want) {
+                    want
+                } else {
+                    // 词内找不到合法切点（极端：整段都是禁则标点）→ 吃掉整词余量。
+                    // 词的右边界由 tokenizer 的禁则惩罚把关，不会把行首禁则顶到行首。
+                    (1..=len - off)
+                        .filter(|t| ok_cut(*t))
+                        .min_by_key(|t| (t.abs_diff(want), *t))
+                        .unwrap_or(len - off)
+                };
                 let w = Length(per_char as i32 * take as i32);
                 push(
                     &mut items,
@@ -292,21 +438,10 @@ fn tokenize(text: &str, em: Length, available: Length) -> (Vec<Item>, Vec<usize>
     (items, char_at)
 }
 
-fn item_width(items: &[Item], from: usize, to: usize) -> Length {
-    let mut w = Length::ZERO;
-    for it in &items[from..to] {
-        match *it {
-            Item::Box { width } => w += width,
-            Item::Glue { width, .. } => w += width,
-            Item::Penalty { width, .. } => w += width,
-        }
-    }
-    w
-}
-
 /// 用 Knuth-Plass 断行（替代原贪心实现）。
 ///
 /// `tolerance_permille` 为允许的最大拉伸比（3000 ≈ TeX 宽松档）。
+/// 收敛判据（非末行必须填到可用宽度 0.5% 内）在 [`kp::break_items_converged`] 里执行。
 pub fn break_paragraph_with_tolerance(
     text: &str,
     available: Length,
@@ -314,28 +449,14 @@ pub fn break_paragraph_with_tolerance(
     tolerance_permille: i32,
 ) -> Vec<LineSpan> {
     let (items, char_at) = tokenize(text, em, available);
-    // 渐进放宽：先按目标宽容度求最优解；排不下就逐步放宽（TeX 也做两遍扫描）
-    let ladder = [
-        tolerance_permille,
-        tolerance_permille.max(6_000),
-        tolerance_permille.max(20_000),
-        i32::MAX / 2,
-    ];
-    let mut breaks: Vec<Break> = Vec::new();
-    for tol in ladder {
-        breaks = kp::break_items(&items, available, tol);
-        if !breaks.is_empty() {
-            break;
-        }
-    }
+    let breaks = kp::break_items_converged(&items, available, tolerance_permille);
     if breaks.is_empty() {
         // 应急断行：单个不可断词宽于整行时，按字符硬切（确定性、不会死循环）
         return emergency_break(text, available, em);
     }
     let mut out = Vec::new();
     let mut from_char = 0usize;
-    let mut from_item = 0usize;
-    for b in breaks {
+    for (i, b) in breaks.iter().enumerate() {
         let end_char = char_at
             .get(b.item)
             .copied()
@@ -343,20 +464,48 @@ pub fn break_paragraph_with_tolerance(
         if end_char <= from_char {
             continue;
         }
-        let w = item_width(&items, from_item, b.item);
+        let m = kp::line_metrics(&items, &breaks, i);
         out.push(LineSpan {
             start: from_char,
             end: end_char,
-            width: w,
+            width: m.natural,
+            stretch: m.stretch,
+            justified: m.realized,
             badness: b.badness,
         });
         from_char = end_char;
-        from_item = b.item;
     }
     out
 }
 
+/// 在 `start` 之后找一个**合法**切点，最接近 `want`。
+///
+/// 禁则优先于行宽：先往前收（宁可这一行短），收不进去再往后放（宁可这一行超宽）。
+/// 排版史上这是唯一正确的取舍——把「）」顶到行首比让一行超宽难看得多。
+fn legal_cut(chars: &[char], start: usize, want: usize) -> usize {
+    let n = chars.len();
+    let bad = |e: usize| e < n && (is_head_forbidden(chars[e]) || is_tail_forbidden(chars[e - 1]));
+    if !bad(want) {
+        return want;
+    }
+    let mut back = want;
+    while back > start + 1 && bad(back) {
+        back -= 1;
+    }
+    if !bad(back) {
+        return back;
+    }
+    let mut fwd = want + 1;
+    while fwd < n && bad(fwd) {
+        fwd += 1;
+    }
+    fwd // 走到文末（fwd == n）时整段收口，不再受禁则约束
+}
+
 /// 应急断行：按字符硬切（只在正常断行完全失败时使用）。
+///
+/// 硬切同样遵守禁则（见 [`legal_cut`]）；切点若收不进去就往后放，
+/// 因此应急行的宽度可能超过版心——那是有意的取舍，不是 bug。
 fn emergency_break(text: &str, available: Length, em: Length) -> Vec<LineSpan> {
     let chars: Vec<char> = text.chars().collect();
     let per = em.0.max(1);
@@ -364,11 +513,14 @@ fn emergency_break(text: &str, available: Length, em: Length) -> Vec<LineSpan> {
     let mut out = Vec::new();
     let mut start = 0usize;
     while start < chars.len() {
-        let end = (start + per_line).min(chars.len());
+        let end = legal_cut(&chars, start, (start + per_line).min(chars.len()));
+        let w = Length(per * (end - start) as i32);
         out.push(LineSpan {
             start,
             end,
-            width: Length(per * (end - start) as i32),
+            width: w,
+            stretch: Length::ZERO,
+            justified: w,
             badness: 10_000,
         });
         start = end;
@@ -446,10 +598,24 @@ mod tests {
         let avail = Length::from_pt(80);
         let spans = break_paragraph(text, avail, em10());
         assert!(spans.len() >= 2);
-        for s in &spans {
-            // 每行自然宽度不得超过可用宽度的 105%（允许挤压/断点惩罚带来的少量余量）
-            assert!(s.width.0 <= avail.0 * 105 / 100, "行宽超限: {:?}", s);
+        // 契约：**非末行**两端对齐后必须落在版心 0.5% 内（ADR-0012，容差 5‰）。
+        // 末行有 \parfillskip，不参与；没有可伸量的行（超长词硬切）物理上填不满，也不参与。
+        let mut checked = 0usize;
+        for (i, s) in spans.iter().enumerate() {
+            if i + 1 == spans.len() || s.stretch == Length::ZERO {
+                continue;
+            }
+            assert!(
+                s.justified
+                    .within_ratio(avail, kp::LINE_WIDTH_TOL_PER_MILLE),
+                "第 {i} 行实现宽度 {:?} 偏离版心 {:?} 超过 0.5%：{:?}",
+                s.justified,
+                avail,
+                s
+            );
+            checked += 1;
         }
+        assert!(checked >= 1, "样张必须至少有一条受行宽契约约束的中间行");
     }
 
     #[test]
@@ -486,6 +652,90 @@ mod tests {
             .unwrap_or(0);
         // TeX 意义上 badness=200 已相当难看；KP 在可断点充足时应明显更低
         assert!(worst < 2000, "最优断行的最大 badness 过高: {worst}");
+        // 内容断言：每行都必须断在**词边界**上（下一个字符必须是空格），行尾也不许挂空格。
+        // 期望值来自源文本，不来自 break_paragraph 自己；劈开英文词的 bug 会在这里被抓到。
+        let chars: Vec<char> = text.chars().collect();
+        for (i, s) in spans.iter().enumerate() {
+            if i + 1 == spans.len() {
+                break;
+            }
+            assert_eq!(
+                chars.get(s.end).copied(),
+                Some(' '),
+                "第 {i} 行断点必须落在空格上（不得劈开英文词）"
+            );
+            assert_ne!(chars[s.end - 1], ' ', "第 {i} 行行尾不得挂空格");
+        }
+    }
+
+    #[test]
+    fn test_line_tokenize_items_boxes_match_tokens_and_kinsoku() {
+        // T4：统一 tokenizer 的三条约定（Box↔token 一对一、空白不入 token、禁则在此落地）
+        let em = Length::from_pt(10);
+        // 字体度量的替身：拉丁 A 宽 0.7em，其余 1em
+        let mut measure = |c: char| -> Option<Length> {
+            Some(if c == 'A' {
+                Length::from_milli(7_000)
+            } else {
+                em
+            })
+        };
+        let (items, tokens) = tokenize_items("中A，文 x", em, Length::from_pt(40), &mut measure);
+
+        // 1) 每个 token 恰好一个 Box，且顺序一致（layout 靠这条把断点映射回字形）
+        let boxes: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| matches!(it, Item::Box { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(boxes.len(), tokens.len(), "Box 数必须等于 token 数");
+        assert_eq!(
+            tokens.iter().map(|t| t.ch).collect::<String>(),
+            "中A，文x",
+            "空白不得成为 token（它只贡献胶）"
+        );
+        assert_eq!(
+            tokens[1].adv,
+            Length::from_milli(7_000),
+            "步进必须来自 measure"
+        );
+        assert_eq!(tokens[0].gid, 0, "字形号由调用方回填");
+
+        // 2) 中西文之间插 0.25em 胶（between_gap 落地）
+        let between = items[boxes[1] - 1];
+        assert!(
+            matches!(between, Item::Glue { width, .. } if width == Length::from_milli(2_500)),
+            "「中」与「A」之间必须是 0.25em 胶：{between:?}"
+        );
+
+        // 3) 行首禁则字符前必须是禁止断点的惩罚（「，」不会被顶到行首）
+        let before_comma = items[boxes[2] - 1];
+        assert!(
+            matches!(before_comma, Item::Penalty { cost, .. } if cost >= INF_PENALTY),
+            "「，」之前必须是禁断惩罚点：{before_comma:?}"
+        );
+
+        // 4) 行尾禁则字符后必须是禁止断点的惩罚（「（」不会留在行尾）
+        let (items2, tokens2) = tokenize_items("中（文", em, Length::from_pt(40), &mut measure);
+        assert_eq!(tokens2.len(), 3, "三个可见字");
+        let boxes2: Vec<usize> = items2
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| matches!(it, Item::Box { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(boxes2.len(), 3, "Box 数必须等于 token 数");
+        let after_paren = items2[boxes2[1] + 1];
+        assert!(
+            matches!(after_paren, Item::Penalty { cost, .. } if cost >= INF_PENALTY),
+            "「（」之后必须是禁断惩罚点：{after_paren:?}"
+        );
+        // 段末强制断点：末项是 -INF 惩罚点（末行据此识别 parfillskip）
+        assert!(
+            matches!(items2.last(), Some(Item::Penalty { cost, .. }) if *cost <= -INF_PENALTY),
+            "必须以段末强制断点收尾"
+        );
     }
 
     #[test]

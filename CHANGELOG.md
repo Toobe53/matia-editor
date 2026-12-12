@@ -29,9 +29,36 @@
 - 13 条 ADR、开发手册（入门/日常）、架构图（Mermaid + ASCII）、开发规范（13 组正反例）
 
 ### Changed
+- **两端对齐落地**（STD-T19）：`layout` 的行内定位改成 item 驱动，非末行把缺口按
+  `Break.ratio_permille` 精确摊到每个胶上（累计取整，望远镜式收和）；末行 parfillskip 不拉伸，
+  单字行无可伸量不拉伸。G6 实测行宽误差 **0‰**（阈值 5‰）
+- **行高改用字体度量**（STD-T16）：新增 `outline::vertical_metrics(font, size)`（hhea，
+  量化为 1/1000pt）与 `layout::{line_pitch, first_baseline}`；行距 =
+  `max(line_height_permille×size, ascent+descent)`，首基线含行距上半份，分页判据改为
+  `baseline + descent ≤ 版心高`
+- **基线网格**（STD-T17）：`page::Grid { pitch, origin }` 与 `snap_up/baseline/lines_for/is_on_grid`；
+  `Page` 新增 `grid` 字段，页内所有基线落在 `origin + k·pitch`，步长取正文/标题行距的 gcd
+  （A4：15750/27000 → 2250，正文 7 行、标题 12 行）
+- **统一 tokenizer**（STD-T18）：`line::tokenize_items(text, em, available, &mut measure)`
+  → `(Vec<Item>, Vec<Token>)`；禁则在 token 层落地（行首禁则前、行尾禁则后放 `Penalty{INF}`），
+  中西文之间插 `between_gap`；`layout` 自建的 40 行 item 构造与 `prefix_glyphs` 映射已删除
+- `layout::Page` 结构变更（新增 `grid`）：构造点只在 `layout` 内部，外部只读
 - `panic` 策略：`abort` → `unwind` + 分离调试符号（ADR-0009）
 - FFI 帧协议：全局静态量 → 按 handle 隔离（ADR-0010）
 - 命令表从"每次调用泄漏"改为 `OnceLock` 单次初始化
+- **公开面收窄第一批**（开发文档 §32 R1）：8 个既不在 §26 契约表、又无 crate 外调用者的
+  `pub fn` 降为 `pub(crate) fn`——`line::{is_han,is_latin_or_digit,between_gap}`、
+  `layout::layout_blocks_at`、`outline::{to_svg_path,to_pdf_ops}`、
+  `error::{Code::category_key,MatiaError::new}`。判据是编译器而非人工数数：
+  先把所有 core `pub fn` 一次性降级，`cargo build` 的 `E0603`/`E0624` 报错位置就是
+  "仍有 crate 外调用者"的完整清单，`dead_code` 报错位置就是"谁都不引用"的清单
+- **新增门面 `facade`**（§32 R1/R2）：`LayoutEngine` / `DocumentCodec` 两个 `Send + Sync`
+  trait，方法**全部带默认实现**（新增方法不破坏实现者），默认实现与现有自由函数同源
+  （`test_facade_default_impl_equals_free_function` 钉死）；迁移步骤与两个 minor 的
+  废弃窗口见 `docs/dev/api-narrowing-plan.md`
+
+### Deprecated
+- （空）自由函数的 `#[deprecated]` 从计划的 S3 阶段起按 §30 的两 minor 窗口逐项打标
 
 ### Fixed
 - zip 解析器在畸形输入上 panic（20 处裸索引）

@@ -103,3 +103,27 @@ jobs:
         run: |
           printf 'layout_b1_ms=1820\nline_1000_ms=740\nexport_pdf_ms=6400\nmem_peak_mb=612\n' > out/bench.env
           ./target/debug/matia-cli bench-check out/bench.env
+
+  # 排版不变量熔断门（ADR-0012）。判据：非末行行宽误差 ≤ 0.5%、禁则违规 == 0、
+  # 块内行数 ≥ 物理最少行数、PDF 有 /Font 与 /ToUnicode。
+  #
+  # 这条现在是**约定的红**：PDF 文本层（Type3 + ToUnicode）落地前 /Font 数为 0。
+  # 因此它不挂在 test job 的 `cargo test --workspace` 里（测试是 #[ignore]），而是独立 job；
+  # **不得**加 `|| true` / `continue-on-error` ——红了就是要有人去修，不是要有人去静音。
+  # 转绿条件：字体子集/文本层落地（TD-08）→ 本 job 自动通过。
+  g6:
+    name: G6 排版熔断（行宽 / 禁则 / 文本层）
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92.0
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: 拉样张字体（缺字体 G6 必须红，不允许静默跳过）
+        run: bash tools/fetch-fonts.sh
+      - name: 字体存在性硬断言
+        run: test -s assets/fonts/SourceHanSerifSC-Regular.otf
+      - name: G6 排版不变量
+        run: bash tools/gate-g6-typeset.sh

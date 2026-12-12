@@ -13,18 +13,29 @@ use std::sync::Mutex;
 #[derive(Debug)]
 #[repr(C)]
 pub struct FrameView {
+    /// 结构体版本（壳层启动时比对，不匹配即拒绝）
+    pub abi: u32,
+    /// 像素格式：0 = RGBA8，1 = BGRA8（预乘）
+    pub format: u32,
     /// 帧序号（每帧递增，u64 不会回绕）
     pub seq: u64,
     /// 宽（px）
     pub width: u32,
     /// 高（px）
     pub height: u32,
-    /// 数据长度（字节）
-    pub len: usize,
+    /// 行步长（字节，= width × 4，由 Rust 决定，壳层只读）
+    pub stride: u32,
+    /// 数据长度（字节，**u64 定宽**：usize 在 32/64 位宽度不同，不能跨语言）
+    pub len: u64,
+    /// 像素数据指针，有效长度 = len；仅在 `matia_release_frame` 之前有效
+    pub data: *mut u8,
 }
 
-/// 返回码。
-#[repr(C)]
+/// 当前 ABI 版本（壳层必须比对）
+pub const MATIA_ABI_VERSION: u32 = 1;
+
+/// 返回码（`repr(i32)`：枚举在 C 里的宽度依实现而定，必须钉死）。
+#[repr(i32)]
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status {
     /// 成功
@@ -37,6 +48,8 @@ pub enum Status {
 
 struct State {
     borrowed: Option<Box<FrameView>>,
+    /// 与 borrowed 生命周期绑定的像素缓冲（**FrameView.data 指向它**）
+    pixels: Vec<u8>,
     seq: u64,
 }
 
@@ -54,6 +67,7 @@ pub unsafe extern "C" fn matia_open(_ptr: *const u8, _len: usize) -> *mut MatiaH
     let h = Box::new(MatiaHandle {
         state: Mutex::new(State {
             borrowed: None,
+            pixels: Vec::new(),
             seq: 0,
         }),
     });
@@ -70,6 +84,17 @@ pub unsafe extern "C" fn matia_free(h: *mut MatiaHandle) -> Status {
         return Status::Invalid;
     }
     // SAFETY: 调用方保证 h 由 matia_open 产生且只释放一次。
+    // 借出中的帧必须先归还，否则壳层手里的 data 指针会变悬垂。
+    {
+        let handle = unsafe { &*h };
+        if let Ok(st) = handle.state.lock() {
+            if st.borrowed.is_some() {
+                return Status::FrameNotReleased;
+            }
+        } else {
+            return Status::Invalid;
+        }
+    }
     drop(unsafe { Box::from_raw(h) });
     Status::Ok
 }
@@ -108,13 +133,22 @@ pub unsafe extern "C" fn matia_acquire_frame(
         return std::ptr::null();
     }
     st.seq = st.seq.wrapping_add(1);
+    // **先分配像素缓冲再交出指针**：FrameView 只有 40 字节，
+    // 旧实现只 Box 了结构体却声称 len = w*h*4，壳层按 len 读会越界 ~4.9MB。
+    let stride = width.saturating_mul(4);
+    let len = (stride as usize).saturating_mul(height as usize);
+    st.pixels.clear();
+    st.pixels.resize(len, 0);
+    let data = st.pixels.as_mut_ptr();
     let frame = Box::new(FrameView {
+        abi: MATIA_ABI_VERSION,
+        format: 0,
         seq: st.seq,
         width,
         height,
-        len: (width as usize)
-            .saturating_mul(height as usize)
-            .saturating_mul(4),
+        stride,
+        len: len as u64,
+        data,
     });
     let ptr = &*frame as *const FrameView;
     st.borrowed = Some(frame);
@@ -229,5 +263,46 @@ mod tests {
     fn test_ffi_version_not_empty() {
         let p = matia_version();
         assert!(!p.is_null());
+    }
+}
+
+#[cfg(test)]
+mod tests_alloc {
+    use super::*;
+
+    #[test]
+    fn test_ffi_frame_buffer_is_readable() {
+        // 回归：FrameView 曾只分配 24 字节却声称 len = w*h*4，
+        // 壳层按 len 读会越界 4.69MB。这条测试必须真的写满缓冲区。
+        let h = unsafe { matia_open(std::ptr::null(), 0) };
+        assert!(!h.is_null());
+        let view = unsafe { matia_acquire_frame(h, 16, 8) };
+        assert!(!view.is_null());
+        unsafe {
+            let v = &*view;
+            assert_eq!(v.abi, MATIA_ABI_VERSION);
+            assert_eq!(v.stride, 64);
+            assert_eq!(v.len, 64 * 8);
+            // 按 len 写满：越界会 panic（debug 下）或坏内存
+            let buf = std::slice::from_raw_parts_mut(v.data, v.len as usize);
+            for (i, b) in buf.iter_mut().enumerate() {
+                *b = (i % 251) as u8;
+            }
+            assert_eq!(buf[0], 0);
+            assert_eq!(buf[1], 1);
+        }
+        assert_eq!(unsafe { matia_release_frame(h, view) }, Status::Ok);
+        assert_eq!(unsafe { matia_free(h) }, Status::Ok);
+    }
+
+    #[test]
+    fn test_ffi_free_refuses_unreleased_frame() {
+        let h = unsafe { matia_open(std::ptr::null(), 0) };
+        let view = unsafe { matia_acquire_frame(h, 4, 4) };
+        assert!(!view.is_null());
+        // 未归还就 free：必须拒绝，否则壳层指针变悬垂
+        assert_eq!(unsafe { matia_free(h) }, Status::FrameNotReleased);
+        assert_eq!(unsafe { matia_release_frame(h, view) }, Status::Ok);
+        assert_eq!(unsafe { matia_free(h) }, Status::Ok);
     }
 }

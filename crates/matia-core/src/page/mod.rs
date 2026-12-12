@@ -51,6 +51,62 @@ pub fn paginate(heights: &[Length], page_height: Length) -> Vec<Vec<usize>> {
     pages
 }
 
+/// 基线网格：所有基线落在 `origin + k·pitch` 上（`k` 为整数网格行号）。
+///
+/// 网格步长取"正文行距与标题行距的最大公约数"，两种字号都正好占整数个网格行，
+/// 于是行距既不被量化误差吃掉，跨块/跨页的基线又严格对齐（STD-T17）。
+///
+/// 本类型只用定点整数（ADR-0002）：`pitch`/`origin` 是 1/1000pt。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Grid {
+    /// 网格步长（> 0；0 或负数按 1 毫点处理，避免除零）
+    pub pitch: Length,
+    /// 第 0 条网格线 = 正文首基线
+    pub origin: Length,
+}
+
+impl Grid {
+    /// 用步长与原点构造网格。
+    pub fn new(pitch: Length, origin: Length) -> Self {
+        let p = if pitch.milli() > 0 {
+            pitch
+        } else {
+            Length::from_milli(1)
+        };
+        Self { pitch: p, origin }
+    }
+
+    /// 第 `k` 条网格线的 y（`k` 可为负，越界饱和而不是溢出）。
+    pub fn baseline(&self, k: i64) -> Length {
+        let y = self.origin.milli() as i64 + k.saturating_mul(self.pitch.milli() as i64);
+        Length::from_milli(y.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+    }
+
+    /// 把 y **向上**贴到网格线：返回 ≥ `y` 的最小网格线；`y` 在原点之上时返回原点。
+    pub fn snap_up(&self, y: Length) -> Length {
+        let d = y.milli() as i64 - self.origin.milli() as i64;
+        if d <= 0 {
+            return self.origin;
+        }
+        let rows = self.lines_for(Length::from_milli(d.min(i32::MAX as i64) as i32));
+        self.baseline(rows as i64)
+    }
+
+    /// 容纳 `height` 需要几个网格行（≥ 1，0 高度按 1 行算）。
+    pub fn lines_for(&self, height: Length) -> u32 {
+        let p = self.pitch.milli() as i64;
+        let h = (height.milli() as i64).max(0);
+        let rows = if h == 0 { 1 } else { (h + p - 1) / p };
+        rows.min(u32::MAX as i64) as u32
+    }
+
+    /// `y` 是否正好落在某条网格线上。
+    pub fn is_on_grid(&self, y: Length) -> bool {
+        let p = self.pitch.milli() as i64;
+        p > 0 && (y.milli() as i64 - self.origin.milli() as i64) % p == 0
+    }
+}
+
 /// 单页浮动体总面积是否在允许比例内（千分比）。
 pub fn float_area_ok(page_height: Length, floats: &[Length], ratio_per_mille: i32) -> bool {
     let total = floats.iter().copied().fold(Length::ZERO, |a, b| a + b);
@@ -124,5 +180,48 @@ mod tests {
         let cols = balance_columns(&h, 2);
         assert_eq!(cols.len(), 2);
         assert_eq!(cols[0], cols[1], "两栏应平衡");
+    }
+
+    #[test]
+    fn test_grid_snap_up_and_lines_for() {
+        // A4 实例值：正文行距 15.75pt、首基线 12.416pt（思源宋体 hhea 1151/-286）
+        let g = Grid::new(Length::from_milli(15_750), Length::from_milli(12_416));
+        assert_eq!(g.baseline(0), Length::from_milli(12_416), "第 0 条线即原点");
+        assert_eq!(
+            g.baseline(3),
+            Length::from_milli(59_666),
+            "第 3 条线 = 原点+3 步长"
+        );
+        assert_eq!(
+            g.snap_up(Length::from_milli(12_000)),
+            Length::from_milli(12_416),
+            "在原点之上：贴原点，不产生负网格行"
+        );
+        assert_eq!(
+            g.snap_up(Length::from_milli(12_416)),
+            Length::from_milli(12_416),
+            "已在网格线上：不动"
+        );
+        assert_eq!(
+            g.snap_up(Length::from_milli(12_417)),
+            Length::from_milli(28_166),
+            "刚越过网格线：落到下一条线"
+        );
+        assert_eq!(
+            g.lines_for(Length::from_milli(15_750)),
+            1,
+            "正好一行高的高度占 1 行"
+        );
+        assert_eq!(
+            g.lines_for(Length::from_milli(15_751)),
+            2,
+            "多 1 毫点就要占 2 行"
+        );
+        assert_eq!(g.lines_for(Length::ZERO), 1, "0 高度按 1 行算，不得返回 0");
+        assert!(g.is_on_grid(g.baseline(7)), "第 7 条线必须在网格上");
+        assert!(
+            !g.is_on_grid(Length::from_milli(12_417)),
+            "不在网格上的值必须被判为不在网格"
+        );
     }
 }

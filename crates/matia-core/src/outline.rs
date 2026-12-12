@@ -110,6 +110,27 @@ pub fn glyph_for(font: &FontRef<'_>, c: char) -> Option<skrifa::GlyphId> {
     font.charmap().map(c)
 }
 
+/// 字体行度量：`(ascent, descent)`，两者都是**正的** 1/1000pt 定点长度。
+///
+/// `descent` 是基线以下的深度（取正），因此行底写作 `baseline + descent`。
+/// 取值来源是 `hhea` 的 ascender/descender（`skrifa` 在 `OS/2.fsSelection`
+/// 置了 USE_TYPO_METRICS 位时改用 typo 度量），按字号缩放后**立即量化**，
+/// 之后全程整数（ADR-0002）。非有限值按 0 处理：字体数据异常不得传播成 NaN。
+pub fn vertical_metrics(font: &FontRef<'_>, size: Length) -> (Length, Length) {
+    let m = font.metrics(Size::new(size.to_pt_f64() as f32), LocationRef::default());
+    let asc = if m.ascent.is_finite() && m.ascent > 0.0 {
+        m.ascent
+    } else {
+        0.0
+    };
+    let desc = if m.descent.is_finite() && m.descent < 0.0 {
+        -m.descent
+    } else {
+        0.0
+    };
+    (q(asc), q(desc))
+}
+
 /// 定点 → pt 字面量（三位小数，保留 1/1000pt 精度，**不得降到两位**）。
 fn pt(v: Length) -> String {
     let milli = v.milli();
@@ -124,7 +145,7 @@ fn pt(v: Length) -> String {
 }
 
 /// 把轮廓转成 SVG 的 `d` 属性。
-pub fn to_svg_path(cmds: &[PathCmd]) -> String {
+pub(crate) fn to_svg_path(cmds: &[PathCmd]) -> String {
     let mut s = String::new();
     for c in cmds {
         match c {
@@ -164,7 +185,7 @@ pub fn to_svg_path(cmds: &[PathCmd]) -> String {
 ///
 /// `x`/`y` 是字形原点在页面上的位置（定点）。**全程整数相加**，只在写出时转 pt。
 /// 二次曲线按 TeX/PostScript 标准换算为三次：C1 = P0 + ⅔(C−P0)，C2 = P2 + ⅔(C−P2)。
-pub fn to_pdf_ops(cmds: &[PathCmd], x: Length, y: Length, out: &mut String) {
+pub(crate) fn to_pdf_ops(cmds: &[PathCmd], x: Length, y: Length, out: &mut String) {
     let at = |p: Point| (x + p.x, y + p.y);
     let mut cur = Point {
         x: Length::ZERO,
@@ -302,6 +323,35 @@ mod tests {
     }
 
     #[test]
+    fn test_outline_vertical_metrics_follow_hhea() {
+        // T2：行度量必须来自字体（hhea ascender=1151 / descender=-286，upem=1000）。
+        // 字体由 sha256 钉死，所以 10.5pt 下的量化值是确定的：12085.5→12086、3003。
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/SourceHanSerifSC-Regular.otf"
+        );
+        let Ok(bytes) = std::fs::read(p) else {
+            return; // 字体缺失时跳过（bootstrap.sh 会拉）
+        };
+        let font = FontRef::new(&bytes).expect("字体");
+        let (asc, desc) = vertical_metrics(&font, Length::from_milli(10_500));
+        assert_eq!(
+            asc,
+            Length::from_milli(12_086),
+            "10.5pt ascent（1151/1000 em）"
+        );
+        assert_eq!(
+            desc,
+            Length::from_milli(3_003),
+            "10.5pt descent 取正（基线以下深度）"
+        );
+        // 度量随字号线性缩放：21pt 下 1151×21 = 24171、286×21 = 6006（整数毫点）
+        let (asc2, desc2) = vertical_metrics(&font, Length::from_milli(21_000));
+        assert_eq!(asc2, Length::from_milli(24_171), "21pt ascent");
+        assert_eq!(desc2, Length::from_milli(6_006), "21pt descent");
+    }
+
+    #[test]
     fn test_outline_glyph_counter_not_filled() {
         // "回"字的轮廓必须包含两个子路径（外框 + 内圈），否则填充会糊死
         let p = concat!(
@@ -321,5 +371,55 @@ mod tests {
         // 实测：思源宋体的"回"有 4 条轮廓（外框、内框各含正反两段）。
         // 字体由 sha256 钉死，所以这里写精确值；换字体要同步改。
         assert_eq!(moves, 4, "回 的轮廓数（实测 4）");
+
+        // 内容断言：轮廓必须真的构成「回」——必须至少有一条轮廓**严格落在**字形外框内部。
+        // 只数轮廓数的话，把四条轮廓全画成同一个外框（填充糊死）照样能过。
+        let mut subs: Vec<Vec<Point>> = Vec::new();
+        for c in &cmds {
+            match *c {
+                PathCmd::MoveTo(p) => subs.push(vec![p]),
+                PathCmd::LineTo(p) => {
+                    if let Some(s) = subs.last_mut() {
+                        s.push(p)
+                    }
+                }
+                PathCmd::QuadTo(a, b) => {
+                    if let Some(s) = subs.last_mut() {
+                        s.push(a);
+                        s.push(b)
+                    }
+                }
+                PathCmd::CurveTo(a, b, d) => {
+                    if let Some(s) = subs.last_mut() {
+                        s.push(a);
+                        s.push(b);
+                        s.push(d)
+                    }
+                }
+                PathCmd::Close => {}
+            }
+        }
+        let bbox = |s: &[Point]| {
+            s.iter().fold(
+                (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
+                |(x0, y0, x1, y1), p| {
+                    (
+                        x0.min(p.x.milli()),
+                        y0.min(p.y.milli()),
+                        x1.max(p.x.milli()),
+                        y1.max(p.y.milli()),
+                    )
+                },
+            )
+        };
+        let all = bbox(&subs.concat());
+        let has_hole = subs.iter().any(|s| {
+            let b = bbox(s);
+            (b.2 - b.0) < (all.2 - all.0) && (b.0 > all.0 || b.2 < all.2)
+        });
+        assert!(
+            has_hole,
+            "回 必须至少有一条轮廓严格落在字形外框内部（内圈），否则笔画会糊成实心块：外框 {all:?}"
+        );
     }
 }

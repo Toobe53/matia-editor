@@ -55,7 +55,7 @@ impl Code {
         self as u16
     }
     /// i18n key（**core 不写中文文案**，开发文档 §28 第 3 条）
-    pub fn category_key(self) -> &'static str {
+    pub(crate) fn category_key(self) -> &'static str {
         match self.number() / 1000 {
             1 => "error.cat.doc",
             2 => "error.cat.layout",
@@ -83,7 +83,7 @@ pub struct MatiaError {
 
 impl MatiaError {
     /// 构造
-    pub fn new(code: Code, detail: impl Into<String>) -> Self {
+    pub(crate) fn new(code: Code, detail: impl Into<String>) -> Self {
         Self {
             code,
             detail: detail.into(),

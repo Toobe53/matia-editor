@@ -17,3 +17,18 @@
 - [ ] 演示版 16:9 预设尺寸正确（test_slide_preset_sizes）
 - [ ] 演示版一块一屏（test_slide_one_block_per_page）
 - [ ] 两版块序列一致（test_dual_layout_block_sequence_identical）
+## 统一 tokenizer（STD-T07）
+- [ ] 每个 token 恰好一个 Box、空白不入 token、禁则惩罚点落位（test_line_tokenize_items_boxes_match_tokens_and_kinsoku）
+## 两端对齐（STD-T04）
+- [ ] 非末行末字右边缘精确等于版心宽（test_layout_justify_fills_measure）
+- [ ] 行首/行尾禁则字符不出现在行首/行尾（test_layout_kinsoku_no_leading_punct）
+## 行高与基线网格（STD-T05/T06）
+- [ ] 行距不小于字形墨迹高（test_layout_line_height_not_less_than_ink）
+- [ ] 首基线含行距上半份（test_layout_first_baseline_includes_leading）
+## 属性测试（proptest，每条 256 cases）
+- [ ] 断行覆盖全文、不重叠、不产空行（test_prop_line_covers_text_exactly）
+- [ ] 行首永不出现禁则字符（除段首行）（test_prop_line_head_forbidden_never_starts_line）
+- [ ] 行尾永不出现禁则字符（除段末行）（test_prop_line_tail_forbidden_never_ends_line）
+- [ ] 非末行行宽误差 ≤ 0.5%（within_ratio，5‰）（test_prop_line_width_within_half_percent）
+- [ ] 行宽契约的唯一例外是没有可伸量的行（test_prop_line_width_exception_is_exactly_unstretchable）
+- [ ] 同一段落两次断行逐字段相同（test_prop_line_break_is_deterministic）
