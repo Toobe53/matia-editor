@@ -6,7 +6,7 @@
 #   bash bench/b1-stress-book/verify.sh
 #   CARGO_TARGET_DIR=target/w5 bash bench/b1-stress-book/verify.sh
 #
-# 十项检查，全过才 exit 0：
+# 十一项检查，全过才 exit 0：
 #   1 容器     book.mta 是 zip，含 manifest.json / content.canonical / content.json / meta/checksums.txt
 #   2 校验和   meta/checksums.txt 里的 sha256 与实际条目一致
 #   3 读取     cargo run -p matia-cli -- dump-doc 能读出规范化文档
@@ -18,6 +18,7 @@
 #   8 页数     用真实排版引擎（matia typeset + 源汉字体度量）实测正文页数落在基线容差带内
 #   9 复现     重新生成 book.mta，与提交版本逐字节相同
 #  10 实质     标记名副其实：标点密度 / 空与换行单元格 / 行内块级公式 / 单行页 / 跨页表档位 / 0 悬空引用
+#  11 拒绝     matia build 必须按 TD-12 拒绝（MT-1005）且不产出 PDF —— 防 A-10 把特性门改回去
 
 set -uo pipefail
 
@@ -283,6 +284,25 @@ if [ -z "$CBAD" ]; then
   ok "十组实质断言全部成立（标记名副其实，不是只写了注释）"
 else
   ng "实质断言未通过：$CBAD"
+fi
+
+# ---------------------------------------------------------------- 11 build 必须拒绝
+hdr 11 "matia build 必须拒绝（TD-12 防回归）"
+BUILDLOG="$WORK/build.log"
+NOPDF="$WORK/should_not_exist.pdf"
+if matia build "$MTA" -o "$NOPDF" >"$BUILDLOG" 2>&1; then
+  ng "matia build 竟然成功了——TD-12 的特性门被改回去了？（66% 内容会静默丢弃）"
+else
+  if grep -q 'MT-1005' "$BUILDLOG"; then
+    ok "拒绝并报 MT-1005：$(grep -a 'MT-1005' "$BUILDLOG" | head -1)"
+  else
+    ng "失败但不是 MT-1005：$(tail -2 "$BUILDLOG" | tr '\n' ' ')"
+  fi
+  if [ -f "$NOPDF" ]; then
+    ng "拒绝之后仍写出了 PDF"
+  else
+    ok "拒绝之后没有产出 PDF"
+  fi
 fi
 
 # ---------------------------------------------------------------- 汇总
