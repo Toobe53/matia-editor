@@ -8,6 +8,8 @@ test_contract_break_semantics	docs/verify/doc.verify.md
 test_contract_format_version_range	docs/verify/doc.verify.md
 test_contract_page_point	docs/verify/doc.verify.md
 test_contract_page_setup_fields	docs/verify/doc.verify.md
+test_doc_features_empty_requirement_always_ok	docs/verify/doc.verify.md
+test_doc_features_unsupported_is_refused	docs/verify/doc.verify.md
 test_doc_key_order_stable	docs/verify/doc.verify.md
 test_doc_migration_supported_range	docs/verify/doc.verify.md
 test_doc_rejects_malformed_fields	docs/verify/doc.verify.md

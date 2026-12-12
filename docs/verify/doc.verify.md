@@ -4,6 +4,8 @@
 - [ ] 同一文档两次序列化字节相同（test_doc_key_order_stable）
 - [ ] 未知节点类型保留且标记不可编辑（test_doc_unknown_node_preserved）
 - [ ] 仅支持读取 n-2 及以上版本（test_doc_migration_supported_range）
+- [ ] 文档要求的特性本引擎做不到时必须拒绝打开（MT-1005），不得静默降级（test_doc_features_unsupported_is_refused）
+- [ ] 未声明 `features_required` 的文档一律放行（test_doc_features_empty_requirement_always_ok）
 - [ ] 畸形输入不得 panic，且成功解析后必须可往返（test_robust_canonical_random_input_never_panics）
 - [ ] 超长字段不得崩溃（test_robust_canonical_length_bounds）
 - [ ] 版本门边界正确（test_robust_version_gate）
