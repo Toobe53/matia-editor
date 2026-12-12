@@ -91,6 +91,14 @@ bash scripts/sample.sh          # 出样张，肉眼确认版面没坏
 且 CI 的 `gates` job 只跑 `make gates` 17 步里的 5 步（详见 `docs/dev/github-setup.md` §4）。
 所以"绿"目前仍是**本机自证 + 人工核对**。
 
+**收尾：写完自动提交**（每个人每次交付都走这条）
+
+```bash
+bash scripts/autocommit.sh "<提交信息>" <你改的路径1> [<路径2> ...]
+# 显式暂存 → presubmit → 提交 → push origin/main；失败自动撤回暂存
+# 跨域混装默认被拦；integrator 收口时加 MATIA_ALLOW_MIXED=1
+```
+
 **开工前一次性的两件事**（不做，上面四条全部失效）：
 
 ```bash
