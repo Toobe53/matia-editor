@@ -650,3 +650,23 @@ grep -rn 'LayoutResult\|matia_core::' shells/ohos/entry/src/main/ets | wc -l   #
 不做：T-022（TrackedChange，M5）
 判绿：make gates 的 exit code；报绿必须带 commit
 ```
+
+---
+
+## §0.4 已拍板的决定与在途租约（2026-12-12）
+
+| 决定 | 内容 | 对任务表的影响 |
+|---|---|---|
+| **D-01 = C 一人一摊并行** | GUI 与引擎同时开两条线 | **T-024（桌面壳 v0）与 T-003（字体子集）同时在跑**，两组文件零重叠 |
+| **D-02 = 降** | 继续压 PDF 体积至 ≤60 KB/页 | T-003 升为批次 1 必做项，需 ADR-0017 |
+| **D-03 = 加人** | 用加人补 13.4 个月缺口 | 并行度从 5 提到 **7**；受磁盘约束，需先装 `sccache`（每个独立 target 约 800 MB） |
+
+**在途租约**：
+
+| 任务 | 独占文件 | 负责人 |
+|---|---|---|
+| T-024 桌面壳 v0 | `crates/matia-desktop/**`、根 `Cargo.toml`、`docs/dev/desktop-shell.md`、`docs/dev/engine-requests.md` | I1 |
+| T-003 字体子集 | `crates/matia-core/src/render/pdf.rs`、`render/cff.rs`、`docs/adr/0017-*.md`、`tests/pdf_subset.rs` | I2 |
+
+**规则**：上面两组之外的人不许碰这些文件。GUI 侧需要引擎加 API 时写进
+`docs/dev/engine-requests.md`，由引擎侧的人接——**不许自己动引擎**。
