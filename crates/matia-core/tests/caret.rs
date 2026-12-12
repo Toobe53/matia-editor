@@ -26,7 +26,9 @@
 //! `layout_to_px` 在这一档上**无量化噪声**，于是期望矩形可以逐字段 `assert_eq!`。
 
 use matia_core::doc::{Node, NodeProps, Tree, SUPPORTED_FORMAT};
-use matia_core::edit::caret::{caret_blink_visible, caret_rect, RectPx, CARET_BLINK_PERIOD_MS};
+use matia_core::edit::caret::{
+    caret_blink_visible, caret_rect, move_caret, CaretMove, RectPx, CARET_BLINK_PERIOD_MS,
+};
 use matia_core::edit::doc_map::DocMap;
 use matia_core::edit::{Caret, NodeId, Point2, Px, ViewMap};
 use matia_core::geom::Length;
@@ -468,5 +470,74 @@ fn test_caret_rect_empty_doc_and_bad_zoom_are_none() {
         caret_rect(&res, &map, &caret("not-a-node", 0), 0, exact_vm()),
         None,
         "未知节点不能猜一个块"
+    );
+}
+
+// ---------------------------------------------------------------- 判据 6（§3.7 视觉行移动）
+
+#[test]
+fn test_caret_arrow_down_keeps_column() {
+    // §3.7 的判据：同一段内连按 5 次 ↓，`caret_rect.x` 保持不变、y 递增；
+    // 每次落点的**字节偏移是内容等式**（下一视觉行同一列的字符）。
+    //
+    // 夹具是 6 行的同一个块：每行 4 个汉字（12 字节），字号/行距与 A4 正文同量级。
+    let text = "汉字".repeat(12); // 24 字 = 72 字节 → 6 行 × 4 字
+    assert_eq!(text.len(), 72, "夹具必须是 24 个 3 字节汉字");
+    let tree = single_block_tree(&text);
+    let map = DocMap::build(&tree).expect("夹具必须能构建 DocMap");
+    let lines: Vec<Line> = (0..6)
+        .map(|row| {
+            let base = 12 * row;
+            cjk_line(
+                &[base, base + 3, base + 6, base + 9],
+                15_000 + (row as i32) * BODY_PITCH,
+            )
+        })
+        .collect();
+    let res = synth_res(vec![vec![synth_block(0, 0, lines)]]);
+    let vm = exact_vm();
+    let margin = res.setup.margin.milli();
+
+    // 起点 = 第 0 行第 2 个字的簇起点（字节 3），列 x = 1 个字宽。
+    let mut current = caret("par-0001", 3);
+    let first = caret_rect(&res, &map, &current, 0, vm).expect("起点必须有矩形");
+    assert_eq!(
+        first.x,
+        Px(margin + BODY_SIZE),
+        "第 2 个字的簇左边必须是 margin + 1 个字宽（内容等式）"
+    );
+    let mut ys = Vec::new();
+    for step in 1..=5 {
+        let next = move_caret(&map, &res, &current, CaretMove::LineDown, vm);
+        // 内容等式：第 step 次 ↓ 落在第 step 行的同一列（字节 = 12*step + 3）。
+        assert_eq!(
+            next,
+            caret("par-0001", 12 * step + 3),
+            "第 {step} 次 ↓ 必须落到第 {step} 个视觉行的同一列"
+        );
+        let rect = caret_rect(&res, &map, &next, 0, vm).expect("落点必须有矩形");
+        assert_eq!(
+            rect.x, first.x,
+            "第 {step} 次 ↓ 后 x 必须不变（连按 ↓ 保列是 §3.7 的判据）"
+        );
+        // 内容等式：y = margin + (baseline_row − ascent)。
+        assert_eq!(
+            rect.y,
+            Px(margin + 15_000 + (step as i32) * BODY_PITCH - BODY_ASCENT),
+            "第 {step} 次 ↓ 的行带顶必须是该行 baseline − ascent 的精确值"
+        );
+        ys.push(rect.y);
+        current = next;
+    }
+    // y 严格递增（5 步 5 个新行）。
+    for pair in ys.windows(2) {
+        assert!(pair[1] > pair[0], "连按 ↓ 的 y 必须严格递增：{ys:?}");
+    }
+
+    // 末行再按 ↓：没有下一行、也没有下一页 → 留在末行（no-op，不 panic）。
+    let last = move_caret(&map, &res, &current, CaretMove::LineDown, vm);
+    assert_eq!(
+        last, current,
+        "文档末行再按 ↓ 必须停在原处（不能横向吸附到别的字节）"
     );
 }

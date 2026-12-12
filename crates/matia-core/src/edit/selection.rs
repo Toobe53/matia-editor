@@ -32,18 +32,26 @@
 //! 契约要求落在字符边界上（见 [`Caret`] 文档）；调用方违约时本模块按"无效选区"
 //! 处理（文本为空/删除失败），不会切在字符中间。
 //!
-//! # 本轮不做的
+//! # 选区高亮（§3.3）
 //!
-//! [`selection_rects`] 依赖 T-E5 的 `caret_rect`（§3.3/§4.2），留给下一波；三击/双击/
-//! Shift+点击的**交互**在壳层（§3.5 是壳的行为），本模块只提供它们所需的纯函数与类型。
+//! [`selection_rects`] 是"选区 → 每页若干矢量矩形"的**纯几何**投影：按页分组、逐行
+//! 求交（行字节区间 = 首簇 `.cluster_start` .. 末簇 `.cluster_end`），竖向用
+//! `Block::ascent/descent` 的行带（与 `caret_rect` 同口径），横向取"起始字节所在簇
+//! 的左边 → 结束字节所在簇的右边"。它**只读** `LayoutResult`/`DocMap`，不读时钟、
+//! 不碰纹理——壳把它画成叠层即可（§4.2：不重光栅化、不进 PDF）。
+//!
+//! 三击/双击/Shift+点击的**交互**在壳层（§3.5 是壳的行为），本模块只提供它们所需的
+//! 纯函数与类型（[`super::word::word_span_at`]、[`selection_range`] 等）。
 
 use std::ops::Range;
 
 use crate::doc::Tree;
-use crate::layout::BlockId;
+use crate::geom::Length;
+use crate::layout::{BlockId, LayoutResult, Line};
 
+use super::caret::RectPx;
 use super::doc_map::DocMap;
-use super::{Caret, CaretKey};
+use super::{layout_to_px, Caret, CaretKey, Point2, Px, ViewMap};
 
 /// 选区：`anchor` = 起手点，`focus` = 现在的位置。**不存页号、不存行号**（规格 §3.1）。
 ///
@@ -218,6 +226,207 @@ pub fn delete_selection(tree: &Tree, map: &DocMap, sel: &Selection) -> Option<(T
     let base = map.caret_at(BlockId(lo.block), lo.byte_offset)?;
     let caret = clamp_to_tree(&out, base)?;
     Some((out, caret))
+}
+
+/// 选区高亮的矢量矩形（规格 §3.3）：按页分组、**逐行**求交，返回 `(页号, 矩形)`。
+///
+/// # 规则（规格 §3.3 第 2/3 条的字面实现）
+///
+/// 1. 折叠选区 / 不可映射 / 退化映射 → 空 `Vec`（不是错误）；
+/// 2. 归一化区间 `(lo, hi)` 覆盖块 `lo.block ..= hi.block`；中间块整块选中；
+/// 3. 对每页的每个块片段、每一条视觉行：行字节区间 = 首簇 `.cluster_start` ..
+///    末簇 `.cluster_end`，与选区区间求交；空交跳过；
+/// 4. 横向：`left` = 起始字节**所在簇**的盒左，`right` = 结束字节所在簇的盒右
+///    （与 `hit.rs` 的簇合并、零宽继承同口径；见 [`clusters_of`]）；
+/// 5. 竖向：`[baseline − block.ascent, baseline + block.descent]`（与 `caret_rect`
+///    的行带同源），经 [`layout_to_px`] 换算成 L3 画布像素；
+/// 6. 页号是**算出来的**：同一选区跨页时结果里自然出现多个不同 page 值
+///    （断言方式：`pages 集合 == {0,1}`），`Selection` 里没有页号（§3.3 第 1 条）。
+///
+/// 宽/高是**精确几何**：`w` 可以为 0（零宽簇，视觉不可见），不在这里钳到 1 px
+/// ——那是光标矩形的规则（§4.1 第 6 步），高亮矩形钳宽会破坏"面积和 == 簇盒面积和"
+/// 的验收判据（§3.3 的 `test_selection_rects_cover_exactly`）。`h` 恒 ≥ 1（行带必有高度）。
+///
+/// 复杂度：`O(页数 × 页内块片段数 × 行数 × 行内字形数)`；壳只在叠层里画当前页，
+/// 不触发重排/重光栅化（§4.2）。
+pub fn selection_rects(
+    res: &LayoutResult,
+    map: &DocMap,
+    sel: &Selection,
+    vm: ViewMap,
+) -> Vec<(usize, RectPx)> {
+    if sel.is_collapsed() || vm.zoom_milli <= 0 {
+        return Vec::new();
+    }
+    let Some((lo, hi)) = selection_range(map, sel) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (page_index, page) in res.pages.iter().enumerate() {
+        for block in &page.blocks {
+            let block_index = block.id.0;
+            if block_index < lo.block || block_index > hi.block {
+                continue;
+            }
+            let Some(entry) = map.block(block.id) else {
+                continue;
+            };
+            let Ok(text_len) = u32::try_from(entry.text.len()) else {
+                continue;
+            };
+            let start = if block_index == lo.block {
+                lo.byte_offset
+            } else {
+                0
+            };
+            let end = if block_index == hi.block {
+                hi.byte_offset
+            } else {
+                text_len
+            };
+            if start >= end {
+                continue;
+            }
+            for line in &block.lines {
+                let Some((line_start, line_end)) = line_byte_span(line) else {
+                    continue;
+                };
+                let from = start.max(line_start);
+                let to = end.min(line_end);
+                if from >= to {
+                    continue;
+                }
+                let clusters = clusters_of(line);
+                let Some((left, right)) = selected_cluster_span(&clusters, from, to) else {
+                    continue;
+                };
+                let top_milli = line.baseline.milli().saturating_sub(block.ascent.milli());
+                let bottom_milli = line.baseline.milli().saturating_add(block.descent.milli());
+                let top = layout_to_px(
+                    res,
+                    Point2 {
+                        x: Length::from_milli(left),
+                        y: Length::from_milli(top_milli),
+                    },
+                    vm,
+                );
+                let bottom = layout_to_px(
+                    res,
+                    Point2 {
+                        x: Length::from_milli(right),
+                        y: Length::from_milli(bottom_milli),
+                    },
+                    vm,
+                );
+                let w = bottom.x.0.saturating_sub(top.x.0);
+                let h = bottom.y.0.saturating_sub(top.y.0).max(1);
+                out.push((
+                    page_index,
+                    RectPx {
+                        x: top.x,
+                        y: top.y,
+                        w: Px(w),
+                        h: Px(h),
+                    },
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// 一个视觉行在块文本里的字节闭区间 `[首簇.cluster_start, 末簇.cluster_end]`。
+///
+/// 与 `caret.rs` 的 `line_span` 同口径（min/max 而不是首尾字形：RTL 行里字形顺序
+/// 与字节顺序相反）；没有字形（空行）→ `None`。两个文件各自持有一份是**有意的**
+/// 重复（模块所有权边界），规则本身只有三行。
+fn line_byte_span(line: &Line) -> Option<(u32, u32)> {
+    let mut start: Option<u32> = None;
+    let mut end: u32 = 0;
+    for glyph in &line.glyphs {
+        start = Some(match start {
+            Some(s) => s.min(glyph.cluster_start),
+            None => glyph.cluster_start,
+        });
+        end = end.max(glyph.cluster_end);
+    }
+    let start = start?;
+    if end <= start {
+        None
+    } else {
+        Some((start, end))
+    }
+}
+
+/// 行内一个合并后的**簇盒**（L1，1/1000 pt）。
+#[derive(Debug, Clone, Copy)]
+struct ClusterBox {
+    /// 簇在块文本中的字节起点（含）
+    start: u32,
+    /// 簇的字节终点（不含）
+    end: u32,
+    /// 盒左边界（L1）
+    left: i32,
+    /// 盒右边界（L1）
+    right: i32,
+}
+
+/// 把行内字形按 `(cluster_start, cluster_end)` 合并成簇盒（与 `hit.rs` 的 §2.3-6
+/// 同口径：多字形簇取并盒、零宽簇继承邻居盒）。
+fn clusters_of(line: &Line) -> Vec<ClusterBox> {
+    let mut clusters: Vec<ClusterBox> = Vec::with_capacity(line.glyphs.len());
+    for glyph in &line.glyphs {
+        let left = glyph.x.milli();
+        let right = left.saturating_add(glyph.advance.milli());
+        if let Some(prev) = clusters.last_mut() {
+            if prev.start == glyph.cluster_start && prev.end == glyph.cluster_end {
+                prev.left = prev.left.min(left);
+                prev.right = prev.right.max(right);
+                continue;
+            }
+        }
+        clusters.push(ClusterBox {
+            start: glyph.cluster_start,
+            end: glyph.cluster_end,
+            left,
+            right,
+        });
+    }
+    inherit_zero_width(&mut clusters);
+    clusters
+}
+
+/// 零宽簇的盒继承（`hit.rs::inherit_zero_width` 的同一规则）。
+fn inherit_zero_width(clusters: &mut [ClusterBox]) {
+    for index in 0..clusters.len() {
+        if clusters[index].right > clusters[index].left {
+            continue;
+        }
+        let (left, right) = if index > 0 {
+            (clusters[index - 1].left, clusters[index - 1].right)
+        } else if clusters.len() > 1 {
+            (clusters[1].left, clusters[1].right)
+        } else {
+            (clusters[index].left, clusters[index].right)
+        };
+        clusters[index].left = left;
+        clusters[index].right = right;
+    }
+}
+
+/// 选中字节区间 `[from, to)` 在行内的横向范围：`(起始簇.left, 结束簇.right)`。
+///
+/// 与字节区间有非空交集的**第一个**簇给左边、**最后一个**给右边（规格 §3.3 第 3 条）。
+/// 行内无交集 → `None`（调用方跳过该行，不产生空矩形）。
+fn selected_cluster_span(clusters: &[ClusterBox], from: u32, to: u32) -> Option<(i32, i32)> {
+    let first = clusters
+        .iter()
+        .find(|cluster| cluster.end > from && cluster.start < to)?;
+    let last = clusters
+        .iter()
+        .rev()
+        .find(|cluster| cluster.end > from && cluster.start < to)?;
+    Some((first.left, last.right))
 }
 
 /// 把 caret 夹到 `tree` 里合法位置：节点必须存在；`byte_offset` 夹到 `0..=len`

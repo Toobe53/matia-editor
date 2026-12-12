@@ -29,6 +29,8 @@ use crate::geom::Length;
 use crate::layout::{Block, BlockId, LayoutResult, Line};
 
 use super::doc_map::DocMap;
+use super::hit::hit_test_mapped;
+use super::word::word_span_at;
 use super::{layout_to_px, Caret, Point2, Px, ViewMap};
 
 /// 光标闪烁周期（毫秒）：规格 §8 的默认值（530 ms，主流编辑器默认）。
@@ -145,6 +147,262 @@ pub fn caret_rect(
         w: Px(w),
         h: Px(h),
     })
+}
+
+/// 一次键盘移动的语义（编辑层规格 `docs/dev/editing-layer-spec.md` §3.7）。
+///
+/// 纯数据枚举：不含页号/行号（页/行是派生量，§3.3），也不含字符（移动目标由
+/// [`move_caret`] 按 `DocMap` + 排版结果现算）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaretMove {
+    /// 退一个字符（块文本的 UTF-8 字符边界，不是字形边界）
+    Left,
+    /// 进一个字符
+    Right,
+    /// 退到前一个"可选单元"（§3.6 的双击单元）的起点
+    WordLeft,
+    /// 进到当前"可选单元"的终点
+    WordRight,
+    /// 上一视觉行，横向尽量保持列（x 不变）
+    LineUp,
+    /// 下一视觉行，横向尽量保持列（x 不变）
+    LineDown,
+    /// 视觉行首（Home）
+    LineStart,
+    /// 视觉行尾（End）
+    LineEnd,
+    /// 文档首（Ctrl/Cmd+Home）
+    DocStart,
+    /// 文档尾（Ctrl/Cmd+End）
+    DocEnd,
+}
+
+/// 按 [`CaretMove`] 移动插入点（规格 §3.7）；无法映射/无法移动时返回原 caret
+/// （no-op，不 panic，也不发明"越界吸附"）。
+///
+/// # 各变体的口径
+///
+/// - [`CaretMove::Left`] / [`CaretMove::Right`]：按**块文本**的 UTF-8 字符边界走。
+///   规格原句写的是"节点 `text` 的字节上走 `char_indices`"；对单节点块两者逐字节
+///   相同，对聚合块只有块文本才能从一个子节点走到下一个子节点（节点文本在子节点
+///   末尾就断了，按节点文本走会跳过同一块里的后一个子节点）。块文本里的聚合分隔符
+///   不可落光标，`DocMap::caret_at` 会把它吸附到前一段末尾（§3.5）。
+/// - [`CaretMove::WordLeft`] / [`CaretMove::WordRight`]：§3.6 的单元级。
+///   `WordLeft` 退到"前一个字符所在单元"的起点；`WordRight` 进到"当前字节所在
+///   单元"的终点（单元边界上的字节属于后一单元，所以一次跨过一个单元）。
+/// - [`CaretMove::LineUp`] / [`CaretMove::LineDown`]：先 [`caret_rect`] 拿列 x，
+///   再按 `baseline ± Block.pitch` 求目标 y，最后 `hit_test_mapped(res, page, (x, y))`
+///   （规格 §3.7 的字面步骤）。**连按 ↓ 保列**：每步都从当前 caret 重新求 x。
+///   本页没有上一/下一视觉行时跨页取上一页末行/下一页首行；首尾页则停在首/末行。
+/// - [`CaretMove::LineStart`] / [`CaretMove::LineEnd`]：定位插入点所在**视觉行**
+///   （经 [`locate`]），取该行首簇 `.start` / 末簇 `.end`；跨页片段行同样适用。
+/// - [`CaretMove::DocStart`] / [`CaretMove::DocEnd`]：第一个块的块首 / 最后一个块的块尾。
+///
+/// `vm.zoom_milli <= 0`（退化映射）→ 原 caret（与 [`caret_rect`] 同口径的防御）。
+pub fn move_caret(
+    map: &DocMap,
+    res: &LayoutResult,
+    caret: &Caret,
+    mv: CaretMove,
+    vm: ViewMap,
+) -> Caret {
+    let target = match mv {
+        CaretMove::Left => block_step(map, caret, false),
+        CaretMove::Right => block_step(map, caret, true),
+        CaretMove::WordLeft => word_step(map, caret, false),
+        CaretMove::WordRight => word_step(map, caret, true),
+        CaretMove::LineUp => line_step(map, res, caret, false, vm),
+        CaretMove::LineDown => line_step(map, res, caret, true, vm),
+        CaretMove::LineStart => line_edge(map, res, caret, false),
+        CaretMove::LineEnd => line_edge(map, res, caret, true),
+        CaretMove::DocStart => doc_edge(map, false),
+        CaretMove::DocEnd => doc_edge(map, true),
+    };
+    target.unwrap_or_else(|| caret.clone())
+}
+
+/// 字符级移动（`Left`/`Right`）：在块文本上走 UTF-8 字符边界，跨块到前块块尾/后块块首。
+fn block_step(map: &DocMap, caret: &Caret, forward: bool) -> Option<Caret> {
+    let (block_id, byte) = map.block_byte(caret)?;
+    let entry = map.block(block_id)?;
+    let text_len = u32::try_from(entry.text.len()).ok()?;
+    if forward {
+        if byte < text_len {
+            let next = next_char_boundary(&entry.text, byte as usize);
+            map.caret_at(block_id, u32::try_from(next).ok()?)
+        } else {
+            let next = block_id.0.checked_add(1)?;
+            map.caret_at(BlockId(next), 0)
+        }
+    } else if byte > 0 {
+        let prev = prev_char_boundary(&entry.text, byte as usize);
+        map.caret_at(block_id, u32::try_from(prev).ok()?)
+    } else {
+        let previous = BlockId(block_id.0.checked_sub(1)?);
+        let len = u32::try_from(map.block(previous)?.text.len()).ok()?;
+        map.caret_at(previous, len)
+    }
+}
+
+/// 单元级移动（`WordLeft`/`WordRight`）：§3.6 的 `word_span_at` 单元边界。
+fn word_step(map: &DocMap, caret: &Caret, forward: bool) -> Option<Caret> {
+    let (block_id, byte) = map.block_byte(caret)?;
+    let entry = map.block(block_id)?;
+    let text_len = u32::try_from(entry.text.len()).ok()?;
+    if forward {
+        if byte >= text_len {
+            let next = block_id.0.checked_add(1)?;
+            return map.caret_at(BlockId(next), 0);
+        }
+        let span = word_span_at(&entry.text, byte as usize)?;
+        map.caret_at(block_id, u32::try_from(span.end).ok()?)
+    } else if byte == 0 {
+        let previous = BlockId(block_id.0.checked_sub(1)?);
+        let len = u32::try_from(map.block(previous)?.text.len()).ok()?;
+        map.caret_at(previous, len)
+    } else {
+        let previous = prev_char_boundary(&entry.text, byte as usize);
+        let span = word_span_at(&entry.text, previous)?;
+        map.caret_at(block_id, u32::try_from(span.start).ok()?)
+    }
+}
+
+/// 行首/行尾（`LineStart`/`LineEnd`）：定位视觉行后取首簇起点 / 末簇终点。
+fn line_edge(map: &DocMap, res: &LayoutResult, caret: &Caret, at_end: bool) -> Option<Caret> {
+    let (block_id, byte) = map.block_byte(caret)?;
+    let located = locate(res, block_id, byte)?;
+    let cluster = if at_end {
+        located.clusters.last()?
+    } else {
+        located.clusters.first()?
+    };
+    let target = if at_end { cluster.end } else { cluster.start };
+    map.caret_at(block_id, target)
+}
+
+/// 文档首/尾（`DocStart`/`DocEnd`）：首块块首 / 末块块尾。
+fn doc_edge(map: &DocMap, at_end: bool) -> Option<Caret> {
+    let last = map.len().checked_sub(1)?;
+    let last = u32::try_from(last).ok()?;
+    if at_end {
+        let len = u32::try_from(map.block(BlockId(last))?.text.len()).ok()?;
+        map.caret_at(BlockId(last), len)
+    } else {
+        map.caret_at(BlockId(0), 0)
+    }
+}
+
+/// 视觉行上/下移动（`LineUp`/`LineDown`）：保列 + `baseline ± pitch` + `hit_test`。
+///
+/// 步骤与规格 §3.7 一致：`caret_rect` 给列 x（L3），`baseline ± Block.pitch` 给目标
+/// y（L1，经 [`layout_to_px`] 变 L3），`hit_test_mapped` 在目标页做纵向最近行命中。
+///
+/// 跨页判据是"本页还有没有更靠下/靠上的视觉行"（扫页内 `blocks[].lines[].baseline`），
+/// 而不是"目标 y 是否越过版心"：块的末行常常离版心底还有一段距离，只看版心会把
+/// 末行的 ↓ 误判成"同一行内做横向吸附"。
+fn line_step(
+    map: &DocMap,
+    res: &LayoutResult,
+    caret: &Caret,
+    down: bool,
+    vm: ViewMap,
+) -> Option<Caret> {
+    if vm.zoom_milli <= 0 {
+        return None;
+    }
+    let (block_id, byte) = map.block_byte(caret)?;
+    let located = locate(res, block_id, byte)?;
+    let page = located.page;
+    let rect = caret_rect(res, map, caret, page, vm)?;
+    let baseline = located.line.baseline.milli();
+    let pitch = located.block.pitch.milli();
+    let content_h = res.setup.content_height().milli();
+    let target_y = if down {
+        baseline.saturating_add(pitch)
+    } else {
+        baseline.saturating_sub(pitch)
+    };
+    let (target_page, y_milli) = if down {
+        if has_line_after(res, page, baseline) {
+            (page, target_y.clamp(0, content_h))
+        } else if page + 1 < res.pages.len() {
+            (page + 1, 0)
+        } else {
+            (page, target_y.clamp(0, content_h))
+        }
+    } else if has_line_before(res, page, baseline) {
+        (page, target_y.clamp(0, content_h))
+    } else if page > 0 {
+        (page - 1, content_h)
+    } else {
+        (page, target_y.clamp(0, content_h))
+    };
+    let p = Point2 {
+        x: rect.x,
+        y: layout_to_px(
+            res,
+            Point2 {
+                x: Length::ZERO,
+                y: Length::from_milli(y_milli),
+            },
+            vm,
+        )
+        .y,
+    };
+    let hit = hit_test_mapped(res, target_page, p, vm)?;
+    map.caret_at(hit.block, hit.byte_offset)
+}
+
+/// `page` 上是否存在 baseline 严格大于 `baseline` 的视觉行（= 还有更靠下的行）。
+fn has_line_after(res: &LayoutResult, page: usize, baseline: i32) -> bool {
+    let Some(page) = res.pages.get(page) else {
+        return false;
+    };
+    page.blocks.iter().any(|block| {
+        block
+            .lines
+            .iter()
+            .any(|line| line.baseline.milli() > baseline)
+    })
+}
+
+/// `page` 上是否存在 baseline 严格小于 `baseline` 的视觉行（= 还有更靠上的行）。
+fn has_line_before(res: &LayoutResult, page: usize, baseline: i32) -> bool {
+    let Some(page) = res.pages.get(page) else {
+        return false;
+    };
+    page.blocks.iter().any(|block| {
+        block
+            .lines
+            .iter()
+            .any(|line| line.baseline.milli() < baseline)
+    })
+}
+
+/// `text` 里 `byte` 的前一个字符边界（`byte == 0` 时返回 0）。
+fn prev_char_boundary(text: &str, byte: usize) -> usize {
+    let mut offset = byte.min(text.len());
+    if offset == 0 {
+        return 0;
+    }
+    offset -= 1;
+    while offset > 0 && !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
+/// `text` 里 `byte` 的后一个字符边界（`byte >= len` 时返回 `len`）。
+fn next_char_boundary(text: &str, byte: usize) -> usize {
+    let mut offset = byte.min(text.len());
+    if offset >= text.len() {
+        return text.len();
+    }
+    offset += 1;
+    while offset < text.len() && !text.is_char_boundary(offset) {
+        offset += 1;
+    }
+    offset
 }
 
 /// 定位结果：插入点落在哪一页的哪个块的哪一行，以及该行合并后的簇盒。

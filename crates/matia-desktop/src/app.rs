@@ -18,8 +18,7 @@
 //!
 //! # 刻意没做的（§2.5）
 //!
-//! 不画**选区**（要 T-E4 的 `selection_rects`，下一波）；不做多窗口；不做 AI 面板；
-//! 不做 RTL 界面排布（阿语文案已能切换，方向翻转属 M2）。
+//! 不做多窗口；不做 AI 面板；不做 RTL 界面排布（阿语文案已能切换，方向翻转属 M2）。
 //!
 //! # 光标（T-E5）
 //!
@@ -27,12 +26,16 @@
 //! 不进纹理、不进 PDF（编辑层规格 §4.2）。T-E6 起插入点由编辑事件驱动（点击定位 /
 //! 键盘移动 / IME 提交），插入点的**真值**在 `crate::editor::Editor`（节点 id + 字节）。
 //!
-//! # 编辑闭环（T-E6）
+//! # 编辑闭环（T-E6 + 本轮补齐）
 //!
 //! 画布把指针/键盘/IME 事件交给 [`crate::editor::Editor`]（可无头注入的事件入口，
 //! 规格 §4.4）；`EditorOutcome.relayout == true` 时把编辑器的 `Tree` 搬进引擎
 //! （`ShellEngine::set_tree`）并**全量重排**，然后重光栅化、换纹理。预编辑串与光标
 //! 都是矢量叠层（不重光栅化文字像素）。
+//!
+//! **选区高亮**（§3.3/§4.2）也是矢量叠层：`edit_view::draw_selection` 把
+//! `selection::selection_rects` 的矩形画在纹理之上、纸张之内——选区/光标变化**不**
+//! 重排、**不**重光栅化；只有插入点**换页**时才换页纹理（滚动跟随光标页）。
 //!
 //! 降级路径（规格 §6.1 T-E6 要求写进代码）：当前是全量 `ShellEngine::relayout`，
 //! **T-E7 的 `LayoutCache` 落地后只换这一行**（`edit_frame` 里的注释标明切换点）。
@@ -758,11 +761,37 @@ impl MatiaApp {
             }
         }
         // 3. 事件消费（必须遍历 `input.events`，不能只看 `key_pressed`：IME 是事件不是按键）。
+        //    编辑前的插入点留一份：纯移动/选区变化不重排，但插入点可能被键盘移到别的页
+        //    （↓ 跨页、Ctrl/Cmd+End），壳要**滚动跟随光标页**（规格 §3.3：页是派生量）。
+        let caret_before = self.editor.as_ref().map(|editor| editor.caret().clone());
         let Some(editor) = self.editor.as_mut() else {
             return false;
         };
         let outcome = editor.handle_events(&events, &input);
+        let caret_after = editor.caret().clone();
         if !outcome.relayout {
+            // 文档没变 = 只可能变了插入点/选区：不重排、不重光栅化文字；只有"插入点换了页"
+            // 才需要换一张页纹理（滚动跟随光标页）。
+            if caret_before.as_ref() != Some(&caret_after) {
+                let follow = InputInfo {
+                    res: self.engine.res(),
+                    page: self.page,
+                    vm,
+                    canvas: CanvasMap {
+                        page_rect,
+                        canvas: (tw, th),
+                    },
+                    focused,
+                };
+                if let Some(page) = self.editor.as_ref().and_then(|ed| ed.caret_page(&follow)) {
+                    if page != self.page {
+                        self.page = page;
+                        self.tex_key = (usize::MAX, 0, 0);
+                        self.sync_texture(ui, tw, th);
+                        return true;
+                    }
+                }
+            }
             return false;
         }
         // 4. 文档改动 → 把编辑器的 `Tree`（真值）搬进引擎并重排。
@@ -1090,6 +1119,161 @@ mod tests {
         assert!(
             committed_frame.platform_output.ime.is_some(),
             "编辑帧也必须写 PlatformOutput.ime（候选窗锚点每帧刷新）"
+        );
+    }
+
+    /// A-10 样张 + 无头上下文的公共夹具（返回 `None` = 样张/字体缺，按仓库惯例跳过）。
+    fn open_sample() -> Option<(MatiaApp, egui::Context, crate::headless::FramePainter)> {
+        let doc = repo_path("bench/a10-minimal/book.mta");
+        let font = repo_path("assets/fonts/SourceHanSerifSC-Regular.otf");
+        if !doc.exists() || !font.exists() {
+            eprintln!("跳过：样张/字体缺失（scripts/bootstrap.sh 未拉）");
+            return None;
+        }
+        let engine = crate::open_document(&doc.to_string_lossy(), Some(&font.to_string_lossy()))
+            .expect("A-10 样张必须能打开");
+        let app = MatiaApp::new(engine, font.to_string_lossy().to_string());
+        let ctx = egui::Context::default();
+        MatiaApp::install_context(&ctx, app.engine().font_bytes());
+        let painter = crate::headless::FramePainter::new();
+        Some((app, ctx, painter))
+    }
+
+    /// 拖选是**纯叠层变化**：文档不变 → 不重排、不重光栅化（`tex_key` 与墨像素数都不变），
+    /// 只把选区画进矢量叠层（§4.2/§3.3）。这是"选区不得触发重光栅化"的机器判据。
+    #[test]
+    fn test_drag_select_does_not_rerasterize() {
+        let Some((mut app, ctx, mut painter)) = open_sample() else {
+            return;
+        };
+        // 预热两帧：egui 的可调面板尺寸在首帧后才稳定，纹理会因可用尺寸变化而合法
+        // 重做一次——必须在两帧**之后**再记录"拖选前的纹理键"，否则测的是面板落位。
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        assert!(app.last_ink() > 0, "预热帧画布必须落墨");
+        let ink_before = app.last_ink();
+        let tex_key_before = app.tex_key;
+        let tree_before = app.engine().doc().tree.clone();
+
+        // 第二帧：在画布上按下 → 拖到另一点（同一帧内 press + move，不释放）。
+        let from = egui::pos2(500.0, 400.0);
+        let to = egui::pos2(600.0, 500.0);
+        run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(to),
+            ],
+        );
+
+        // ① 选区真的产生了（否则"不重光栅化"是空对空）。
+        let editor = app.editor.as_ref().expect("A-10 样张必须有编辑层");
+        assert!(
+            !editor.selection().is_collapsed(),
+            "按下 + 拖动必须产生非折叠选区"
+        );
+        assert!(
+            editor.selection().anchor != editor.selection().focus,
+            "拖选必须让 anchor/focus 落在不同插入点"
+        );
+        // ② 文档未被改动。
+        assert_eq!(
+            app.engine().doc().tree,
+            tree_before,
+            "选区变化不得改动文档树"
+        );
+        // ③ 没有重光栅化：纹理键与墨像素数都不变（只重画叠层）。
+        assert_eq!(
+            app.tex_key, tex_key_before,
+            "拖选不得触发重光栅化（tex_key 必须不变）"
+        );
+        assert_eq!(
+            app.last_ink(),
+            ink_before,
+            "拖选不得触发重光栅化（墨像素数必须不变）"
+        );
+    }
+
+    /// 滚动跟随光标页：Ctrl/Cmd+End 把插入点移到文档尾，壳层当前页必须跟到末页
+    /// （页是派生量，§3.3；否则下一帧 `caret_rect` 在当前页返回 None → IME 锚点丢）。
+    #[test]
+    fn test_keyboard_follows_caret_page() {
+        let Some((mut app, ctx, mut painter)) = open_sample() else {
+            return;
+        };
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        let pages = app.engine().res().pages.len();
+        if pages < 2 {
+            eprintln!("跳过：A-10 样张只有 {pages} 页，跨页跟随没有信息量");
+            return;
+        }
+        assert_eq!(app.page, 0, "夹具前提：打开文档停在第 1 页");
+
+        // 让画布拿到键盘焦点（点击 = 请求焦点，焦点是事件入口的开关）。
+        let pos = egui::pos2(500.0, 400.0);
+        run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+
+        // Ctrl/Cmd+End = 文档尾（§3.7 的 `DocEnd`）。
+        run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![egui::Event::Key {
+                key: egui::Key::End,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+        );
+        assert_eq!(
+            app.page,
+            pages - 1,
+            "Ctrl/Cmd+End 后壳层当前页必须跟到插入点所在页（末页）"
+        );
+        let editor = app.editor.as_ref().expect("A-10 样张必须有编辑层");
+        let last_len = app
+            .engine()
+            .doc()
+            .tree
+            .nodes
+            .iter()
+            .rev()
+            .find(|node| !node.text.is_empty())
+            .map(|node| node.text.len())
+            .unwrap_or(0);
+        assert_eq!(
+            editor.caret().byte_offset,
+            last_len,
+            "Ctrl/Cmd+End 必须把插入点放到文档最后一个可编辑节点的末尾"
         );
     }
 }

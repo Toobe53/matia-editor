@@ -27,12 +27,19 @@
 //!   字体；只有跨页测试要走真排版，字体缺失时按仓库惯例 `return`（不假绿）。
 
 use matia_core::doc::{Node, NodeProps, Tree};
+use matia_core::edit::caret::RectPx;
 use matia_core::edit::doc_map::DocMap;
-use matia_core::edit::selection::{delete_selection, selection_range, selection_text, Selection};
+use matia_core::edit::selection::{
+    delete_selection, selection_range, selection_rects, selection_text, Selection,
+};
 use matia_core::edit::word::{word_class, word_span_at, WordClass};
-use matia_core::edit::{Caret, CaretKey, NodeId};
-use matia_core::layout::{layout, Block, BlockId, LayoutResult, PageSetup};
-use skrifa::FontRef;
+use matia_core::edit::{Caret, CaretKey, NodeId, Point2, Px, ViewMap};
+use matia_core::geom::Length;
+use matia_core::layout::{
+    layout, Block, BlockId, BlockKind, GlyphBox, LayoutResult, Line, Page, PageSetup,
+};
+use matia_core::page::Grid;
+use skrifa::{FontRef, GlyphId};
 
 // ---------------------------------------------------------------- 夹具
 
@@ -995,5 +1002,295 @@ fn test_selection_spans_two_pages() {
             byte_offset: start as usize
         },
         "跨页删除点 = 选区起点"
+    );
+}
+
+// ---------------------------------------------------------------- 3. 选区高亮矩形（§3.3）
+
+/// 合成正文度量：与 A4 默认 10.5 pt 的真实 hhea 度量同量级（`ascent + descent <= pitch`）。
+const RECT_ASCENT: i32 = 12_086;
+const RECT_DESCENT: i32 = 3_034;
+const RECT_PITCH: i32 = 15_750;
+/// 精确映射：1 毫点 = 1 像素，`layout_to_px` 无量化噪声（矩形可以逐字段 assert_eq!）。
+const RECT_EXACT_ZOOM: i32 = 1_000_000;
+
+fn rect_exact_vm() -> ViewMap {
+    ViewMap {
+        zoom_milli: RECT_EXACT_ZOOM,
+        origin: Point2 { x: Px(0), y: Px(0) },
+    }
+}
+
+fn rect_glyph(x: i32, baseline: i32, cluster: (u32, u32)) -> GlyphBox {
+    GlyphBox {
+        gid: GlyphId::new(1),
+        ch: '字',
+        x: Length::from_milli(x),
+        baseline: Length::from_milli(baseline),
+        advance: Length::from_milli(RECT_ASCENT + RECT_DESCENT),
+        size: Length::from_milli(10_500),
+        cluster_start: cluster.0,
+        cluster_end: cluster.1,
+    }
+}
+
+fn rect_line(glyphs: Vec<GlyphBox>, baseline: i32) -> Line {
+    Line {
+        glyphs,
+        baseline: Length::from_milli(baseline),
+        width: Length::ZERO,
+        badness: 0,
+    }
+}
+
+fn rect_block(id: u32, fragment: u16, lines: Vec<Line>) -> Block {
+    let top = lines
+        .first()
+        .map(|line| line.baseline.milli() - RECT_ASCENT)
+        .unwrap_or(0);
+    Block {
+        id: BlockId(id),
+        fragment,
+        kind: BlockKind::Paragraph,
+        lines,
+        top: Length::from_milli(top),
+        ascent: Length::from_milli(RECT_ASCENT),
+        descent: Length::from_milli(RECT_DESCENT),
+        pitch: Length::from_milli(RECT_PITCH),
+    }
+}
+
+fn rect_res(pages: Vec<Vec<Block>>) -> LayoutResult {
+    let grid = Grid::new(
+        Length::from_milli(RECT_PITCH),
+        Length::from_milli(RECT_ASCENT),
+    );
+    LayoutResult {
+        setup: PageSetup::a4_default(),
+        pages: pages
+            .into_iter()
+            .map(|blocks| Page {
+                blocks,
+                grid,
+                items: Vec::new(),
+            })
+            .collect(),
+        glyph_count: 0,
+    }
+}
+
+#[test]
+fn test_selection_rects_cover_exactly() {
+    // 2 个视觉行 × 4 个汉字（每字 3 字节、步进 = 行带高，簇盒首尾相接）：
+    // 选中第 0 行第 2 个字 → 第 1 行第 2 个字起，逐行求交应得 2 个矩形，
+    // **面积和 == 选中各簇盒面积和**（簇盒首尾相接，所以没有 overlap/gap）。
+    let text = "汉字汉字汉字汉字"; // 8 字 = 24 字节
+    assert_eq!(text.len(), 24, "夹具必须是 8 个 3 字节汉字");
+    let tree = make_tree(vec![node("par-0001", "Paragraph", None, text)]);
+    let map = DocMap::build(&tree).expect("夹具必须能构建 DocMap");
+    let adv = RECT_ASCENT + RECT_DESCENT; // 簇宽 = 行带高（面积等式最干净的口径）
+    let lines = vec![
+        rect_line(
+            (0..4)
+                .map(|i| rect_glyph(i * adv, 15_000, (3 * i as u32, 3 * i as u32 + 3)))
+                .collect(),
+            15_000,
+        ),
+        rect_line(
+            (0..4)
+                .map(|i| {
+                    rect_glyph(
+                        i * adv,
+                        15_000 + RECT_PITCH,
+                        (12 + 3 * i as u32, 12 + 3 * i as u32 + 3),
+                    )
+                })
+                .collect(),
+            15_000 + RECT_PITCH,
+        ),
+    ];
+    let res = rect_res(vec![vec![rect_block(0, 0, lines)]]);
+    let vm = rect_exact_vm();
+    let margin = res.setup.margin.milli();
+
+    // 选区：字节 3（第 0 行第 2 字起点）→ 字节 15（第 1 行第 2 字起点）。
+    let sel = Selection {
+        anchor: map.caret_at(BlockId(0), 3).expect("块内字节 3"),
+        focus: map.caret_at(BlockId(0), 15).expect("块内字节 15"),
+    };
+    let rects = selection_rects(&res, &map, &sel, vm);
+    assert_eq!(rects.len(), 2, "两行各一个矩形（逐行求交）");
+
+    // 逐矩形断言页/几何来源（内容等式：x/y/w/h 全部由簇盒 + 行带精确算出）。
+    let expected = vec![
+        (
+            0usize,
+            RectPx {
+                x: Px(margin + adv),                  // 第 0 行第 2 字左边界
+                y: Px(margin + 15_000 - RECT_ASCENT), // 行带顶
+                w: Px(3 * adv),                       // 第 2..4 字（3 个簇）
+                h: Px(RECT_ASCENT + RECT_DESCENT),    // 行带高
+            },
+        ),
+        (
+            0usize,
+            RectPx {
+                x: Px(margin), // 第 1 行第 1 字左边界
+                y: Px(margin + 15_000 + RECT_PITCH - RECT_ASCENT),
+                w: Px(adv), // 只选中第 1 个字
+                h: Px(RECT_ASCENT + RECT_DESCENT),
+            },
+        ),
+    ];
+    assert_eq!(rects, expected, "矩形必须是簇盒 + 行带的精确内容等式");
+
+    // 面积等式：两个矩形面积和 == 选中各簇盒面积和（簇盒 = 步进 × 行带高）。
+    let area_of = |r: &RectPx| i64::from(r.w.0) * i64::from(r.h.0);
+    let rect_area: i64 = rects.iter().map(|(_, r)| area_of(r)).sum();
+    let mut cluster_area: i64 = 0;
+    for (page_index, page) in res.pages.iter().enumerate() {
+        for block in &page.blocks {
+            for line in &block.lines {
+                for glyph in &line.glyphs {
+                    let from = 3u32;
+                    let to = 15u32;
+                    if from <= glyph.cluster_start && glyph.cluster_end <= to {
+                        let box_area = i64::from(glyph.advance.milli())
+                            * i64::from(RECT_ASCENT + RECT_DESCENT);
+                        cluster_area += box_area;
+                        assert_eq!(page_index, 0, "合成夹具只有一页：选中簇必须全部在页 0");
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        rect_area, cluster_area,
+        "高亮矩形面积和必须等于选中各簇盒面积和（容许 overlap = 0）"
+    );
+    // 负控制：面积等式不是空对空（4 个汉字被选中）。
+    assert_eq!(cluster_area, 4 * i64::from(adv) * i64::from(adv));
+
+    // 折叠选区 / 退化映射：空结果（不是错误、不是 panic）。
+    assert!(selection_rects(&res, &map, &Selection::collapsed(sel.anchor.clone()), vm).is_empty());
+    let bad_vm = ViewMap {
+        zoom_milli: 0,
+        origin: Point2 { x: Px(0), y: Px(0) },
+    };
+    assert!(selection_rects(&res, &map, &sel, bad_vm).is_empty());
+}
+
+#[test]
+fn test_selection_rects_spans_two_pages() {
+    // "长文档跨页选择 → page 集合 == {0,1}"：用真排版的长正文块（会被拆成多个片段），
+    // 选区从第 0 页片段末行最后一个簇 → 第 1 页片段首行第 3 个簇。
+    let Some(bytes) = load_font() else {
+        return;
+    };
+    let Ok(font) = FontRef::new(&bytes) else {
+        return;
+    };
+    let long = "排版引擎的连续版式把块按顺序填进页面，块高于版心时拆成多个片段。".repeat(90);
+    let tree = make_tree(vec![node("par-0001", "Paragraph", None, &long)]);
+    let map = DocMap::build(&tree).expect("夹具是合法 Tree");
+    let res = layout(&tree, &font, &PageSetup::a4_default());
+    let vm = rect_exact_vm();
+    let margin = res.setup.margin.milli();
+
+    let mut fragments: Vec<(usize, &Block)> = Vec::new();
+    for (page_index, page) in res.pages.iter().enumerate() {
+        for block in &page.blocks {
+            if block.id == BlockId(0) {
+                fragments.push((page_index, block));
+            }
+        }
+    }
+    assert!(
+        fragments.len() >= 2,
+        "夹具前提：正文块必须跨页（否则下面的跨页断言没有信息量）"
+    );
+    let (page_a, block_a) = fragments[0];
+    let (page_b, block_b) = fragments[1];
+    assert_ne!(page_a, page_b, "负控制：前两个片段必须落在不同页");
+    assert_eq!((page_a, page_b), (0, 1), "夹具前提：跨页 = 页 0 → 页 1");
+
+    let last_line = block_a.lines.last().expect("非空片段必有行");
+    let start_glyph = last_line.glyphs.last().expect("非空行必有字形");
+    let start = start_glyph.cluster_start;
+    let first_line = block_b.lines.first().expect("非空片段必有行");
+    let end_glyph = first_line
+        .glyphs
+        .get(2)
+        .or_else(|| first_line.glyphs.last())
+        .expect("非空行必有字形");
+    let end = end_glyph.cluster_end;
+    let boundary = first_line
+        .glyphs
+        .first()
+        .expect("非空行必有字形")
+        .cluster_start;
+    assert!(
+        start < boundary && boundary <= end,
+        "夹具前提：选区必须真的跨过页边界（start={start}, boundary={boundary}, end={end}）"
+    );
+
+    let sel = Selection {
+        anchor: map.caret_at(BlockId(0), start).expect("起点字节可落 caret"),
+        focus: map.caret_at(BlockId(0), end).expect("终点字节可落 caret"),
+    };
+    let rects = selection_rects(&res, &map, &sel, vm);
+    assert!(!rects.is_empty(), "跨页选区必须至少画出一个矩形");
+
+    // 页集合 == {0, 1}（规格 §3.3 第 2 条：跨页 = 结果里出现 ≥2 个 page 值）。
+    let mut pages: Vec<usize> = rects.iter().map(|(page, _)| *page).collect();
+    pages.sort_unstable();
+    pages.dedup();
+    assert_eq!(
+        pages,
+        vec![0, 1],
+        "跨页选区的 page 值集合必须恰好是 {{0,1}}"
+    );
+    assert_eq!(
+        rects.len(),
+        2,
+        "跨页边界两侧各一行被部分选中 → 恰好 2 个矩形"
+    );
+
+    // 逐矩形断言页/几何来源（内容等式，从当页片段的字形直接重算）。
+    let expected_a = RectPx {
+        x: Px(margin + start_glyph.x.milli()),
+        y: Px(margin + last_line.baseline.milli() - block_a.ascent.milli()),
+        w: Px(start_glyph.advance.milli()),
+        h: Px(block_a.ascent.milli() + block_a.descent.milli()),
+    };
+    assert_eq!(
+        rects[0],
+        (page_a, expected_a),
+        "页 0 矩形必须是末行末簇的精确盒"
+    );
+    let third_right = end_glyph.x.milli() + end_glyph.advance.milli();
+    let expected_b = RectPx {
+        x: Px(margin + first_line.glyphs[0].x.milli()),
+        y: Px(margin + first_line.baseline.milli() - block_b.ascent.milli()),
+        w: Px(third_right - first_line.glyphs[0].x.milli()),
+        h: Px(block_b.ascent.milli() + block_b.descent.milli()),
+    };
+    assert_eq!(
+        rects[1],
+        (page_b, expected_b),
+        "页 1 矩形必须是首行前 3 个簇的精确盒"
+    );
+
+    // 与 `caret_rect` 同源：两端的矩形 x 必须等于各自 caret 的矩形（页/行带口径一致）。
+    let caret_start = map.caret_at(BlockId(0), start).expect("起点 caret");
+    let rect_start = matia_core::edit::caret::caret_rect(&res, &map, &caret_start, page_a, vm)
+        .expect("起点在当前页有矩形");
+    assert_eq!(
+        rect_start.x, expected_a.x,
+        "选区左边界必须与光标矩形同一 x 口径"
+    );
+    assert_eq!(
+        rect_start.y, expected_a.y,
+        "选区行带顶必须与光标矩形同一 y 口径"
     );
 }
