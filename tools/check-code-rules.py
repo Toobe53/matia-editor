@@ -337,7 +337,7 @@ def check_bash32_vars() -> list[str]:
     """
     out = []
     for f in glob.glob("**/*.sh", recursive=True):
-        if f.startswith("target/") or "archive/" in f:
+        if f.startswith(("target/", "out/")) or "archive/" in f:
             continue
         try:
             text = open(f, encoding="utf-8", errors="ignore").read()

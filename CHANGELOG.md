@@ -30,6 +30,16 @@
 - 13 条 ADR、开发手册（入门/日常）、架构图（Mermaid + ASCII）、开发规范（13 组正反例）
 
 ### Changed
+- **「行号 == 断点号」从隐式假设变成显式契约**（M4 拆分留下的债）：`layout/build.rs` 现在产出
+  `BreakToLine`——断点号 ↔ 行号的**双向映射**（首项 0、末项 == 行数、逐项单调，由增量记账**构造保证**，
+  不是断言出来的）。`layout/stack.rs` 的孤寡行判据不再把行号当断点号用：`total` 取自映射、
+  分割点经 `split_point` 换算（行号 → 产出它的断点 → 该断点之前的行数，往返恒等）。
+  旧的 `debug_assert_eq!(lines.len(), breaks.len())` 因此删除——零高度行/允许空行将来真出现时，
+  判据仍落在正确的行位置，而不是 debug 版 panic、release 版静默错判。两处 `pub(crate)` 新入口
+  `BreakToLine::{total_lines, split_point}` 已登记 `tools/api-surface.txt`（非契约）。
+  证据：`tests/break_index_invariant.rs` 从公开 API 独立复算——3 份语料 **828 个块 / 2301 个断点**
+  全部 `断点数 == 行数`（0 反例）；改前改后 `matia typeset` 的 PDF **逐字节相同**
+  （lesson-3p / lesson / 压力语料三份 sha256 全等，见下一条的哈希）
 - **布局拆两 pass**（开发文档 §23，纯重构/零行为变化）：`layout.rs` 一个函数干完的
   "断行 + 行内定位 + 分页"拆成 `layout/build.rs`（pass 1：文本 → 盒子，唯一碰字体）与
   `layout/stack.rs`（pass 2：盒子 → 页，分页/孤寡行/基线网格，不碰字体）。

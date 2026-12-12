@@ -110,12 +110,17 @@ pub struct Token {
 
 /// 把文本切成"KP 项序列 + 字形 token"——**唯一的** tokenizer，禁则在此落地。
 ///
-/// 调用方（layout）依赖这三条约定，缺一条都无法把断点映射回字形：
+/// 调用方（layout）依赖这四条约定，缺一条都无法把断点映射回字形：
 /// 1. **每个 token 恰好对应一个 `Item::Box`**，且顺序一致 → 按序消费即可；
 /// 2. 空白**不是** token：它产生一根 `Glue`（可断/可伸/可缩），所以行尾空白不留位；
 /// 3. 断点合法性在 token 层判定：行首禁则字符**前**、行尾禁则字符**后**放
 ///    `Penalty{cost: INF_PENALTY}`（禁断）；合法断点放 `Glue`，自然宽取
 ///    [`between_gap`]（中西文之间 0.25em，其余 0）。
+/// 4. **空白不豁免禁则**：空白本身是胶（`kp::legal_break` 认为「胶 + 其后是 Box」
+///    可断），所以「空白 → 行首禁则字符」这一对若不管，`：`／`，` 会被顶到行首。
+///    判定看空白**两侧的非空白字符**：空白前最后一个非空白字符是行尾禁则、
+///    或空白后第一个非空白字符是行首禁则时，在胶后补一个 `INF_PENALTY` 惩罚点——
+///    胶的宽度/伸缩量不动（"空白处可断"这个正确行为在合法位置照旧成立）。
 ///
 /// `measure` 返回 `None` 表示该字缺字（cmap 未覆盖）：整字跳过、不产盒子，
 /// 也不影响前后字符的断点关系（M1 由字体回退链处理，PRD §9.4）。
@@ -132,6 +137,11 @@ pub fn tokenize_items(
     let mut items: Vec<Item> = Vec::with_capacity(text.len() * 2 + 2);
     let mut tokens: Vec<Token> = Vec::with_capacity(text.len());
     let mut prev: Option<char> = None;
+    // 空白前最后一个**产出盒子**的非空白字符：`prev` 遇空白会被清掉（空白两侧不叠
+    // 中西文间距），但禁则判定需要跨过空白看到它（见函数文档第 4 条）。
+    let mut prev_nonspace: Option<char> = None;
+    // 上一项是空白胶（或空白后紧跟的缺字）：下一个产出盒子的字符要补禁则判定。
+    let mut after_space = false;
 
     for c in text.chars() {
         if c.is_whitespace() {
@@ -142,12 +152,26 @@ pub fn tokenize_items(
                 shrink: Length::from_em_per_mille(em, 100),
             });
             prev = None; // 空白两侧不再叠中西文间距
+            after_space = true;
             continue;
         }
         let Some(adv) = measure(c) else {
             continue; // 缺字：跳过，且不改 prev（断点关系仍按可见字符算）
         };
-        if let Some(p) = prev {
+        if after_space {
+            // 跨过空白看两侧的非空白字符：任一侧是禁则字符 → 这根空白胶后不得断行。
+            // 惩罚点宽度 0（空白胶已经供了间距），只负责把断点判死。
+            after_space = false;
+            if let Some(p) = prev_nonspace {
+                if is_tail_forbidden(p) || is_head_forbidden(c) {
+                    items.push(Item::Penalty {
+                        width: Length::ZERO,
+                        cost: INF_PENALTY,
+                        flagged: false,
+                    });
+                }
+            }
+        } else if let Some(p) = prev {
             let gap = between_gap(p, c, em);
             if is_tail_forbidden(p) || is_head_forbidden(c) {
                 // 禁则：此处不得断行——行首禁则不会被顶到行首，行尾禁则不会被留在行尾
@@ -172,6 +196,7 @@ pub fn tokenize_items(
             size: em,
         });
         prev = Some(c);
+        prev_nonspace = Some(c);
     }
 
     // 段末强制断点：末行据此识别（\parfillskip）

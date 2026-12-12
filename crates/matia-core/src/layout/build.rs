@@ -46,13 +46,113 @@ pub(crate) struct BuiltBlock {
     pub(crate) kind: BlockKind,
     /// 行（`glyphs[i].baseline` 与 `baseline` 均为 0，由 pass 2 填）
     ///
-    /// 下标 == 旧实现的断点下标 `bi`：生产 tokenizer 的每个断点都产出至少一个字形
-    /// （合法断点必须落在 `Box` 之前，末断点是段末强制惩罚点；
-    /// `kp::emergency_breaks` 也显式跳过空区间），所以"行号 ↔ 断点号"是 1:1。
-    /// pass 2 的孤寡行判据（`para_split_allowed(total, bi, ..)`）依赖这条关系。
+    /// **行号与断点号不是同一个东西**：换算只走 [`BuiltBlock::break_to_line`]。
+    /// 生产 tokenizer 今天恰好让每个断点都产出至少一个字形（合法断点必须落在
+    /// `Box` 之前，末断点是段末强制惩罚点，`kp::emergency_breaks` 显式跳过空区间），
+    /// 于是映射是恒等；但这条等号是**映射的一个性质**，不是可以假设的前提。
     pub(crate) lines: Vec<Line>,
+    /// 断点号 ↔ 行号的显式映射（pass 2 做分页/孤寡行判据的唯一换算入口）
+    pub(crate) break_to_line: BreakToLine,
     /// 行度量
     pub(crate) metrics: KindMetrics,
+}
+
+/// 断点号 ↔ 行号的显式映射：从 pass 1 交给 pass 2 的**契约**。
+///
+/// ## 它取代了什么隐式假设
+///
+/// M4 拆 pass 时，孤寡行判据 `page::para_split_allowed(total, at, ..)` 的两个输入
+/// 都来自"段落里有几行、断点之前有几行"。旧实现（单循环）里这两个数是**断点数**；
+/// 拆成两 pass 后它们变成**行数**。两者只在"行号 == 断点号"时相等，而这条等号当时
+/// 只靠三条外部事实维系（合法断点必落在 `Box` 之前、末断点是段末强制惩罚点、
+/// `emergency_breaks` 跳过空区间），并用一个 `debug_assert_eq!` 钉着。
+///
+/// 这条等号靠不住：一旦出现零高度盒子或允许空行（公式空行、表格空行、将来任何
+/// 非文本节点），`lines.len() != breaks.len()`，**而且编译器不会报错**——旧代码只会
+/// 在 debug 版 panic，或在 release 版把判据判到错的行位置上。
+///
+/// ## 现在它是数据，不是假设
+///
+/// `prefix[k]` = 前 `k` 个断点产出的行数（`k` 取 0..=断点数）。于是：
+///
+/// - `prefix[0] == 0` 且 `prefix[断点数] == lines.len()`：**由构造保证**（增量记账，
+///   见 [`BreakToLine::note_line`] / [`BreakToLine::note_empty`]），没有可失败的路径；
+/// - `prefix` 严格递增 ⟺ 每个断点恰好产出一行。今天的生产路径满足它，
+///   由 `tests/break_index_invariant.rs` 从**公开 API 独立复算**（不经本模块）；
+/// - 若某个断点产不出行，相邻两项相等：映射如实记下"该断点之前有几行"，
+///   pass 2 查表拿到的是真实行数，判据仍然判在正确的行位置上——不必 panic，
+///   也不必在 release 版降级成错误码。
+///
+/// 两个方向互为逆：`lines_before_break(break_of_line(i)) == i`（由构造保证，
+/// 单元测试逐行钉住）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BreakToLine {
+    /// `prefix[k]` = 前 `k` 个断点产出的行数；长度 = 断点数 + 1（初始 `[0]`）
+    prefix: Vec<usize>,
+    /// 已记账的行数（恒等于 `prefix` 的末项；单独存一份省得每次取末项）
+    lines: usize,
+}
+
+impl BreakToLine {
+    /// 空映射：零个断点、零行（`prefix == [0]`）。
+    fn new() -> Self {
+        Self {
+            prefix: vec![0],
+            lines: 0,
+        }
+    }
+
+    /// 记一个**产出了行**的断点（`lines` 里刚 push 了一行）。
+    fn note_line(&mut self) {
+        self.lines += 1;
+        self.prefix.push(self.lines);
+    }
+
+    /// 记一个**没产出行**的断点（零高度盒子/空行）。
+    ///
+    /// 行数原地不动，映射照样记一项：这项的存在本身就是"断点号不是行号"的证据，
+    /// 而它之前的行数由 `prefix` 如实给出。
+    fn note_empty(&mut self) {
+        self.prefix.push(self.lines);
+    }
+
+    /// 这张表记下的**总行数**（pass 2 的 `total`；**不是**断点数）。
+    /// 仅供测试：暴露 prefix 用于内容等式断言。
+    #[cfg(test)]
+    pub(crate) fn debug_prefix(&self) -> &[usize] {
+        &self.prefix
+    }
+
+    pub(crate) fn total_lines(&self) -> usize {
+        self.lines
+    }
+
+    /// 断点 `at` 之前的行数（`at` 越界时夹到总行数）。
+    fn lines_before_break(&self, at: usize) -> usize {
+        match self.prefix.get(at) {
+            Some(&n) => n,
+            None => self.lines,
+        }
+    }
+
+    /// 产出第 `line` 行的断点号（[`Self::lines_before_break`] 的逆）。
+    ///
+    /// 取**最后**一个 `prefix[k] <= line`：零高度断点会让相邻两项相等，
+    /// 取第一次出现的位置会指到"没产出行"的那一项上。
+    fn break_of_line(&self, line: usize) -> usize {
+        self.prefix
+            .partition_point(|&n| n <= line)
+            .saturating_sub(1)
+    }
+
+    /// pass 2 的分割点：把"本块已排进页面的行数"换成孤寡行判据吃的**行数**。
+    ///
+    /// 行号 → 产出它的断点 → 该断点之前的行数，往返恒等（所以 1:1 时返回值 == 入参，
+    /// **零行为变化是结构性的**）。等号将来破了，它给的仍然是真实行数而不是断点号，
+    /// 判据不会判在错的行上。
+    pub(crate) fn split_point(&self, placed: usize) -> usize {
+        self.lines_before_break(self.break_of_line(placed))
+    }
 }
 
 /// pass 1 的一次完整产出：盒子序列 + 它们共用的基线网格。
@@ -149,6 +249,9 @@ fn build_one(
     // 3) 行内定位：非末行两端对齐（T1），宽度与字形 x 在同一遍里累加出来。
     //    基线**不在这里定**——它取决于该行落在哪一页，是 pass 2 的事。
     let mut lines: Vec<Line> = Vec::with_capacity(breaks.len());
+    // 断点→行号的记账与本循环同源：每个断点要么产出一行（`note_line`），
+    // 要么产不出（`note_empty`）。映射因此不可能与 `lines` 脱节。
+    let mut break_to_line = BreakToLine::new();
     let mut from_item = 0usize;
     let mut from_token = 0usize;
     for (bi, b) in breaks.iter().enumerate() {
@@ -172,7 +275,12 @@ fn build_one(
         );
         from_token = next_token;
         if line_glyphs.is_empty() {
-            continue; // 两个断点之间没有字形：不产出空行
+            // 两个断点之间没有字形：不产出空行。
+            // 旧实现在这里只是 `continue`——"行号 == 断点号"就此被打破而**没人记账**，
+            // 后面那个 `debug_assert_eq!` 才事后崩掉。现在记账：映射里多记一项
+            // "原地不动"，pass 2 查表拿到的是真实行数，判据不受影响。
+            break_to_line.note_empty();
+            continue;
         }
         lines.push(Line {
             glyphs: line_glyphs,
@@ -180,22 +288,27 @@ fn build_one(
             width: line_width,
             badness: b.badness,
         });
+        break_to_line.note_line();
     }
     if lines.is_empty() {
         return None;
     }
-    // 1:1 不变量的最后一道闸：空行会让行号与断点号错位，pass 2 的孤寡行判据即失真。
-    // 生产路径上不可能触发（见 `lines` 字段的文档），触发即说明断行层改了约定。
+    // 映射自证：记账的行数必须与真正 push 进去的行数一致。
+    // 由构造保证（`note_line` 是唯一 push 点，紧随 `lines.push`），这里是抓
+    // "构造代码自己被改坏"的笔误——**不再**要求 `lines.len() == breaks.len()`：
+    // 那条等号是映射的一个性质（今天的生产路径成立，见 tests/break_index_invariant.rs），
+    // 不是 pass 2 的前提。
     debug_assert_eq!(
+        break_to_line.total_lines(),
         lines.len(),
-        breaks.len(),
-        "每个断点必须恰好产出一行（pass 2 用行号当断点号）"
+        "断点↔行号映射与行数不一致：pass 2 的 total 取自这张表"
     );
 
     Some(BuiltBlock {
         id,
         kind,
         lines,
+        break_to_line,
         metrics,
     })
 }
@@ -375,4 +488,149 @@ fn place_line(
         }
     }
     (x, out, ti)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 仓库自带的样张语料（不新增夹具：跑的就是生产输入）。
+    fn corpora() -> [(&'static str, &'static str); 2] {
+        [
+            (
+                "lesson-3p",
+                include_str!("../../../../docs/sample/lesson-3p.txt"),
+            ),
+            ("lesson", include_str!("../../../../docs/sample/lesson.txt")),
+        ]
+    }
+
+    fn font_bytes() -> Vec<u8> {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/SourceHanSerifSC-Regular.otf"
+        );
+        std::fs::read(p).unwrap_or_default()
+    }
+
+    /// **零高度行造不出来，就在映射这一层造**：手工记一个"产不出行的断点"。
+    ///
+    /// 这正是将来会破掉旧 `debug_assert_eq!(lines.len(), breaks.len())` 的输入
+    /// （公式空行、表格空行、任何零高度盒子）。断言两件事：
+    /// 1. 映射如实记下"该断点之前有几行"（而不是把人骗回"断点号 == 行号"）；
+    /// 2. 孤寡行判据在**行空间**下给出的裁决是正确的，而在断点空间下会放行一个寡行。
+    #[test]
+    fn test_break_to_line_zero_height_break() {
+        let mut map = BreakToLine::new();
+        map.note_line(); // 断点 0 → 行 0
+        map.note_line(); // 断点 1 → 行 1
+        map.note_empty(); // 断点 2 → 零高度：一行都排不下
+        map.note_line(); // 断点 3 → 行 2
+        assert_eq!(map.prefix, vec![0, 1, 2, 2, 3], "记账形状");
+        assert_eq!(map.total_lines(), 3, "总行数 == 真实行数，不是断点数 4");
+
+        assert_eq!(map.lines_before_break(0), 0);
+        assert_eq!(map.lines_before_break(1), 1);
+        assert_eq!(map.lines_before_break(2), 2);
+        assert_eq!(map.lines_before_break(3), 2, "断点 2 之前只有 2 行");
+        assert_eq!(map.lines_before_break(4), 3, "越界夹到总行数");
+
+        // 单调**不减**：零高度断点让相邻两项相等，这是它的合法输入
+        //（严格递增只对"每个断点恰好一行"成立，见下一个测试）。
+        assert!(map.prefix.windows(2).all(|w| w[0] <= w[1]), "必须单调不减");
+        assert_eq!(
+            map.break_of_line(2),
+            3,
+            "第 2 行来自断点 3（断点 2 没产出行）"
+        );
+        for line in 0..map.total_lines() {
+            assert_eq!(
+                map.split_point(line),
+                line,
+                "行 {line}：断点→行号往返必须恒等"
+            );
+        }
+
+        // 负控制：拿断点数当行数，判据会**放行**一个寡行（3 行的段落只剩 1 行）。
+        assert!(
+            crate::page::para_split_allowed(4, 2, 2, 2),
+            "断点空间下 para_split_allowed(4, 2) 为真——这就是错判的来源"
+        );
+        assert!(
+            !crate::page::para_split_allowed(map.total_lines(), map.split_point(2), 2, 2),
+            "行空间下 3 行段落在第 2 行后切开只剩 1 行，必须拒绝"
+        );
+    }
+
+    #[test]
+    fn test_break_to_line_empty_and_clamp() {
+        let map = BreakToLine::new();
+        assert_eq!(map.prefix, vec![0], "空映射 == 一个断点都没有");
+        assert_eq!(map.total_lines(), 0);
+        assert_eq!(map.lines_before_break(0), 0);
+        assert_eq!(map.lines_before_break(9), 0, "越界夹到总行数");
+        assert_eq!(map.break_of_line(0), 0);
+    }
+
+    /// 生产语料上的**实测**：今天每个断点恰好产出一行（映射严格递增 + 恒等）。
+    ///
+    /// 这条断言就是那份"隐式假设"的正文：旧代码用一个 `debug_assert_eq!` 钉它，
+    /// 现在钉在这里——**在测试里钉等价关系，在运行期用映射吸收不等价**。
+    #[test]
+    fn test_break_to_line_identity_on_production_corpora() {
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return; // 字体未就绪时跳过（bootstrap.sh 会拉）
+        }
+        let font = skrifa::FontRef::new(&bytes).expect("字体");
+        let setup = PageSetup::a4_default();
+        let mut blocks_checked = 0usize;
+        let mut lines_checked = 0usize;
+        for (name, text) in corpora() {
+            let paras = crate::layout::paragraphs_from_text(text);
+            let built = build_blocks(&paras, &font, &setup, 0);
+            assert!(!built.blocks.is_empty(), "{name}：至少产出一个盒子");
+            for b in &built.blocks {
+                let n = b.lines.len();
+                let p = &b.break_to_line.prefix;
+                assert_eq!(
+                    p.len(),
+                    n + 1,
+                    "{name} 块 {:?}：断点数必须等于行数（今天生产路径的实测）",
+                    b.id
+                );
+                assert_eq!(p.first().copied(), Some(0), "首项必须为 0");
+                assert_eq!(p.last().copied(), Some(n), "末项必须 == lines.len()");
+                assert!(
+                    p.windows(2).all(|w| w[1] == w[0] + 1),
+                    "{name} 块 {:?}：必须严格递增（每个断点恰好一行）",
+                    b.id
+                );
+                // 内容是逐项的：映射必须恰好等于 [0,1,2,…,行数]（每断点恰好一行时的唯一正确形态）
+                let expected: Vec<usize> = (0..=n).collect();
+                assert_eq!(
+                    b.break_to_line.debug_prefix(),
+                    expected.as_slice(),
+                    "映射必须逐项等于 0..=行数（块 {id}）",
+                    id = b.id.0
+                );
+                for line in 0..n {
+                    assert_eq!(
+                        b.break_to_line.split_point(line),
+                        line,
+                        "{name} 块 {:?} 第 {line} 行：往返必须恒等",
+                        b.id
+                    );
+                }
+                blocks_checked += 1;
+                lines_checked += n;
+            }
+        }
+        // 防空转：语料的**具体规模**被钉死（内容断言，不是阈值）
+        assert_eq!(
+            (blocks_checked, lines_checked),
+            (25usize, 119usize),
+            "语料规模变了：应重新核对（lesson-3p 19 块/109 行 + lesson 6 块/10 行）"
+        );
+    }
 }

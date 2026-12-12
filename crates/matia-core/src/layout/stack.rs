@@ -61,7 +61,11 @@ struct Placement {
     kind: BlockKind,
     /// 跨页片段号
     fragment: u16,
-    /// 片段起始 y（即旧实现的 `Block::top`；片段内每行都带同一个值）
+    /// 该行**行框顶**（页内绝对坐标）= 该行基线 − 该块字号的 hhea ascent。
+    ///
+    /// 每行各带自己的一份（不是"整片段同一个值"）：片段顶由片段的**首个留存行**
+    /// 决定，孤寡行回退把片段前几行摘掉时，顶自然跟着走，不需要额外回滚逻辑。
+    /// 语义与取值理由见 [`Block::top`]。
     top: Length,
     /// 该行基线（已贴网格）
     baseline: Length,
@@ -78,9 +82,11 @@ fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Vec<
 
     for b in blocks {
         let m = b.metrics;
-        let total = b.lines.len();
+        // 行数取自 pass 1 的显式映射（**不是** `b.lines.len()`，更不是 `breaks.len()`）：
+        // 映射的末项就是行数，由构造保证（`BreakToLine::note_line` / `note_empty`），
+        // 孤寡行判据的 `total` 因此不可能落到断点空间里。
+        let total = b.break_to_line.total_lines();
         let mut fragment = 0u16;
-        let mut frag_top = cursor_y;
         let mut frag_start = 0usize;
         let mut frag_lines = 0usize;
         let mut bi = 0usize;
@@ -91,13 +97,18 @@ fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Vec<
             let page_empty = !page_has_block && frag_lines == 0;
             if baseline + m.descent > setup.content_height() && !page_empty {
                 // ---- TD-01a 孤寡行：断点两侧都不许少于阈值 ----
-                // `bi` = 本块已排进页面的行数（跨页累计），`total` = 本块总行数。
+                // `bi` = 本块已排进页面的**行数**（跨页累计），`total` = 本块总**行数**。
+                // 判据吃的是行，不是断点号：`split_point` 把行号经 pass 1 的映射换算一次
+                // （行号 → 产出它的断点 → 该断点之前的行数，往返恒等）。1:1 时它 == `bi`
+                // （零行为变化是**结构性**的）；等号将来破了，它给的仍是真实行数——
+                // 判据不会判在错的行上，也不需要在 release 下降级成错误码。
+                let split = b.break_to_line.split_point(bi);
                 // 不满足阈值就把断点**前移**：撤回的行重新排到下一页；撤到一行不剩时，
                 // 效果就是「整块推下页」——这正是孤行/寡行的标准处置。
-                if !page::para_split_allowed(total, bi, WIDOW_LINES, ORPHAN_LINES) {
+                if !page::para_split_allowed(total, split, WIDOW_LINES, ORPHAN_LINES) {
                     // 断点**只能在本片段内前移**：片段之前的行早就落在前几页上了，
                     // 把它们一起回退会重复排版（实测：样张文本层少 107 字、保真 97.8%）。
-                    let mut at = bi;
+                    let mut at = split;
                     while at > frag_start
                         && !page::para_split_allowed(total, at, WIDOW_LINES, ORPHAN_LINES)
                     {
@@ -115,7 +126,6 @@ fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Vec<
                 page_has_block = false;
                 at_page_start = true;
                 fragment += 1;
-                frag_top = Length::ZERO;
                 frag_start = bi;
                 cursor_y = Length::ZERO;
                 // 回循环顶部：用新页的游标重新判本行
@@ -130,7 +140,9 @@ fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Vec<
                 id: b.id,
                 kind: b.kind,
                 fragment,
-                top: frag_top,
+                // 行框顶 = 基线 − ascent：**页内绝对坐标**，与游标、页号、片段号无关。
+                // 这就是 `Block::top` 的唯一来源（旧实现存的是 `frag_top`=游标值）。
+                top: baseline - m.ascent,
                 baseline,
                 page_break: at_page_start,
             });
@@ -179,6 +191,8 @@ fn materialize(blocks: Vec<BuiltBlock>, plan: Vec<Placement>, grid: Grid) -> (Ve
                 id: p.id,
                 kind: p.kind,
                 fragment: p.fragment,
+                // `p` 是落进本片段的**第一行**（孤寡行回退已把被撤的行从计划里摘掉），
+                // 所以它的 `top` 天然就是片段顶，不会残留"被撤回那行"的顶。
                 top: p.top,
                 lines: Vec::new(),
             });
@@ -217,7 +231,7 @@ struct Fragment {
     kind: BlockKind,
     /// 片段号
     fragment: u16,
-    /// 片段顶部 y
+    /// 片段顶（= 片段首行的行框顶，页内绝对坐标；语义见 [`Block::top`]）
     top: Length,
     /// 已收进来的行
     lines: Vec<Line>,

@@ -32,3 +32,7 @@
 - [ ] 非末行行宽误差 ≤ 0.5%（within_ratio，5‰）（test_prop_line_width_within_half_percent）
 - [ ] 行宽契约的唯一例外是没有可伸量的行（test_prop_line_width_exception_is_exactly_unstretchable）
 - [ ] 同一段落两次断行逐字段相同（test_prop_line_break_is_deterministic）
+## 空白与禁则（TD「空白之后的行首禁则不拦」）
+- [ ] 空白不得把行首禁则字符顶到行首（字面复现句 8–20em + A4 确定性扫描）（test_kinsoku_whitespace_never_starts_line）
+- [ ] 不含空白的文本断行逐行签名与修复前相同（对照，防修复过度）（test_control_whitespace_free_layout_unchanged）
+- [ ] 边界：纯空白 / 段首空白 / 段尾空白 / 行尾禁则+空白（test_kinsoku_whitespace_edge_cases）
