@@ -43,6 +43,7 @@ domain_of() {
     crates/matia-i18n/*)                    printf 'D-I 国际化' ;;
     crates/matia-presenter/*)               printf 'D-PR 呈现层' ;;
     crates/*)                               printf 'crates 其他' ;;
+    tools/verify-manifest.lock)             printf 'D-GATE 不变量清单' ;;
     tools/*)                                printf 'D-GATE 门禁' ;;
     bench/*)                                printf 'D-BENCH 基准' ;;
     docs/verify/*)                          printf 'D-GATE 不变量清单' ;;
