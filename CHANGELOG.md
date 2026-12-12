@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- **TD-12（P0）** `manifest.features_required` 真接线：文档要求的特性本引擎做不到时必须**拒绝打开**（新错误码 **MT-1005** `DocFeatureUnsupported`），此前该字段全仓 0 处读取，导致 1560/2363 个节点（66%）被静默丢弃。新增公开面 `doc::check_features`
 - **统一错误模型** `error.rs`：MT-1xxx…5xxx 编号，只增不改，`detail` 不含文档内容
 - **性能预算** `budget.rs`：5 项绝对上限（100 页 3s / 单页 30ms / 单段 1ms / 增量 16ms / 导出 10s）
 - **导出器注册表** `render::registry`：`Exporter` trait + `Capabilities`，能力缺口在导出前报错
