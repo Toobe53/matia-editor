@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# B1 页数基线：排版逻辑变更时显式重定基线（而不是让「书变薄」静默翻红）
-# 参考：CHECKLIST.md 的验收结果；实测 74 页正文 + 折算 ≈104 页
-B1_BASE_PAGES="${B1_BASE_PAGES:-74}"
 # SPDX-License-Identifier: Apache-2.0
 # B1 压力书验收脚本（任务 A-08）
 #
@@ -18,11 +15,18 @@ B1_BASE_PAGES="${B1_BASE_PAGES:-74}"
 #   6 覆盖     CHECKLIST 每一类边界在正文中出现 ≥ 2 次（36 类，清单来自 dsl.py）
 #   7 结构     节点 id 唯一、父下标先行且不越界、恰一个 Document 根、格式版本 3、
 #              字段数恒为 5、序列化往返字节一致
-#   8 页数     用真实排版引擎（matia typeset + 源汉字体度量）实测正文字数对应页数 ≥ 70
+#   8 页数     用真实排版引擎（matia typeset + 源汉字体度量）实测正文页数落在基线容差带内
 #   9 复现     重新生成 book.mta，与提交版本逐字节相同
 #  10 实质     标记名副其实：标点密度 / 空与换行单元格 / 行内块级公式 / 单行页 / 跨页表档位 / 0 悬空引用
 
 set -uo pipefail
+
+# 页数基线：排版逻辑变更时**显式**重定基线，而不是让「书变薄」静默翻红。
+# 参考 CHECKLIST.md 验收结果（实测 74 页正文 + 折算 ≈104 页）。
+# 下界 74-4=70 挡住「排版退化把书压薄」，上界 74+8=82 挡住「重复排入把书撑厚」。
+B1_BASE_PAGES="${B1_BASE_PAGES:-74}"
+B1_MIN_PAGES=$((B1_BASE_PAGES - 4))
+B1_MAX_PAGES=$((B1_BASE_PAGES + 8))
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -220,10 +224,11 @@ elif [ -n "$MATIA_BIN" ] && [ ! -x "$MATIA_BIN" ]; then
 else
   if matia typeset "$BODY" --font "$FONT" --outdir "$WORK/typeset" >"$WORK/typeset.log" 2>&1; then
     PAGES="$(grep -o '排版完成：[0-9]* 页' "$WORK/typeset.log" | grep -o '[0-9]*' | head -1)"
-    if [ -n "${PAGES:-}" ] && [ "$PAGES" -ge $((B1_BASE_PAGES - 4)) ] && [ "$PAGES" -le $((B1_BASE_PAGES + 8)) ]; then
-      ok "正文实测 $PAGES 页（A4 / 10.5pt / 1.5 倍行距 / 源汉宋体实测度量）"
+    if [ -n "${PAGES:-}" ] && [ "$PAGES" -ge "$B1_MIN_PAGES" ] && [ "$PAGES" -le "$B1_MAX_PAGES" ]; then
+      ok "正文实测 $PAGES 页（基线 $B1_BASE_PAGES，容差带 $B1_MIN_PAGES–$B1_MAX_PAGES；A4 / 10.5pt / 1.5 倍行距）"
     else
-      ng "正文实测 ${PAGES:-?} 页 < 70"
+      ng "正文实测 ${PAGES:-?} 页，落在基线容差带 $B1_MIN_PAGES–$B1_MAX_PAGES 之外（基线 $B1_BASE_PAGES）"
+      note "排版逻辑是共享代码（layout.rs 归 D-P）：若确为有意变更，改 B1_BASE_PAGES 并同步 CHECKLIST.md 的验收结果"
     fi
     # 正文以外的版面占用：按版心 700.16pt/页（A4 减去上下 25mm 边距）折算。
     # 每一行的取值都在括号里写明，便于审计，不是拍出来的常数。

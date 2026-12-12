@@ -20,9 +20,14 @@
 #   - 只跑 cargo fmt --all --check，不跑 cargo fmt --all
 set -uo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# MATIA_REPO 用于「脚本还只在别人的树里」的引导期，以及从任意 worktree 跑本脚本
+ROOT="${MATIA_REPO:-$(cd "$(dirname "$0")/.." && pwd)}"
 MAIN="${MATIA_MAIN:-main}"
 WT_ROOT="${MATIA_WT_ROOT:-$ROOT/../matia-wt}"
+# 归一化（去掉 `..`）：`git worktree list` 输出的是解析后的绝对路径，
+# 不归一化会让 status 把自家树误判成「外部树」。
+mkdir -p "$WT_ROOT" 2>/dev/null || true
+WT_ROOT="$(cd "$WT_ROOT" 2>/dev/null && pwd -P || printf '%s' "$WT_ROOT")"
 say()  { printf '\n\033[1m== %s ==\033[0m\n' "$1"; }
 ok()   { printf '  \033[32m✅\033[0m %s\n' "$1"; }
 bad()  { printf '  \033[31m❌\033[0m %s\n' "$1"; }
@@ -84,34 +89,51 @@ cmd_gate() {
   mkdir -p "$tgt"
 
   local sha t0 t1 pass=0 fail=0 log
-  sha="$(git -C "$wt" rev-parse --short HEAD)"
+  sha="$(git -C "${wt}" rev-parse --short HEAD)"
   t0="$(date +%s)"
   log="$(mktemp "${TMPDIR:-/tmp}/matia-gate.XXXXXX")"
 
-  run() { # run <标签> <命令...>
-    local label="$1"; shift
-    printf '  … %-26s' "$label"
-    if ( cd "$wt" && CARGO_TARGET_DIR="$tgt" "$@" ) >>"$log" 2>&1; then
-      printf '\r  \033[32m✅\033[0m %-26s\n' "$label"; pass=$((pass + 1))
+  # 门的清单**只认一处**：Makefile 的 `gates:` recipe。
+  # 为什么不再在脚本里抄一份：抄一份就会漂移——早先 worker 跑 8 道、
+  # `make gates` 跑 12 道，worker 报绿而清单锁/G6 红，正是要消灭的假绿。
+  gate_cmds() {
+    if [ -f "${ROOT}/Makefile" ]; then
+      awk '/^gates:/{f=1;next} f&&/^\t/{sub(/^\t/,"");print;next} f{exit}' "${ROOT}/Makefile"
     else
-      printf '\r  \033[31m❌\033[0m %-26s\n' "$label"; fail=$((fail + 1))
+      printf '%s\n' 'cargo fmt --all --check' \
+        'cargo clippy --workspace --all-targets -- -D warnings' \
+        'bash tools/check-code-rules.sh' 'cargo test --workspace'
+    fi
+  }
+
+  run_cmd() { # run_cmd <命令>
+    local cmd="$1" label
+    label="$(printf '%s' "$cmd" | cut -c1-34)"
+    printf '  … %-34s' "$label"
+    if ( cd "${wt}" && CARGO_TARGET_DIR="${tgt}" bash -c "$cmd" ) >>"$log" 2>&1; then
+      printf '\r  \033[32m✅\033[0m %-34s\n' "$label"; pass=$((pass + 1))
+    else
+      printf '\r  \033[31m❌\033[0m %-34s\n' "$label"; fail=$((fail + 1))
       printf '     ↳ %s\n' "$(grep -E '❌|error\[|^error|FAILED|未通过' "$log" | tail -2 | tr '\n' ' ')"
     fi
   }
 
-  say "worker=$name  commit=$sha  target=$tgt"
-  run "fmt --check"        cargo fmt --all --check
-  if [ "$fast" -eq 0 ]; then
-    run "clippy -D warnings" cargo clippy --workspace --all-targets -- -D warnings
-    run "test --workspace"   cargo test --workspace
-  fi
-  run "code-rules (R8)"    bash tools/check-code-rules.sh
-  run "verify-list (G5)"   bash tools/check-verify-list.sh
-  if [ "$fast" -eq 0 ]; then
-    run "standards"          python3 tools/check-standards.py
-    run "dead-code"          python3 tools/check-dead-code.py
-    run "assert-strength"    python3 tools/check-assert-strength.py
-  fi
+  say "worker=${name}  commit=${sha}  target=${tgt}"
+  local cmd
+  while IFS= read -r cmd; do
+    [ -z "$cmd" ] && continue
+    case "${fast}" in
+      1)
+        case "$cmd" in
+          *check-code-rules*|*check-verify-list*|*fmt\ --all\ --check*) run_cmd "$cmd" ;;
+          *) printf '  \033[2m– %-34s  (--fast 跳过)\033[0m\n' "$(printf '%s' "$cmd" | cut -c1-34)" ;;
+        esac
+        ;;
+      *) run_cmd "$cmd" ;;
+    esac
+  done <<EOF
+$(gate_cmds)
+EOF
   t1="$(date +%s)"
 
   # 脏文件守卫：门绿但树脏，说明还有未提交改动，收据要标出来（integrator 据此决定是否可合）
@@ -147,8 +169,9 @@ cmd_status() {
     esac
     name="${wt##*/}"
     br="$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
+    # `--left-right --count A...B` 输出 `<只在A> <只在B>`：左边是落后，右边是领先
     set -- $(git -C "$ROOT" rev-list --left-right --count "$MAIN...$br" 2>/dev/null || echo '? ?')
-    ahead="$1"; behind="$2"
+    behind="$1"; ahead="$2"
     dirty="$(git -C "$wt" status --porcelain | wc -l | tr -d ' ')"
     printf '  %-14s %-24s 领先 %-3s 落后 %-3s 未提交 %-3s\n' "$name" "$br" "$ahead" "$behind" "$dirty"
     printf '    target %s\n' "$(target_of "$name")"
