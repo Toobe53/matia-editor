@@ -18,7 +18,7 @@ Matia：一个自研排版引擎的中文文档编辑器（Rust + egui + 鸿蒙�
 ## 改完必须跑（顺序固定）
 
 ```bash
-cargo fmt --all
+cargo fmt --all --check        # 只查不写：`cargo fmt --all` 会重排别人未提交的文件
 cargo clippy --workspace --all-targets -- -D warnings
 bash tools/check-code-rules.sh
 cargo test --workspace
@@ -43,6 +43,11 @@ bash scripts/sample.sh          # 出样张，肉眼确认版面没坏
 - `docs/verify/*.verify.md` 加条目 → 必须同时加测试并跑 `bash tools/check-verify-manifest.sh --bless`
 - `.github/workflows/*` → 必须说明为什么本地 `make gates` 覆盖不到
 - `tools/` 下的门禁脚本 → 必须配一条"负控制"（故意造违规，证明它真能红）
+
+**并行开发时**（多人/多 agent 同树）：
+- 只用自己的 `CARGO_TARGET_DIR=target/<你的名字>`，避免抢 `target/` 排他锁
+- 只对自己独占区跑 `rustfmt <具体文件>`；**不要**跑 `cargo fmt --all`（它写别人的文件）
+- 报"绿"时必须绑定 commit：`git rev-parse --short HEAD` + `make gates` 输出一起贴
 
 **永远不要**：为了让测试变绿而改断言或放宽阈值（改阈值需 ADR，见 `docs/adr/0012`）；
 不要新增输出形态或文档节点类型（M2 前冻结，见开发文档 §25）。

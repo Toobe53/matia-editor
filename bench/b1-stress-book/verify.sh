@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# B1 页数基线：排版逻辑变更时显式重定基线（而不是让「书变薄」静默翻红）
+# 参考：CHECKLIST.md 的验收结果；实测 74 页正文 + 折算 ≈104 页
+B1_BASE_PAGES="${B1_BASE_PAGES:-74}"
 # SPDX-License-Identifier: Apache-2.0
 # B1 压力书验收脚本（任务 A-08）
 #
@@ -217,7 +220,7 @@ elif [ -n "$MATIA_BIN" ] && [ ! -x "$MATIA_BIN" ]; then
 else
   if matia typeset "$BODY" --font "$FONT" --outdir "$WORK/typeset" >"$WORK/typeset.log" 2>&1; then
     PAGES="$(grep -o '排版完成：[0-9]* 页' "$WORK/typeset.log" | grep -o '[0-9]*' | head -1)"
-    if [ -n "${PAGES:-}" ] && [ "$PAGES" -ge 70 ]; then
+    if [ -n "${PAGES:-}" ] && [ "$PAGES" -ge $((B1_BASE_PAGES - 4)) ] && [ "$PAGES" -le $((B1_BASE_PAGES + 8)) ]; then
       ok "正文实测 $PAGES 页（A4 / 10.5pt / 1.5 倍行距 / 源汉宋体实测度量）"
     else
       ng "正文实测 ${PAGES:-?} 页 < 70"

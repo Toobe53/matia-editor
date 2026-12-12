@@ -399,3 +399,45 @@ cargo build -p matia-ffi --target aarch64-unknown-linux-ohos   # 需 tools/fetch
 1. **只写「触碰的文件」列出的路径。** 需要改别的文件 → 停手，报给 integrator，由它改单写者文件。
 2. **不许为了让门变绿而改断言/放宽阈值/删清单条目**（AGENTS.md；改阈值需 ADR-0012）。删行只许删 `tools/dead-code-allowlist.txt` 里本任务对应的行。
 3. **交付物是「命令 + 数字」**，不是「完成 XX 模块」。PR 里必须贴：改了哪个不变量 / 哪个测试证明 / `make gates` 末 5 行 / 本任务的验收命令输出。
+
+
+---
+
+## 并行运行协议（2026-12-12 由 W5 实测补充）
+
+**并行的单位是 commit，不是工作树。** 实测：5 worker 同树可出活，但三条摩擦会让人误判"我绿了"。
+
+### worker 侧（每轮 1–3 分钟）
+```bash
+git status --short -- <你的独占路径>    # 开工前 5 秒确认没被别人动
+CARGO_TARGET_DIR=target/<你的名字> cargo test -p <你的 crate>
+cargo fmt --all --check                 # **只查不写**（fmt --all 会重排别人文件）
+# 报绿必须绑 commit：
+echo "$(git rev-parse --short HEAD) → $(你的子集命令 exit 码)"
+```
+
+### integrator 侧（每批一次，实测 32.5s）
+```bash
+git add <worker 独占路径>               # 只加该 worker 的路径，不 git add -A
+git commit -m "<域>: <不变量变化>"
+CARGO_TARGET_DIR=target/integ make gates  # 权威判定，绑 commit + 时间戳
+cargo test --workspace -- --list | grep -c ': test$'
+```
+
+### 三个已知故障模式
+
+| 模式 | 现象 | 处置 |
+|---|---|---|
+| F1 共享门被他人 WIP 染色 | 同一小时内 fmt 红→绿、死代码红→绿、R8 红→绿 | worker 只报"本地子集绿"；`make gates` 只由 integrator 在提交后跑并记 HEAD |
+| F2 `cargo fmt --all` 静默改他人文件 | 编译器不报、测试不报 | 全员改 `--check`；`rustfmt <具体文件>` 只对自己；整合时单独出 `style:` commit |
+| F3 提交粒度混装 | 一个 commit 混了 5 个 owner 的 23 个文件，bisect 失焦 | 每人一 commit、只含独占区 |
+
+### 两条建议的机械件（已落地/待落地）
+
+- ✅ `verify.sh` 页数门改为**基线容差带**（`B1_BASE_PAGES=74`，±4/+8），排版逻辑变更不再让书"变薄"就翻红
+- ⏳ 派工单租约（`module-ownership.md` C1 的三个 W-EX 汇点）目前是散文，无机械约束；要真正拦住"两人同时改 `lib.rs`"，需启用 `team_task` 板或 lease 文件
+
+### 磁盘
+
+每个 worker 独立 target 共 **~3.1 GB**（w1 809M / w2 875M / w4 237M / w5 809M / w6 353M）。
+再开 3 个以上应改用 `sccache`，而不是继续堆目录。
