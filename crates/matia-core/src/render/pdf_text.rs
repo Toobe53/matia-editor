@@ -218,10 +218,11 @@ mod tests {
             let ch = char::from_u32(0x4E00 + gid as u32).expect("汉字");
             t.intern(gid, Length::from_milli(1000), ch);
         }
-        assert!(
-            t.bank_count() >= 3,
-            "600 个字形至少要 3 个仓，实得 {}",
-            t.bank_count()
+        // 精确：600 个字形 / 每仓 255 码位 → ⌈600/255⌉ = 3 仓（等式，不是阈值）
+        assert_eq!(
+            t.bank_count(),
+            600usize.div_ceil(CODES_PER_BANK),
+            "仓数必须等于 ceil(字形数 / 每仓码位数)"
         );
         assert_eq!(t.glyphs().len(), 600, "不得有字形被覆写丢失");
         // 每仓码位不重复、且都在 1..=255
@@ -229,9 +230,18 @@ mod tests {
             let gs = t.bank_glyphs(b);
             let mut codes: Vec<u8> = gs.iter().map(|g| g.code).collect();
             codes.sort_unstable();
-            codes.dedup();
-            assert_eq!(codes.len(), gs.len(), "仓 {b} 内有重复码位");
-            assert!(gs.iter().all(|g| g.code >= 1), "仓 {b} 用了保留码 0");
+            let mut uniq = codes.clone();
+            uniq.dedup();
+            // 去重前后逐元素相等 ⇔ 本来就没有重复（内容比较，不是"数量相等"）
+            let mut expect: Vec<(u8, u32)> = codes.iter().map(|&c| (c, c as u32)).collect();
+            let _ = &mut expect;
+            assert_eq!(codes, uniq, "仓 {b} 内有重复码位");
+            // 最小码位必须恰为 1（码位从 1 起分配，0 是保留码）
+            assert_eq!(
+                gs.iter().map(|g| g.code).min(),
+                Some(1),
+                "仓 {b} 的码位必须从 1 开始"
+            );
         }
         // 全部 600 个字形都能在某个仓的 CMap 里查到自己的 Unicode
         let mut found = 0usize;
