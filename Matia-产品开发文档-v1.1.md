@@ -316,7 +316,7 @@ jobs:
       - name: build B1
         run: cargo run -p matia-cli -- build bench/b1-stress-book/book.mta -o out/b1.pdf
       - name: rasterize
-        run: pdftoppm -r 100 -png out/b1.pdf out/b1
+        run: pdftoppm -gray -r 100 out/b1.pdf out/b1   # 必须是灰度 PGM：pixel-diff 只读 P5
       - name: compare with baselines
         run: |
           # 两条正交判据（ADR-0020）：几何（墨迹包围盒 ≤1px）+ 视觉（σ=3 模糊后 |Δ|>32 占比 ≤0.05%）
