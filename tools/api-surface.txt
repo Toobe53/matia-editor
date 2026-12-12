@@ -47,6 +47,14 @@ matia-core/edit/mod.rs	from_raster	非契约
 matia-core/edit/mod.rs	layout_to_px	非契约
 matia-core/edit/mod.rs	px_to_layout	非契约
 matia-core/edit/mod.rs	zoom_permille	非契约
+matia-core/edit/selection.rs	collapsed	非契约
+matia-core/edit/selection.rs	delete_selection	非契约
+matia-core/edit/selection.rs	is_collapsed	非契约
+matia-core/edit/selection.rs	reversed	非契约
+matia-core/edit/selection.rs	selection_range	非契约
+matia-core/edit/selection.rs	selection_text	非契约
+matia-core/edit/word.rs	word_class	非契约
+matia-core/edit/word.rs	word_span_at	非契约
 matia-core/error.rs	category_key	非契约
 matia-core/error.rs	new	非契约
 matia-core/error.rs	number	非契约
