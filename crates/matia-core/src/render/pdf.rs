@@ -57,20 +57,36 @@ pub fn layout_to_pdf(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
                 let (_, py) = to_pdf_space(x0, y0, h);
                 let _ = writeln!(
                     c,
-                    "BT\n3 Tr\n0 0 0 rg\n/F1 {sz:.4} Tf\n1 0 0 1 {x0:.3} {py:.3} Tm"
+                    "BT\n3 Tr\n0 0 0 rg\n1 0 0 1 {x0:.3} {py:.3} Tm"
                 );
+                // 字形可能分布在多个 Type3 仓（每仓最多 255 码位）：
+                // 遇到换仓就断开 TJ，切字体后重新定位，绝不混码。
+                let mut cur_bank: Option<u8> = None;
                 let mut arr = String::new();
+                let flush = |c: &mut String, arr: &mut String| {
+                    if !arr.is_empty() {
+                        let _ = writeln!(c, "[{arr}] TJ");
+                        arr.clear();
+                    }
+                };
                 for (i, g) in line.glyphs.iter().enumerate() {
-                    // em 千分值：advance(pt-milli) / size(pt-milli) * 1000
                     let em_w = if g.size.milli() > 0 {
                         (g.advance.milli() as i64 * 1000 / g.size.milli() as i64) as i32
                     } else {
                         1000
                     };
-                    let code = text.intern(g.gid.to_u32() as u16, Length::from_milli(em_w), g.ch);
-                    if i > 0 {
+                    let (bank, code) =
+                        text.intern(g.gid.to_u32() as u16, Length::from_milli(em_w), g.ch);
+                    if cur_bank != Some(bank) {
+                        flush(&mut c, &mut arr);
+                        let _ = writeln!(c, "0 Tr\n/F{bank} {sz:.4} Tf\n3 Tr");
+                        // 换仓后重新定位到本字形
+                        let (gx, gy) = crate::layout::page_point(res, g.x, line.baseline);
+                        let (_, gpy) = to_pdf_space(gx, gy, h);
+                        let _ = writeln!(c, "1 0 0 1 {gx:.3} {gpy:.3} Tm");
+                        cur_bank = Some(bank);
+                    } else if i > 0 {
                         let prev = &line.glyphs[i - 1];
-                        // 期望前进 prev.advance，实际前进 (g.x - prev.x)；差值换成 1/1000 em
                         let want = prev.advance.milli() as f64;
                         let got = (g.x - prev.x).milli() as f64;
                         let k = ((want - got) * 1000.0 / sz / 1000.0).round() as i64;
@@ -80,7 +96,8 @@ pub fn layout_to_pdf(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
                     }
                     let _ = write!(arr, "<{code:02X}>");
                 }
-                let _ = writeln!(c, "[{arr}] TJ\nET");
+                flush(&mut c, &mut arr);
+                c.push_str("ET\n");
             }
         }
 
@@ -143,36 +160,80 @@ pub fn layout_to_pdf(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
         ));
     }
 
-    // Type3 字体
-    let (first, last, widths) = text.widths_array();
-    let wstr: Vec<String> = widths.iter().map(|v| v.to_string()).collect();
-    let mut charprocs = String::new();
-    let mut encoding = String::new();
-    for (i, (code, _body)) in text.char_procs().iter().enumerate() {
-        let _ = write!(charprocs, "/c{code:02X} {} 0 R ", charproc_base + i);
-        let _ = write!(encoding, "{code} /c{code:02X} ");
+    // Type3 字体：每个仓一套（字体 + CharProc 组 + ToUnicode）
+    let banks = text.bank_count().max(1) as usize;
+    let font_base = 3 + 2 * n;                       // 第一个字体对象号
+    // 每仓占用：1(字体) + charprocs + 1(ToUnicode)
+    let mut bank_first_obj = Vec::with_capacity(banks);
+    let mut cursor = font_base;
+    for _ in 0..banks {
+        bank_first_obj.push(cursor);
+        // 具体条数下面按实际字形数修正
+        cursor += 1 + 1 + 1; // 占位，真实分配在下面重算
     }
+    // 重算真实对象号：先求每仓字形数
+    let per_bank: Vec<usize> = (0..banks).map(|b| text.bank_glyphs(b as u8).len()).collect();
+    let mut bank_objs = Vec::with_capacity(banks);
+    let mut obj = 3 + 2 * n;
+    for cnt in &per_bank {
+        let font_obj = obj;
+        let proc_base = font_obj + 1;
+        let cmap_obj = proc_base + cnt;
+        bank_objs.push((font_obj, proc_base, cmap_obj));
+        obj = cmap_obj + 1;
+    }
+    let _ = bank_first_obj;
+
+    // 页面 Resources 需要引用全部字体
+    let font_res: String = (0..banks)
+        .map(|b| format!("/F{b} {} 0 R ", bank_objs[b].0))
+        .collect();
+
+    let mut objs: Vec<String> = Vec::new();
+    objs.push("<< /Type /Catalog /Pages 2 0 R >>".to_string());
+    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", page_obj(i))).collect();
     objs.push(format!(
-        "<< /Type /Font /Subtype /Type3 /Name /F1 /FontBBox [0 0 1000 1000] \
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        n
+    ));
+    for i in 0..n {
+        objs.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.3} {h:.3}] \
+/Resources << /Font << {font_res}>> >> /Contents {} 0 R >>",
+            content_obj(i)
+        ));
+    }
+    for st in &streams {
+        objs.push(format!("<< /Length {} >>\nstream\n{}\nendstream", st.len(), st));
+    }
+
+    for b in 0..banks {
+        let (font_obj, proc_base, cmap_obj) = bank_objs[b];
+        let (first, last, widths) = text.widths_array(b as u8);
+        let wstr: Vec<String> = widths.iter().map(|v| v.to_string()).collect();
+        let procs = text.char_procs(b as u8);
+        let mut charprocs = String::new();
+        let mut encoding = String::new();
+        for (i, (code, _)) in procs.iter().enumerate() {
+            let _ = write!(charprocs, "/c{code:02X} {} 0 R ", proc_base + i);
+            let _ = write!(encoding, "{code} /c{code:02X} ");
+        }
+        let _ = font_obj;
+        objs.push(format!(
+            "<< /Type /Font /Subtype /Type3 /Name /F{b} /FontBBox [0 0 1000 1000] \
 /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << {charprocs}>> \
 /Encoding << /Type /Encoding /Differences [{first} {encoding}] >> \
 /FirstChar {first} /LastChar {last} /Widths [{}] /Resources << >> \
 /ToUnicode {cmap_obj} 0 R >>",
-        wstr.join(" ")
-    ));
-    for (_code, body) in text.char_procs() {
-        objs.push(format!(
-            "<< /Length {} >>\nstream\n{}\nendstream",
-            body.len(),
-            body
+            wstr.join(" ")
         ));
+        for (_, body) in procs {
+            objs.push(format!("<< /Length {} >>\nstream\n{}\nendstream", body.len(), body));
+        }
+        let cmap = text.to_unicode_cmap(b as u8);
+        objs.push(format!("<< /Length {} >>\nstream\n{}\nendstream", cmap.len(), cmap));
     }
-    let cmap = text.to_unicode_cmap();
-    objs.push(format!(
-        "<< /Length {} >>\nstream\n{}\nendstream",
-        cmap.len(),
-        cmap
-    ));
 
     // ---- 3) 组装 ----
     let mut out: Vec<u8> = Vec::new();
