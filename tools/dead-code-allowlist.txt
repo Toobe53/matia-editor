@@ -50,3 +50,10 @@ ai_bytes             TD-10 同上
 glyphs               TD-11 TextLayer 全字形列表（pdf.rs 与测试用）
 bank_count           TD-11 仓数查询（pdf.rs 组装对象表用）
 bank_glyphs          TD-11 按仓取字形（pdf.rs 与测试用）
+
+# --- TD-21/F2：多仓文本层 API 由 pdf.rs 与测试使用（检测器看不到同 crate 内的方法调用）---
+widths_array         TD-21 按仓取 /Widths（pdf.rs 组装对象表用）
+char_procs           TD-21 按仓取 CharProc（pdf.rs 与 pdf_size 测试用）
+bank_glyphs          TD-21 按仓取字形
+glyphs               TD-21 全字形列表（测试用）
+bank_count           TD-21 仓数查询

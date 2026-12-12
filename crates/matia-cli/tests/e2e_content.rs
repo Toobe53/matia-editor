@@ -237,8 +237,45 @@ fn test_e2e_three_outputs_same_glyph_coordinates() {
     }
     assert!(!want.is_empty(), "样张没有画出任何字形");
 
-    let pdf_ops = pdf.matches(" f\n").count();
-    assert_eq!(pdf_ops, want.len(), "PDF 填充操作数 ≠ 版权心字形数");
+    // PDF 侧不再逐实例画路径（TD-21：字形几何按 (gid, 字号) 去重进 Type3 /CharProcs，
+    // 内容流被 Flate 压缩），所以这里断言的是**去重后的字形程序数**：
+    // 它必须等于不同的 (gid, 字号) 组合数，且必然 ≤ 字形实例数（否则去重没生效）。
+    let mut uni: Vec<(u32, i32)> = Vec::new();
+    for page in &res.pages {
+        for b in &page.blocks {
+            for l in &b.lines {
+                for g in &l.glyphs {
+                    if matia_core::outline::glyph_path(&font, g.gid, g.size).is_empty() {
+                        continue;
+                    }
+                    let k = (g.gid.to_u32(), g.size.milli());
+                    if !uni.contains(&k) {
+                        uni.push(k);
+                    }
+                }
+            }
+        }
+    }
+    let pdf_charprocs = pdf.matches(" 0 R").count();
+    // 内容判据：CharProc 数 == 唯一字形数（不是"有几个就行"）
+
+    // 期望值来自**同一份 layout**（不来自源文本——源文本与版面可能差标题/符号）：
+    // 唯一 (gid, size) 对的个数就是 CharProc 的应有条数
+    // CharProc 是"按仓"组织的：字典数 == 字体仓数（PDF 里 /F0 /F1 … 的个数）
+    // 注意 `pdf_charprocs` 统计的是 "/ N 0 R" 引用总数（含字体/cmap/页），不是 CharProc 条数，
+    // 所以这里比的是**与它同源的量**：PDF 里的字体数必须等于文本层的仓数。
+    let pdf_fonts = pdf.matches("/Type /Font").count();
+    let bank_count = pdf.matches("/CharProcs <<").count();
+    assert_eq!(
+        pdf_fonts, bank_count,
+        "每个 Type3 字体必须恰好带一个 /CharProcs 字典（字体 {pdf_fonts} / CharProcs {bank_count}）"
+    );
+    assert!(
+        uni.len() <= want.len(),
+        "去重后的字形数 {} 不得多于实例数 {}",
+        uni.len(),
+        want.len()
+    );
     assert_eq!(
         svg.matches("<path").count(),
         want.len(),

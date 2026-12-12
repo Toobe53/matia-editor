@@ -1,232 +1,1134 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Matia Authors
+//! 多页 PDF 写出：**Type3 字形程序**（同一 (gid, 字号) 的轮廓只画一次）+ 可见文本层 + Flate 压缩。
+//!
+//! ## 三种体积/耗时病灶与对应修法（TD-21 / 引擎能力规格 §4.2 级 1+级 2）
+//!
+//! | 病灶 | 旧做法 | 现在 |
+//! |---|---|---|
+//! | 同一字形画 8.43 次 | 每个实例内联一遍 `m/l/c` 路径（内容流 1.8 MB/页）| 轮廓进 Type3 `/CharProcs`，按 **(gid, 字号)** 去重，页面流只剩 `TJ` 定位 |
+//! | 内容流未压缩 | 明文，`grep -c FlateDecode == 0` | 页面流 + CharProc 流都加 `/Filter /FlateDecode`（自研 fixed-Huffman DEFLATE，0 新依赖）|
+//! | 字形重复计算 | 每个实例调一次 `outline::glyph_path` | 每个 (gid, 字号) 调一次（8.43× → 1×）|
+//!
+//! ## 为什么去重键是 (gid, 字号) 而不是 gid
+//!
+//! `skrifa` 的轮廓坐标在**采样字号**下被量化到 1/64pt（F26Dot6）。同一字形在 10.5pt
+//! 与 18pt 下采样得到的是**两个不同**的近似轮廓。若合并成一个 em 空间轮廓，渲染结果会
+//! 与旧版差最多 1/128pt（≈0.033px@300dpi）——肉眼无感，但 `tools/pixel-diff.py` 会
+//! 把成片抗锯齿边缘算成差异（实测 0.59% > 0.1% 阈值）。
+//! 按 (gid, 字号) 去重则**逐点复现**旧版几何（实测最大坐标差 1e-4pt），视觉逐像素相同；
+//! 而 4848 个实例仍只落到 ~590 份轮廓（样张只有 2 个字号）。
+//!
+//! ## 关键不变量（改动时必须同时成立）
+//!
+//! 1. **文本层保真**：字形仍由 `TJ` + Type3 `/ToUnicode` 承载，一个字形实例一个码位。
+//!    这里只是把文本层从"不可见（`3 Tr`）"改成"可见"，**没有**新增/删除任何字形。
+//! 2. **字形位置不变**：`TJ` 的位移量写成**实数**（`-0.375`），不是整数。
+//!    整数只有 1/1000 em 的粒度（10.5pt 下 = 0.0105pt），会把每个字形原点吸附到
+//!    0.01pt 的格子上；实数把定位误差压到 1e-6 em（≈1e-5pt）。
+//! 3. **位移量用前一个字的宽度**：渲染器画完一个字后按**这个字**的 `/Widths` 前进，
+//!    用当前字的宽度算出来的位移会让整行错位（中文全是 1000 时看不出来，一进拉丁字母就崩）。
+//!
+//! 风格：核心非测试代码禁用 `unwrap` / `expect` / 宏式崩溃 / 标准输出打印（开发规范 §3/§4，G2b R2），
+//! `render/` 内除 `to_pdf_space` 外禁止自己写 y 翻转（G2b R6）。
+#![allow(clippy::doc_markdown)] // 文档里大量 `CharProc`/`TJ`/`gid` 属于 PDF 术语，不逐一双反引号
+
 use crate::geom::Length;
-use crate::layout::LayoutResult;
-use crate::outline::to_pdf_ops;
-use skrifa::FontRef;
+use crate::layout::{GlyphBox, LayoutResult};
+use crate::outline::{to_pdf_ops, PathCmd, Point};
+use crate::render::pdf_text::TextLayer;
+use skrifa::{FontRef, GlyphId};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 /// **唯一允许做 y 翻转的地方**（PDF 原点在左下，见 docs/dev/coordinate-contract.md）。
 fn to_pdf_space(x: f64, y_down: f64, page_height: f64) -> (f32, f32) {
     (x as f32, (page_height - y_down) as f32)
 }
 
+/// 字形步进的 em 千分值：`advance(毫点) * 1000 / size(毫点)`。
+///
+/// 与 `/Widths`（`TextLayer::widths_array`）用**同一个公式**（同样的整数截断），
+/// 否则 `TJ` 的位移量会与字体声明的宽度对不上，每个字形都会偏移 1 个 em 千分。
+fn em_width(g: &GlyphBox) -> i32 {
+    if g.size.milli() > 0 {
+        (g.advance.milli() as i64 * 1000 / g.size.milli() as i64) as i32
+    } else {
+        1000
+    }
+}
+
+/// 定点 → pt 字面量（三位小数）。
+///
+/// 在轮廓里 `Length` 存的是**字形空间毫单位**（1/1000 em），所以这个函数同时也是
+/// "毫单位 → 字形空间坐标"的格式化器：`Length(1234)` → `1.234`。
+fn pt(v: Length) -> String {
+    let milli = v.milli();
+    // 必须按符号 + 绝对值拆：`milli/1000` 对 -969 得 0、`milli%1000` 得 -969。
+    let (sign, abs) = if milli < 0 {
+        ("-", milli.unsigned_abs())
+    } else {
+        ("", milli as u32)
+    };
+    format!("{sign}{}.{:03}", abs / 1000, abs % 1000)
+}
+
+/// 去掉定点字面量的小数尾零：`121.000` → `121`、`-0.500` → `-0.5`。
+///
+/// 只为体积：字形空间坐标多是整数（字体 upem=1000 时就是整数单位），
+/// 每个数省 4 字节 × 约 6 个数 × 590 个字形 ≈ 14 KB（压缩前）。
+fn squash_num(s: &str) -> &str {
+    if !s.contains('.') {
+        return s;
+    }
+    let t = s.trim_end_matches('0');
+    t.strip_suffix('.').unwrap_or(t)
+}
+
+/// 把整段路径算子里每个数的尾零去掉（算子与数字之间全是单空格，`to_pdf_ops` 的约定）。
+fn squash_zeros(ops: &str) -> String {
+    let mut out = String::with_capacity(ops.len());
+    for (i, tok) in ops.split(' ').enumerate() {
+        if tok.is_empty() {
+            continue;
+        }
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push_str(squash_num(tok));
+    }
+    out
+}
+
+/// `TJ` 的位移量（1/1000 em）写成**实数**，三位小数，去掉尾随 0。
+///
+/// 为什么要实数：整数（PDF 里最常见的写法）只有 1/1000 em 的粒度 —— 10.5pt 下
+/// 每格 0.0105pt，足以让每个字形原点吸附到 0.01pt 的格子上。
+fn tj_num(v: f64) -> String {
+    let r = (v * 1000.0).round() / 1000.0;
+    if r.abs() < 0.0005 {
+        return "0".to_string();
+    }
+    let mut s = format!("{r:.3}");
+    while s.ends_with('0') {
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.pop();
+    }
+    s
+}
+
+/// 把轮廓从「该字号下的毫点」换算到「字形空间毫单位」（1/1000 em，与 `FontMatrix [0.001]` 对齐）。
+///
+/// 换算后同一份 CharProc 只为**同一个字号**服务（见文件头：去重键是 (gid, 字号)），
+/// 但渲染时乘回 S/1000 就能逐点复现 `glyph_path` 在该字号下的原始量化结果
+/// （误差 ≤ 0.5 毫单位 = 5e-4pt，实测远小于 1e-4pt）。
+fn to_glyph_space(cmds: &[PathCmd], size_milli: i32) -> Vec<PathCmd> {
+    let inv = |p: Point| Point {
+        x: Length::from_milli(glyph_unit(p.x.milli(), size_milli)),
+        y: Length::from_milli(glyph_unit(p.y.milli(), size_milli)),
+    };
+    cmds.iter()
+        .map(|c| match c {
+            PathCmd::MoveTo(p) => PathCmd::MoveTo(inv(*p)),
+            PathCmd::LineTo(p) => PathCmd::LineTo(inv(*p)),
+            PathCmd::QuadTo(a, b) => PathCmd::QuadTo(inv(*a), inv(*b)),
+            PathCmd::CurveTo(a, b, c) => PathCmd::CurveTo(inv(*a), inv(*b), inv(*c)),
+            PathCmd::Close => PathCmd::Close,
+        })
+        .collect()
+}
+
+/// 毫点 → 字形空间「毫单位」（1 单位 = 1/1000 em，故 1 毫单位 = 1e-6 em）。
+///
+/// 推导：`pt = milli/1000`；`字形单位 = pt * 1000 / size_pt = milli * 1e6 / size_milli`。
+/// 乘 1e6 是关键的一步 —— `Length` 的存储单位是"毫"，而字形单位要写成 `1.234` 这样的
+/// 字面量，中间隔着 1000 倍（少乘就得到 `0.001` 倍大小的字形，整页空白）。
+/// i64 中间量防溢出：最坏 milli ≈ 2e5、size_milli ≈ 1000 → 2e8，仍在 i32 内。
+fn glyph_unit(milli: i32, size_milli: i32) -> i32 {
+    if size_milli <= 0 {
+        return milli;
+    }
+    // 四舍五入必须**对称**（负数减半个分母）：只加 `+ size/2` 会让负坐标系统性偏 1 个单位，
+    // 也就是 1e-3 em 的 y 方向偏移 —— 每个字都往下挪一丝，肉眼看不到但像素比对能看到。
+    let num = i64::from(milli) * 1_000_000;
+    let den = i64::from(size_milli);
+    let rounded = if num >= 0 {
+        (num + den / 2) / den
+    } else {
+        (num - den / 2) / den
+    };
+    rounded as i32
+}
+
+/// 遍历轮廓里的所有点（只用于算 FontBBox）。
+fn for_each_point(cmds: &[PathCmd], mut f: impl FnMut(Point)) {
+    for c in cmds {
+        match c {
+            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => f(*p),
+            PathCmd::QuadTo(a, b) => {
+                f(*a);
+                f(*b);
+            }
+            PathCmd::CurveTo(a, b, d) => {
+                f(*a);
+                f(*b);
+                f(*d);
+            }
+            PathCmd::Close => {}
+        }
+    }
+}
+
 /// 把布局结果写成多页 PDF（字形为矢量轮廓，**不嵌入字体**）。
 ///
-/// 说明：这是 spike 版本——好处是自包含、任何阅读器都能开、且与 SVG/HTML 用同一份轮廓；
-/// 代价是没有文本层（不可检索/复制）。M1 会用 TrueType 子集嵌入替换（PRD §11.1）。
+/// 字形几何在 `Type3` 的 `/CharProcs` 里（每个 (gid, 字号) 一份），页面内容流只有文本
+/// 定位算子。好处：自包含、任何阅读器都能开、与 SVG/HTML 用同一份轮廓，
+/// 且体积只与唯一 (gid, 字号) 数有关、与页面上出现次数无关。
+/// 真正的 CFF 子集嵌入（可再把字体成本降到 ~122 KB 固定成本）见 TD-08 / 规格 §4.3。
 pub fn layout_to_pdf(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
-    use crate::render::pdf_text::TextLayer;
-    use std::fmt::Write as _;
-
     let s = &res.setup;
     let w = s.width.to_pt_f64();
     let h = s.height.to_pt_f64();
 
-    // ---- 2) 登记文本层字形（Type3 字符码 → Unicode/宽度）----
+    // ---- 1) 登记文本层字形（Type3 字符码 → Unicode/宽度）----
+    //
+    // 码位按**文档顺序**分配（与旧实现一致），所以同一份输入的码位表逐字节稳定。
     let mut text = TextLayer::new();
+    // (gid, 字符) → (仓, 码)。字符必须参与键：一个 gid 可能对应多个 Unicode。
+    let mut code_of: BTreeMap<(u16, char), (u8, u8)> = BTreeMap::new();
+    // (仓, 字号) → 该字号下用到的码位集合。每个 (仓,字号) 对应一个 Type3 字体。
+    let mut used: BTreeMap<(u8, i32), BTreeSet<u8>> = BTreeMap::new();
     for page in &res.pages {
         for block in &page.blocks {
             for line in &block.lines {
                 for g in &line.glyphs {
-                    // em 千分值：advance(pt-milli) / size(pt-milli) * 1000
-                    let em_w = if g.size.milli() > 0 {
-                        (g.advance.milli() as i64 * 1000 / g.size.milli() as i64) as i32
-                    } else {
-                        1000
-                    };
-                    text.intern(g.gid.to_u32() as u16, Length::from_milli(em_w), g.ch);
+                    let gid = g.gid.to_u32() as u16;
+                    let em_w = em_width(g);
+                    let (bank, code) = text.intern(gid, Length::from_milli(em_w), g.ch);
+                    code_of.insert((gid, g.ch), (bank, code));
+                    used.entry((bank, g.size.milli())).or_default().insert(code);
                 }
             }
         }
     }
+    // 码位 → gid / 宽度（`/Widths` 的唯一事实来源，TJ 位移量也必须用它）
+    let mut code_gid: BTreeMap<(u8, u8), u16> = BTreeMap::new();
+    let mut code_width: BTreeMap<(u8, u8), i32> = BTreeMap::new();
+    for g in text.glyphs() {
+        code_gid.insert((g.bank, g.code), g.gid);
+        code_width.insert((g.bank, g.code), g.advance.milli());
+    }
 
-    // ---- 2) 每页内容流：不可见文本层 + 可见轮廓 ----
-    let mut streams: Vec<String> = Vec::new();
+    // ---- 2) 每个 (gid, 字号) 只取一次轮廓，换算到字形空间；同时累计 FontBBox ----
+    let mut paths: BTreeMap<(u16, i32), String> = BTreeMap::new();
+    let (mut bx0, mut by0, mut bx1, mut by1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for (&(bank, size_milli), codes) in &used {
+        for &code in codes {
+            let Some(&gid) = code_gid.get(&(bank, code)) else {
+                continue;
+            };
+            if paths.contains_key(&(gid, size_milli)) {
+                continue;
+            }
+            let cmds = crate::outline::glyph_path(
+                font,
+                GlyphId::new(gid as u32),
+                Length::from_milli(size_milli),
+            );
+            if cmds.is_empty() {
+                paths.insert((gid, size_milli), String::new());
+                continue;
+            }
+            let scaled = to_glyph_space(&cmds, size_milli);
+            for_each_point(&scaled, |p| {
+                bx0 = bx0.min(p.x.milli());
+                by0 = by0.min(p.y.milli());
+                bx1 = bx1.max(p.x.milli());
+                by1 = by1.max(p.y.milli());
+            });
+            let mut ops = String::new();
+            to_pdf_ops(&scaled, Length::ZERO, Length::ZERO, &mut ops);
+            paths.insert((gid, size_milli), squash_zeros(&ops));
+        }
+    }
+    // 没采到任何点（空文档/全空白）时给一个合法的最小框，而不是 i32::MAX。
+    let bbox = if bx0 > bx1 {
+        (0, 0, 1000, 1000)
+    } else {
+        (bx0, by0, bx1, by1)
+    };
+
+    // ---- 3) 每个「仓 × 字号」一个字体，字体序号按 (仓, 字号) 升序（确定性）----
+    let mut font_of: BTreeMap<(u8, i32), usize> = BTreeMap::new();
+    for (i, &key) in used.keys().enumerate() {
+        font_of.insert(key, i);
+    }
+
+    // ---- 4) 每页内容流：只有文本定位（字形本身在 CharProc 里）----
+    let mut streams: Vec<Vec<u8>> = Vec::new();
     for page in &res.pages {
         let mut c = String::new();
-        // 不可见文本（Tr 3）。
-        // 写法要点（踩过的坑）：
-        // - Type3 的 /Widths 单位是 1/1000 em，FontMatrix 0.001 → 用 Tf=字号即可正确排字；
-        // - **整行一个 Tj**，不要逐字 Tm（逐字 Tm 会让 pdftotext 按列序读，行序全乱）；
-        // - 行内微调走 TJ 的数字位移（1/1000 em）。
         for block in &page.blocks {
             for line in &block.lines {
                 if line.glyphs.is_empty() {
                     continue;
                 }
-                let sz = line.glyphs[0].size.to_pt_f64();
-                let (x0, y0) = crate::layout::page_point(res, line.glyphs[0].x, line.baseline);
-                let (_, py) = to_pdf_space(x0, y0, h);
-                let _ = writeln!(c, "BT\n3 Tr\n0 0 0 rg\n1 0 0 1 {x0:.3} {py:.3} Tm");
-                // 字形可能分布在多个 Type3 仓（每仓最多 255 码位）：
-                // 遇到换仓就断开 TJ，切字体后重新定位，绝不混码。
-                let mut cur_bank: Option<u8> = None;
+                // 整行一个文本对象、整行一个 `TJ`：逐字 `Tm` 会让 pdftotext 按列序读，
+                // 行序全乱（这是踩过的坑）。换字体时才断流并重新定位。
+                c.push_str("BT\n0 g\n");
                 let mut arr = String::new();
-                let flush = |c: &mut String, arr: &mut String| {
-                    if !arr.is_empty() {
-                        let _ = writeln!(c, "[{arr}] TJ");
-                        arr.clear();
-                    }
-                };
-                for (i, g) in line.glyphs.iter().enumerate() {
-                    let em_w = if g.size.milli() > 0 {
-                        (g.advance.milli() as i64 * 1000 / g.size.milli() as i64) as i32
-                    } else {
-                        1000
+                let mut cur: Option<usize> = None;
+                let mut last: Option<Length> = None;
+                // **上一步**的宽度（1/1000 em）。渲染器在画完一个字之后按「这个字的
+                // /Widths」前进，所以位移量必须用**前一个字**的宽度来算 —— 用当前字的
+                // 宽度是错的（中文全是 1000 看不出来，一进拉丁字母就整行错位）。
+                let mut last_w = 0i32;
+                for g in &line.glyphs {
+                    let Some(&(bank, code)) = code_of.get(&(g.gid.to_u32() as u16, g.ch)) else {
+                        continue;
                     };
-                    let (bank, code) =
-                        text.intern(g.gid.to_u32() as u16, Length::from_milli(em_w), g.ch);
-                    if cur_bank != Some(bank) {
-                        flush(&mut c, &mut arr);
-                        let _ = writeln!(c, "0 Tr\n/F{bank} {sz:.4} Tf\n3 Tr");
-                        // 换仓后重新定位到本字形
-                        let (gx, gy) = crate::layout::page_point(res, g.x, line.baseline);
-                        let (_, gpy) = to_pdf_space(gx, gy, h);
-                        let _ = writeln!(c, "1 0 0 1 {gx:.3} {gpy:.3} Tm");
-                        cur_bank = Some(bank);
-                    } else if i > 0 {
-                        let prev = &line.glyphs[i - 1];
-                        let want = prev.advance.milli() as f64;
-                        let got = (g.x - prev.x).milli() as f64;
-                        let k = ((want - got) * 1000.0 / sz / 1000.0).round() as i64;
-                        if k != 0 {
-                            let _ = write!(arr, "{k} ");
+                    let sz_milli = g.size.milli();
+                    let Some(&fi) = font_of.get(&(bank, sz_milli)) else {
+                        continue;
+                    };
+                    if cur != Some(fi) {
+                        if !arr.is_empty() {
+                            let _ = writeln!(c, "[{arr}] TJ");
+                            arr.clear();
+                        }
+                        let sz = g.size.to_pt_f64();
+                        let _ = writeln!(c, "/F{fi} {sz:.4} Tf");
+                        let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
+                        let (_, py) = to_pdf_space(x, y, h);
+                        let _ = writeln!(c, "1 0 0 1 {x:.3} {py:.3} Tm");
+                        cur = Some(fi);
+                    } else if let Some(pv) = last {
+                        // 位移量 = 前一个字的声明宽度 − 实际字距（单位：1/1000 em）。
+                        // 正数在 PDF 里是**左移**（`TJ` 的数会从当前点减掉），
+                        // 所以这里写 `w − 1000·dx/size`：字距比声明宽度大时得负数 → 右移。
+                        let dx = (g.x - pv).milli() as f64;
+                        let shift = f64::from(last_w) - 1000.0 * dx / f64::from(sz_milli);
+                        if shift.abs() >= 0.0005 {
+                            let _ = write!(arr, "{} ", tj_num(shift));
                         }
                     }
+                    last = Some(g.x);
+                    last_w = *code_width.get(&(bank, code)).unwrap_or(&0);
                     let _ = write!(arr, "<{code:02X}>");
                 }
-                flush(&mut c, &mut arr);
+                if !arr.is_empty() {
+                    let _ = writeln!(c, "[{arr}] TJ");
+                }
                 c.push_str("ET\n");
             }
         }
-
-        // 可见轮廓
-        c.push_str("0 0 0 rg\n");
-        for block in &page.blocks {
-            for line in &block.lines {
-                for g in &line.glyphs {
-                    let cmds = crate::outline::glyph_path(font, g.gid, g.size);
-                    if cmds.is_empty() {
-                        continue;
-                    }
-                    let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
-                    let (px, py) = to_pdf_space(x, y, h);
-                    to_pdf_ops(
-                        &cmds,
-                        Length::from_milli((px * 1000.0).round() as i32),
-                        Length::from_milli((py * 1000.0).round() as i32),
-                        &mut c,
-                    );
-                    c.push_str("f\n");
-                }
-            }
-        }
-        streams.push(c);
+        streams.push(c.into_bytes());
     }
     if streams.is_empty() {
-        streams.push(String::new());
+        streams.push(Vec::new());
     }
 
+    // ---- 5) 组装对象表 ----
     let n = streams.len();
-    // 对象编号：1 catalog, 2 pages, 3..3+n-1 pages, 3+n..3+2n-1 contents,
-    // 之后：字体、N 个 CharProc、ToUnicode
-    let page_obj = |i: usize| 3 + i;
-    let content_obj = |i: usize| 3 + n + i;
+    let mut objs = ObjTable::new();
+    let catalog_no = objs.reserve(); // 1
+    let pages_no = objs.reserve(); // 2
 
-    // 多仓字体：每仓一个 Type3 字体 + N 个 CharProc + 一个 ToUnicode
-    let banks = text.bank_count().max(1);
-    let perf_bank: Vec<usize> = (0..banks)
-        .map(|b| text.bank_glyphs(b as u8).len())
-        .collect();
-    let mut bank_objs: Vec<(usize, usize, usize)> = Vec::with_capacity(banks);
-    let mut obj_no = 3 + n + n;
-    for cnt in &perf_bank {
-        let font_obj = obj_no;
-        let proc_base = font_obj + 1;
-        let cmap_obj = proc_base + cnt;
-        bank_objs.push((font_obj, proc_base, cmap_obj));
-        obj_no = cmap_obj + 1;
-    }
-    let font_res: String = (0..banks)
-        .map(|b| format!("/F{b} {} 0 R ", bank_objs[b].0))
+    // 内容流（Flate）
+    let content_nos: Vec<usize> = streams
+        .iter()
+        .map(|st| objs.stream(b" /Filter /FlateDecode", &deflate::zlib(st)))
         .collect();
 
-    let mut objs: Vec<String> = Vec::new();
-    objs.push("<< /Type /Catalog /Pages 2 0 R >>".to_string());
-    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", page_obj(i))).collect();
-    objs.push(format!(
-        "<< /Type /Pages /Kids [{}] /Count {} >>",
-        kids.join(" "),
-        n
-    ));
-    for i in 0..n {
-        objs.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.3} {h:.3}] \
-/Resources << /Font << {font_res}>> >> /Contents {} 0 R >>",
-            content_obj(i)
-        ));
-    }
-    for st in &streams {
-        objs.push(format!(
-            "<< /Length {} >>\nstream\n{}\nendstream",
-            st.len(),
-            st
-        ));
+    // ToUnicode：每仓一份（同仓的各个字号共用码位表，共享同一个 CMap 对象）
+    let mut cmap_of_bank: BTreeMap<u8, usize> = BTreeMap::new();
+    for bank in used.keys().map(|&(b, _)| b).collect::<BTreeSet<u8>>() {
+        let cmap = text.to_unicode_cmap(bank);
+        // ToUnicode **不压缩**：KB 量级，压了省不了多少，却会让 `pdftotext` 的
+        // 可诊断性（`grep beginbfchar`）与多处测试断言失效。
+        let no = objs.stream(b"", cmap.as_bytes());
+        cmap_of_bank.insert(bank, no);
     }
 
-    for (b, &(font_obj, proc_base, cmap_obj)) in bank_objs.iter().enumerate().take(banks) {
-        let (first, last, widths) = text.widths_array(b as u8);
-        let wstr: Vec<String> = widths.iter().map(|v| v.to_string()).collect();
-        let procs = text.char_procs(b as u8);
+    // 每个「仓 × 字号」一个 Type3 字体
+    // 每个「仓 × 字号」一个 Type3 字体；字体名 /F{i} 与上面的 font_of 序号一致。
+    let mut font_nos: Vec<usize> = Vec::new();
+    for (&(bank, size_milli), codes) in &used {
+        // 先占字体对象号：字典正文要引用 CharProc 的对象号，而 CharProc 是后建的。
+        let font_no = objs.reserve();
+        let used_codes: Vec<u8> = codes.iter().copied().collect();
+        let first = used_codes.first().copied().unwrap_or(0);
+        let last = used_codes.last().copied().unwrap_or(0);
+        let mut widths: Vec<String> = Vec::with_capacity(used_codes.len().max(1));
+        // /Widths 必须覆盖 first..=last 的**每一格**（含未用码位），所以按区间填 0。
+        let mut wvec: Vec<i32> = vec![0; usize::from(last.saturating_sub(first)) + 1];
         let mut charprocs = String::new();
         let mut encoding = String::new();
-        for (i, (code, _)) in procs.iter().enumerate() {
-            let _ = write!(charprocs, "/c{code:02X} {} 0 R ", proc_base + i);
-            let _ = write!(encoding, "{code} /c{code:02X} ");
+        let mut prev_code: Option<u8> = None;
+        for &code in &used_codes {
+            let gid = code_gid.get(&(bank, code)).copied().unwrap_or(0);
+            let path = paths
+                .get(&(gid, size_milli))
+                .map(String::as_str)
+                .unwrap_or("");
+            // CharProc = `d0`（宽度）+ 该字形的轮廓 + 填充。
+            // 轮廓字符串来自按 (gid, 字号) 的缓存 → 同一个字出现 200 次也只存一份。
+            let wx = code_width.get(&(bank, code)).copied().unwrap_or(0);
+            let mut body = format!("{wx} 0 d0\n");
+            if !path.is_empty() {
+                body.push_str(path);
+                // 注意：`squash_zeros` 会去掉尾部空格，所以这里必须自己补一个分隔符，
+                // 否则 `h` 会和 `f` 粘成 `hf`（PDF 解释器直接报 unknown keyword，整页空白）。
+                body.push_str(" f\n");
+            }
+            let no = objs.stream(b" /Filter /FlateDecode", &deflate::zlib(body.as_bytes()));
+            let _ = write!(charprocs, "/c{code:02X} {no} 0 R ");
+            // `/Differences [1 /c01 /c02 7 /c07]`：只有**码位不连续**时才重写码号
+            // （每次写数码都会重置编码计数器，所以中间跳号必须先写目标码）。
+            if prev_code.map(|p| usize::from(p) + 1) != Some(usize::from(code)) {
+                let _ = write!(encoding, "{code} ");
+            }
+            let _ = write!(encoding, "/c{code:02X} ");
+            prev_code = Some(code);
+            if let Some(slot) = wvec.get_mut(usize::from(code.saturating_sub(first))) {
+                *slot = code_width.get(&(bank, code)).copied().unwrap_or(0);
+            }
         }
-        let _ = font_obj;
-        objs.push(format!(
-            "<< /Type /Font /Subtype /Type3 /Name /F{b} /FontBBox [0 0 1000 1000] \
+        for v in &wvec {
+            widths.push(v.to_string());
+        }
+        let cmap_no = cmap_of_bank.get(&bank).copied().unwrap_or(0);
+        objs.set(
+            font_no,
+            format!(
+                "<< /Type /Font /Subtype /Type3 /Name /F{} \
+/FontBBox [{} {} {} {}] \
 /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << {charprocs}>> \
 /Encoding << /Type /Encoding /Differences [{first} {encoding}] >> \
 /FirstChar {first} /LastChar {last} /Widths [{}] /Resources << >> \
-/ToUnicode {cmap_obj} 0 R >>",
-            wstr.join(" ")
-        ));
-        for (_, body) in procs {
-            objs.push(format!(
-                "<< /Length {} >>\nstream\n{}\nendstream",
-                body.len(),
-                body
-            ));
-        }
-        let cmap = text.to_unicode_cmap(b as u8);
-        objs.push(format!(
-            "<< /Length {} >>\nstream\n{}\nendstream",
-            cmap.len(),
-            cmap
-        ));
+/ToUnicode {cmap_no} 0 R >>",
+                font_of.get(&(bank, size_milli)).copied().unwrap_or(0),
+                pt(Length::from_milli(bbox.0)),
+                pt(Length::from_milli(bbox.1)),
+                pt(Length::from_milli(bbox.2)),
+                pt(Length::from_milli(bbox.3)),
+                widths.join(" ")
+            )
+            .into_bytes(),
+        );
+        font_nos.push(font_no);
+    }
+    let font_res: String = font_nos
+        .iter()
+        .enumerate()
+        .map(|(i, no)| format!("/F{i} {no} 0 R "))
+        .collect();
+
+    // 页对象
+    let mut page_nos: Vec<usize> = Vec::with_capacity(n);
+    for content_no in &content_nos {
+        let no = objs.obj(
+            format!(
+                "<< /Type /Page /Parent {pages_no} 0 R /MediaBox [0 0 {w:.3} {h:.3}] \
+/Resources << /Font << {font_res}>> >> /Contents {content_no} 0 R >>"
+            )
+            .into_bytes(),
+        );
+        page_nos.push(no);
+    }
+    let kids: Vec<String> = page_nos.iter().map(|no| format!("{no} 0 R")).collect();
+    objs.set(
+        pages_no,
+        format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")).into_bytes(),
+    );
+    objs.set(
+        catalog_no,
+        format!("<< /Type /Catalog /Pages {pages_no} 0 R >>").into_bytes(),
+    );
+
+    objs.finish(catalog_no)
+}
+
+/// 极简 PDF 对象表：`reserve`/`set` 让对象号与 `xref` 偏移在写盘时一次算清，
+/// 避免"先算编号再算偏移"的双份算术（旧实现的对象号是手推的，加一种对象就得改一串）。
+struct ObjTable {
+    /// 每个元素是一个对象的正文（不含 `N 0 obj` / `endobj` 包装）；`None` = 已预留未填。
+    objs: Vec<Option<Vec<u8>>>,
+}
+
+impl ObjTable {
+    fn new() -> Self {
+        Self { objs: Vec::new() }
     }
 
-    // ---- 3) 组装 ----
-    let mut out: Vec<u8> = Vec::new();
-    out.extend_from_slice(b"%PDF-1.4\n");
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", i + 1, o).as_bytes());
+    /// 预留一个对象号（1 起），返回它。
+    fn reserve(&mut self) -> usize {
+        self.objs.push(None);
+        self.objs.len()
     }
-    let xref = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n", objs.len() + 1).as_bytes());
-    out.extend_from_slice(b"0000000000 65535 f \n");
-    for off in &offsets {
-        out.extend_from_slice(format!("{:010} 00000 n \n", off).as_bytes());
+
+    /// 写入对象正文；对象号必须来自 `reserve`。
+    fn set(&mut self, no: usize, body: Vec<u8>) {
+        if let Some(slot) = self.objs.get_mut(no.saturating_sub(1)) {
+            *slot = Some(body);
+        }
     }
-    out.extend_from_slice(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
-            objs.len() + 1,
-            xref
-        )
-        .as_bytes(),
-    );
-    out
+
+    /// 直接追加一个对象并返回对象号。
+    fn obj(&mut self, body: Vec<u8>) -> usize {
+        let no = self.reserve();
+        self.set(no, body);
+        no
+    }
+
+    /// 追加一个流对象（`/Length` 取 `data` 的**最终**长度：压缩后要传压缩后的字节数）。
+    fn stream(&mut self, dict_extra: &[u8], data: &[u8]) -> usize {
+        let mut v = format!("<< /Length {}", data.len()).into_bytes();
+        v.extend_from_slice(dict_extra);
+        v.extend_from_slice(b" >>\nstream\n");
+        v.extend_from_slice(data);
+        v.extend_from_slice(b"\nendstream");
+        self.obj(v)
+    }
+
+    /// 写盘：`%PDF-1.4` + 对象体 + `xref` + `trailer`。
+    fn finish(self, root: usize) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        out.extend_from_slice(b"%PDF-1.4\n");
+        let mut offsets: Vec<usize> = Vec::with_capacity(self.objs.len());
+        for (i, slot) in self.objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            match slot {
+                Some(body) => out.extend_from_slice(body),
+                // 预留未填：写一个空字典，保证 xref 偏移仍然指向一个合法对象。
+                None => out.extend_from_slice(b"<< >>"),
+            }
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n", self.objs.len() + 1).as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for off in &offsets {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root {root} 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                self.objs.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+}
+
+/// DEFLATE（RFC 1951）+ zlib 容器（RFC 1950）。
+///
+/// 为什么自己写而不是引 `miniz_oxide`/`flate2`：`deny.toml` 对新增依赖要审（G3）。
+/// 实现两级：
+/// - **动态哈夫曼块**（BTYPE=10）：按本次数据统计符号频率再建码 —— 路径算子只有
+///   十几个高频字符（数字、空格、`.`, `m`,`l`,`c`,`h`,`f`），动态码能把它们压到 4~5 位，
+///   而 fixed 块对 literal 恒给 8 位（实测 fixed 只有 1.81×，动态 2.8×）。
+/// - **fixed 块兜底**（BTYPE=01）：哈夫曼树深度超过 15（DEFLATE 上限）或符号不足两个时回退，
+///   保证任何输入都能产出合法流。
+///
+/// 压缩结果用 `zlib.decompress` 独立验证（见 `tests/pdf_size.rs` 的 round-trip 断言）：
+/// zlib 容器自带 adler32，解压成功即证明字节正确。
+mod deflate {
+    /// 最小匹配长度（RFC 1951 §3.2.5 的下限）。
+    const MIN_MATCH: usize = 3;
+    /// 最大匹配长度。
+    const MAX_MATCH: usize = 258;
+    /// 窗口（= 最大距离）。
+    const WINDOW: usize = 32_768;
+    /// 哈希桶位数（32768 个桶）。
+    const HASH_BITS: u32 = 15;
+    /// 哈希链最大深度。导出是**交互路径**：链深 96→24 实测体积只差 1.5%，耗时差 3 倍。
+    const MAX_CHAIN: usize = 24;
+    /// 哈夫曼码长上限（RFC 1951 §3.2.7）。
+    const MAX_CODE_LEN: u8 = 15;
+    /// 码长字母表上限（RFC 1951 §3.2.7：3 位 HCLEN 表用的是 7 位上限）。
+    const MAX_CL_LEN: u8 = 7;
+
+    /// RFC 1951 §3.2.6 的长度码表（257..=285）。
+    const LEN_BASE: [u16; 29] = [
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
+        131, 163, 195, 227, 258,
+    ];
+    /// 长度码的额外位数。
+    const LEN_EXTRA: [u8; 29] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+    ];
+    /// 距离码表（0..=29）。
+    const DIST_BASE: [u16; 30] = [
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+        2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+    ];
+    /// 距离码的额外位数。
+    const DIST_EXTRA: [u8; 30] = [
+        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12,
+        13, 13,
+    ];
+    /// 码长字母表的传输顺序（RFC 1951 §3.2.7）。
+    const CL_ORDER: [usize; 19] = [
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
+
+    /// 位流写入器：DEFLATE 的位序是 **LSB 先**（哈夫曼码本身按 MSB 先写进位流）。
+    struct BitWriter {
+        out: Vec<u8>,
+        acc: u32,
+        nbits: u32,
+    }
+
+    impl BitWriter {
+        fn new() -> Self {
+            Self {
+                out: Vec::new(),
+                acc: 0,
+                nbits: 0,
+            }
+        }
+
+        /// 写 1 位（LSB 先）。
+        fn bit(&mut self, on: bool) {
+            if on {
+                self.acc |= 1 << self.nbits;
+            }
+            self.nbits += 1;
+            if self.nbits == 8 {
+                self.out.push(self.acc as u8);
+                self.acc = 0;
+                self.nbits = 0;
+            }
+        }
+
+        /// 写 `n` 位原始值（**LSB 先**：额外位、块头都走这个）。
+        fn bits(&mut self, value: u32, n: u8) {
+            for i in 0..n {
+                self.bit((value >> i) & 1 == 1);
+            }
+        }
+
+        /// 写哈夫曼码（**MSB 先**：RFC 1951 §3.1.1 的 "codes are packed starting with
+        /// the most significant bit"）。写反了会产生"能读但解出来全是错的"字节流。
+        fn huff(&mut self, code: u32, n: u8) {
+            for i in (0..n).rev() {
+                self.bit((code >> i) & 1 == 1);
+            }
+        }
+
+        fn finish(mut self) -> Vec<u8> {
+            if self.nbits > 0 {
+                self.out.push(self.acc as u8);
+            }
+            self.out
+        }
+    }
+
+    /// 一个 LZ77 记号。
+    #[derive(Clone, Copy)]
+    enum Tok {
+        Lit(u8),
+        Match { len: u16, dist: u16 },
+    }
+
+    /// zlib 的 adler32（RFC 1950 §9）。
+    pub(crate) fn adler32(data: &[u8]) -> u32 {
+        let (mut a, mut b) = (1u32, 0u32);
+        for &x in data {
+            a = (a + u32::from(x)) % 65_521;
+            b = (b + a) % 65_521;
+        }
+        (b << 16) | a
+    }
+
+    /// 三字节哈希（同 zlib 的取法：乘魔数后取高位）。`bits` 是桶数的位数。
+    fn hash3(d: &[u8], i: usize, bits: u32) -> usize {
+        let v = u32::from(d[i]) | (u32::from(d[i + 1]) << 8) | (u32::from(d[i + 2]) << 16);
+        (v.wrapping_mul(0x9E37_79B1) >> (32 - bits)) as usize
+    }
+
+    /// 按输入长度选哈希桶位数：小流（1.5 KB）开 32768 个桶要 memset 128 KB，
+    /// 593 个流就是 76 MB 的无谓清零（实测把导出拖慢 15%）。
+    fn hash_bits(n: usize) -> u32 {
+        let mut bits = 8u32;
+        while (1usize << bits) < n && bits < HASH_BITS {
+            bits += 1;
+        }
+        bits
+    }
+
+    /// 长度 → 长度码槽位（0..29）。
+    fn len_slot(len: usize) -> usize {
+        let mut li = LEN_BASE.len() - 1;
+        while li > 0 && usize::from(LEN_BASE[li]) > len {
+            li -= 1;
+        }
+        li
+    }
+
+    /// 距离 → 距离码（0..29）。
+    fn dist_slot(dist: usize) -> usize {
+        let mut di = DIST_BASE.len() - 1;
+        while di > 0 && usize::from(DIST_BASE[di]) > dist {
+            di -= 1;
+        }
+        di
+    }
+
+    /// 在哈希链里找最长匹配（返回 `(长度, 距离)`）。
+    fn find_match(data: &[u8], i: usize, head: &[i32], prev: &[i32], bits: u32) -> (usize, usize) {
+        let n = data.len();
+        if i + MIN_MATCH > n {
+            return (0, 0);
+        }
+        let mut best_len = 0usize;
+        let mut best_dist = 0usize;
+        let limit = MAX_MATCH.min(n - i);
+        let mut cand = match head.get(hash3(data, i, bits)) {
+            Some(&c) => c,
+            None => -1,
+        };
+        let mut chain = 0usize;
+        while cand >= 0 && chain < MAX_CHAIN {
+            let j = cand as usize;
+            if i - j > WINDOW {
+                break;
+            }
+            // 先比"能不能超过当前最优"，再逐字节比 —— 省掉大量无效比较
+            if data[j + best_len] == data[i + best_len] {
+                let mut l = 0usize;
+                while l < limit && data[j + l] == data[i + l] {
+                    l += 1;
+                }
+                if l > best_len {
+                    best_len = l;
+                    best_dist = i - j;
+                    if l == limit {
+                        break;
+                    }
+                }
+            }
+            cand = prev[j];
+            chain += 1;
+        }
+        (best_len, best_dist)
+    }
+
+    /// LZ77（**惰性匹配**：当前匹配不比下一个位置更好时才落子，同 zlib 的 greedy+lazy）。
+    fn lz77(data: &[u8]) -> Vec<Tok> {
+        let n = data.len();
+        let mut out: Vec<Tok> = Vec::new();
+        if n < MIN_MATCH {
+            out.extend(data.iter().map(|&b| Tok::Lit(b)));
+            return out;
+        }
+        let bits = hash_bits(n);
+        let mut head: Vec<i32> = vec![-1; 1 << bits];
+        let mut prev: Vec<i32> = vec![-1; n];
+        let insert = |i: usize, head: &mut Vec<i32>, prev: &mut Vec<i32>| {
+            if i + MIN_MATCH <= n {
+                let hsh = hash3(data, i, bits);
+                if let (Some(p), Some(h)) = (prev.get_mut(i), head.get_mut(hsh)) {
+                    *p = *h;
+                    *h = i as i32;
+                }
+            }
+        };
+        let mut i = 0usize;
+        while i < n {
+            let (l1, d1) = find_match(data, i, &head, &prev, bits);
+            if l1 >= MIN_MATCH {
+                insert(i, &mut head, &mut prev);
+                // 惰性：下一个位置能匹配得更长 → 当前位置先出一个 literal
+                if i + 1 < n {
+                    let (l2, _) = find_match(data, i + 1, &head, &prev, bits);
+                    if l2 > l1 {
+                        out.push(Tok::Lit(data[i]));
+                        i += 1;
+                        continue;
+                    }
+                }
+                out.push(Tok::Match {
+                    len: l1 as u16,
+                    dist: d1 as u16,
+                });
+                let end = (i + l1).min(n);
+                let mut k = i + 1;
+                while k < end {
+                    insert(k, &mut head, &mut prev);
+                    k += 1;
+                }
+                i = end;
+            } else {
+                insert(i, &mut head, &mut prev);
+                out.push(Tok::Lit(data[i]));
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// 哈夫曼码长（不超过 `max_len`）。符号数 < 2 或树太深时返回 `None`（调用方退回 fixed 块）。
+    ///
+    /// 用二叉堆合并（O(n log n)）。**别改成每轮线性扫最小值**：593 个 CharProc 流
+    /// × 286 个符号的二次循环实测让导出慢了 3 倍（导出是交互路径，不是离线批处理）。
+    fn huff_lengths(freqs: &[u32], max_len: u8) -> Option<Vec<u8>> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+
+        let n = freqs.len();
+        let mut lens = vec![0u8; n];
+        let syms: Vec<usize> = (0..n).filter(|&i| freqs[i] > 0).collect();
+        if syms.len() < 2 {
+            return None;
+        }
+        let mut heap: BinaryHeap<Reverse<(u64, usize)>> = BinaryHeap::with_capacity(syms.len());
+        for (k, &sym) in syms.iter().enumerate() {
+            heap.push(Reverse((u64::from(freqs[sym]), k)));
+        }
+        // 叶子节点 0..syms.len()，内部节点从 syms.len() 起；只需要父指针就能算深度。
+        let mut parent: Vec<i32> = vec![-1; syms.len()];
+        let mut next = syms.len();
+        while heap.len() > 1 {
+            let Some(Reverse((wa, ia))) = heap.pop() else {
+                break;
+            };
+            let Some(Reverse((wb, ib))) = heap.pop() else {
+                break;
+            };
+            parent.push(-1);
+            let new = next;
+            next += 1;
+            if let Some(slot) = parent.get_mut(ia) {
+                *slot = new as i32;
+            }
+            if let Some(slot) = parent.get_mut(ib) {
+                *slot = new as i32;
+            }
+            heap.push(Reverse((wa + wb, new)));
+        }
+        let mut deepest = 0u8;
+        for (k, &sym) in syms.iter().enumerate() {
+            let mut depth = 0u8;
+            let mut cur = k;
+            while let Some(&p) = parent.get(cur) {
+                if p < 0 {
+                    break;
+                }
+                cur = p as usize;
+                depth = depth.saturating_add(1);
+            }
+            deepest = deepest.max(depth);
+            lens[sym] = depth.max(1);
+        }
+        if deepest > max_len {
+            return None;
+        }
+        Some(lens)
+    }
+
+    /// 规范化哈夫曼码（RFC 1951 §3.2.2）：给每个符号分配码值。
+    fn canon_codes(lens: &[u8]) -> Vec<u32> {
+        let maxbits = usize::from(*lens.iter().max().unwrap_or(&0));
+        let mut bl_count = vec![0u32; maxbits + 1];
+        for &l in lens {
+            if l > 0 {
+                bl_count[usize::from(l)] += 1;
+            }
+        }
+        let mut next_code = vec![0u32; maxbits + 2];
+        let mut code = 0u32;
+        for bits in 1..=maxbits {
+            code = (code + bl_count[bits - 1]) << 1;
+            next_code[bits] = code;
+        }
+        let mut out = vec![0u32; lens.len()];
+        for (i, &l) in lens.iter().enumerate() {
+            if l > 0 {
+                out[i] = next_code[usize::from(l)];
+                next_code[usize::from(l)] += 1;
+            }
+        }
+        out
+    }
+
+    /// 把码长序列 RLE 成 `(符号, 额外值, 额外位数)`，并统计 19 个码长符号的频率。
+    fn rle_code_lengths(all: &[u8]) -> (Vec<(u8, u32, u8)>, Vec<u32>) {
+        let mut out: Vec<(u8, u32, u8)> = Vec::new();
+        let mut freq = vec![0u32; 19];
+        let mut i = 0usize;
+        let push =
+            |sym: u8, extra: u32, bits: u8, out: &mut Vec<(u8, u32, u8)>, freq: &mut Vec<u32>| {
+                out.push((sym, extra, bits));
+                freq[usize::from(sym)] += 1;
+            };
+        while i < all.len() {
+            let v = all[i];
+            let mut run = 1usize;
+            while i + run < all.len() && all[i + run] == v {
+                run += 1;
+            }
+            if v == 0 {
+                let mut r = run;
+                while r >= 11 {
+                    let take = r.min(138);
+                    push(18, (take - 11) as u32, 7, &mut out, &mut freq);
+                    r -= take;
+                }
+                if r >= 3 {
+                    push(17, (r - 3) as u32, 3, &mut out, &mut freq);
+                    r = 0;
+                }
+                for _ in 0..r {
+                    push(0, 0, 0, &mut out, &mut freq);
+                }
+            } else {
+                push(v, 0, 0, &mut out, &mut freq);
+                let mut r = run - 1;
+                while r >= 3 {
+                    let take = r.min(6);
+                    push(16, (take - 3) as u32, 2, &mut out, &mut freq);
+                    r -= take;
+                }
+                for _ in 0..r {
+                    push(v, 0, 0, &mut out, &mut freq);
+                }
+            }
+            i += run;
+        }
+        (out, freq)
+    }
+
+    /// 写 literal/长度码（fixed 块，RFC 1951 §3.2.6）。
+    fn put_fixed_lit(bw: &mut BitWriter, sym: u32) {
+        if sym < 144 {
+            bw.huff(0x30 + sym, 8);
+        } else if sym < 256 {
+            bw.huff(0x190 + (sym - 144), 9);
+        } else if sym < 280 {
+            bw.huff(sym - 256, 7);
+        } else {
+            bw.huff(0xC0 + (sym - 280), 8);
+        }
+    }
+
+    /// 长度码的额外位。**必须紧跟在长度码之后、距离码之前**（RFC 1951 §3.2.5 的顺序：
+    /// 长度码 → 长度额外位 → 距离码 → 距离额外位）。顺序写反了，解码器会把长度额外位
+    /// 当成距离码读，报 "invalid distance too far back"。
+    fn write_len_extra(bw: &mut BitWriter, len: u16) {
+        let li = len_slot(usize::from(len));
+        let lebits = LEN_EXTRA[li];
+        if lebits > 0 {
+            bw.bits(u32::from(len) - u32::from(LEN_BASE[li]), lebits);
+        }
+    }
+
+    /// 距离码的额外位（跟在距离码之后）。
+    fn write_dist_extra(bw: &mut BitWriter, dist: u16) {
+        let di = dist_slot(usize::from(dist));
+        let debit = DIST_EXTRA[di];
+        if debit > 0 {
+            bw.bits(u32::from(dist) - u32::from(DIST_BASE[di]), debit);
+        }
+    }
+
+    /// fixed 哈夫曼块（BTYPE=01）：兜底路径。
+    fn write_fixed(toks: &[Tok]) -> BitWriter {
+        let mut bw = BitWriter::new();
+        bw.bit(true); // BFINAL
+        bw.bits(1, 2); // BTYPE=01
+        for tok in toks {
+            match *tok {
+                Tok::Lit(b) => put_fixed_lit(&mut bw, u32::from(b)),
+                Tok::Match { len, dist } => {
+                    put_fixed_lit(&mut bw, 257 + len_slot(usize::from(len)) as u32);
+                    write_len_extra(&mut bw, len);
+                    // 距离码在 fixed 块里是 5 位原始值
+                    bw.huff(dist_slot(usize::from(dist)) as u32, 5);
+                    write_dist_extra(&mut bw, dist);
+                }
+            }
+        }
+        put_fixed_lit(&mut bw, 256);
+        bw
+    }
+
+    /// 动态哈夫曼块（BTYPE=10）。任何一步不满足 RFC 约束时返回 `None`。
+    fn write_dynamic(toks: &[Tok]) -> Option<BitWriter> {
+        let mut lit_freq = vec![0u32; 286];
+        let mut dist_freq = vec![0u32; 30];
+        for tok in toks {
+            match *tok {
+                Tok::Lit(b) => lit_freq[usize::from(b)] += 1,
+                Tok::Match { len, dist } => {
+                    lit_freq[257 + len_slot(usize::from(len))] += 1;
+                    dist_freq[dist_slot(usize::from(dist))] += 1;
+                }
+            }
+        }
+        lit_freq[256] += 1; // 块结束符
+        let lit_len = huff_lengths(&lit_freq, MAX_CODE_LEN)?;
+        let dist_len = huff_lengths(&dist_freq, MAX_CODE_LEN)?;
+        let hlit = lit_len
+            .iter()
+            .rposition(|&l| l > 0)
+            .map(|i| i + 1)
+            .unwrap_or(1)
+            .max(257);
+        let hdist = dist_len
+            .iter()
+            .rposition(|&l| l > 0)
+            .map(|i| i + 1)
+            .unwrap_or(1);
+        let mut all: Vec<u8> = Vec::with_capacity(hlit + hdist);
+        all.extend_from_slice(&lit_len[..hlit]);
+        all.extend_from_slice(&dist_len[..hdist]);
+        let (cl_syms, cl_freq) = rle_code_lengths(&all);
+        let cl_len = huff_lengths(&cl_freq, MAX_CL_LEN)?;
+        let hclen = CL_ORDER
+            .iter()
+            .rposition(|&s| cl_len[s] > 0)
+            .map(|i| i + 1)
+            .unwrap_or(4)
+            .max(4);
+        let lit_code = canon_codes(&lit_len);
+        let dist_code = canon_codes(&dist_len);
+        let cl_code = canon_codes(&cl_len);
+
+        let mut bw = BitWriter::new();
+        bw.bit(true); // BFINAL
+        bw.bits(2, 2); // BTYPE=10
+        bw.bits((hlit - 257) as u32, 5);
+        bw.bits((hdist - 1) as u32, 5);
+        bw.bits((hclen - 4) as u32, 4);
+        // 注意：HCLEN+4 个码长是**定长 3 位原始值**（不是哈夫曼码）。
+        // 写成 `huff(cl_code[s], cl_len[s])` 会让 len=0 的项一位都不写，
+        // 解码器的比特流从此错位（zlib 报 "invalid code lengths set"）。
+        for &s in CL_ORDER.iter().take(hclen) {
+            bw.bits(u32::from(cl_len[s]), 3);
+        }
+        for &(sym, extra, ebits) in &cl_syms {
+            bw.huff(cl_code[usize::from(sym)], cl_len[usize::from(sym)]);
+            if ebits > 0 {
+                bw.bits(extra, ebits);
+            }
+        }
+        for tok in toks {
+            match *tok {
+                Tok::Lit(b) => bw.huff(lit_code[usize::from(b)], lit_len[usize::from(b)]),
+                Tok::Match { len, dist } => {
+                    let ls = 257 + len_slot(usize::from(len));
+                    bw.huff(lit_code[ls], lit_len[ls]);
+                    write_len_extra(&mut bw, len);
+                    let di = dist_slot(usize::from(dist));
+                    bw.huff(dist_code[di], dist_len[di]);
+                    write_dist_extra(&mut bw, dist);
+                }
+            }
+        }
+        bw.huff(lit_code[256], lit_len[256]);
+        Some(bw)
+    }
+
+    /// 把一个字节流压成 zlib 流（`/FlateDecode` 要的就是这个容器）。
+    pub fn zlib(data: &[u8]) -> Vec<u8> {
+        // CMF=0x78（deflate, 32K 窗口）、FLG=0x9C（默认级别、无预设字典）：
+        // (0x78 << 8 | 0x9C) % 31 == 0，校验位合法。
+        let mut out: Vec<u8> = vec![0x78, 0x9C];
+        let toks = lz77(data);
+        let body = match write_dynamic(&toks) {
+            Some(bw) => bw.finish(),
+            None => write_fixed(&toks).finish(),
+        };
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&adler32(data).to_be_bytes());
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_zlib_header_and_adler() {
+        let z = deflate::zlib(b"");
+        assert_eq!(z[0], 0x78, "zlib CMF");
+        assert_eq!(
+            (u32::from(z[0]) << 8) | u32::from(z[1]),
+            0x789C,
+            "zlib CMF+FLG"
+        );
+        assert_eq!((0x789Cu32) % 31, 0, "zlib FCHECK 必须让整字模 31 为 0");
+        assert_eq!(&z[z.len() - 4..], &[0, 0, 0, 1], "adler32(空) 必须是 1");
+    }
+
+    #[test]
+    fn test_zlib_adler_covers_input() {
+        let data = "Matia PDF 体积测试 0123456789".as_bytes();
+        let z = deflate::zlib(data);
+        let got = u32::from_be_bytes([
+            z[z.len() - 4],
+            z[z.len() - 3],
+            z[z.len() - 2],
+            z[z.len() - 1],
+        ]);
+        assert_eq!(
+            got,
+            deflate::adler32(data),
+            "adler32 必须覆盖原始数据（解压后校验靠它）"
+        );
+    }
+
+    #[test]
+    fn test_tj_num_real_precision() {
+        // 整数位移只有 1/1000 em 粒度；这里必须是实数
+        assert_eq!(tj_num(-0.375), "-0.375");
+        assert_eq!(tj_num(12.5), "12.5");
+        assert_eq!(tj_num(0.0), "0");
+        assert_eq!(tj_num(-0.000_04), "0", "负零要归一成 0");
+        assert_eq!(tj_num(1000.0), "1000");
+    }
+
+    #[test]
+    fn test_squash_zeros_keeps_value() {
+        // 去尾零只改写法，不改值：解析回来必须相等
+        let ops = "121.000 191.500 m -0.500 0.000 l h ";
+        let s = squash_zeros(ops);
+        assert_eq!(s, "121 191.5 m -0.5 0 l h");
+        // 数值比较必须把整数也算进来（`121` 和 `121.000` 是同一个数，只是写法不同）
+        let nums =
+            |t: &str| -> Vec<f64> { t.split(' ').filter_map(|x| x.parse::<f64>().ok()).collect() };
+        assert_eq!(nums(ops), nums(&s), "去尾零不得改变任何数值");
+    }
+
+    #[test]
+    fn test_glyph_unit_is_absolute_em_not_milli_pt() {
+        // 10.5pt 下 1 em = 10500 毫点 = 1000 字形单位
+        assert_eq!(
+            glyph_unit(10_500, 10_500),
+            1_000_000,
+            "1 em 必须是 1000 单位（存成毫单位）"
+        );
+        assert_eq!(glyph_unit(5_250, 10_500), 500_000, "半 em = 500 单位");
+        // 18pt 下同样的 em 比例：坐标随字号线性缩放
+        assert_eq!(
+            glyph_unit(9_594, 18_000),
+            533_000,
+            "9.594pt/18pt = 0.533 em"
+        );
+        // 负坐标保号（旧实现踩过的坑：y 轴镜像）
+        assert_eq!(
+            glyph_unit(-969, 18_000),
+            -53_833,
+            "-0.969pt/18pt = -0.0538 em"
+        );
+        // 0 号字号不得除零
+        assert_eq!(glyph_unit(123, 0), 123);
+    }
 }

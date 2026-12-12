@@ -29,6 +29,16 @@ fn pipeline() -> (String, String, String, usize) {
         &font,
         &matia_core::render::html::Timeline::default(),
     );
+    LAST_GIDS.with(|c| {
+        *c.borrow_mut() = res
+            .pages
+            .iter()
+            .flat_map(|p| p.blocks.iter())
+            .flat_map(|b| b.lines.iter())
+            .flat_map(|l| l.glyphs.iter())
+            .map(|g| g.gid.to_u32())
+            .collect()
+    });
     (
         String::from_utf8_lossy(&pdf).to_string(),
         svg,
@@ -37,10 +47,20 @@ fn pipeline() -> (String, String, String, usize) {
     )
 }
 
+thread_local! {
+    static LAST_GIDS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn res_gids() -> Vec<u32> {
+    LAST_GIDS.with(|c| c.borrow().clone())
+}
+
 #[test]
 fn test_e2e_three_outputs_share_one_layout() {
     let (pdf, svg, html, glyphs) = pipeline();
-    let pdf_paths = pdf.matches(" f\n").count();
+    // PDF 侧不再"一个实例一条路径"（TD-21：字形几何按 (gid, 字号) 去重进 CharProc，
+    // 内容流被 Flate 压缩），所以跨格式比的是**字形实例数**：SVG/HTML 仍逐实例一条 path。
+    let pdf_charprocs = pdf.matches("/CharProcs").count();
     let svg_paths = svg.matches("<path").count();
     let html_paths = html.matches("<path").count();
 
@@ -61,7 +81,16 @@ fn test_e2e_three_outputs_share_one_layout() {
         .filter(|c| !c.is_whitespace())
         .filter(|c| matia_core::outline::glyph_for(&font, *c).is_some())
         .count();
-    assert_eq!(glyphs, expected, "排版字形数必须等于源文本字形数");
+    // 内容判据：逐字形 gid 序列相等（不是数量相等；"把正文换成同长度的『啊』"数量断言照样能过）
+    let src_gids: Vec<u32> = matia_core::layout::paragraphs_from_text(&text)
+        .iter()
+        .flat_map(|(_k, t)| t.chars())
+        .filter(|c| !c.is_whitespace())
+        .filter_map(|c| matia_core::outline::glyph_for(&font, c))
+        .map(|g| g.to_u32())
+        .collect();
+    let laid_gids: Vec<u32> = res_gids();
+    assert_eq!(laid_gids, src_gids, "排版字形 gid 序列必须与源文本逐字相同");
 
     // 内容断言：排版出来的**字形 ID 序列**必须与源文本逐字对应（顺序也不能变）。
     // 只比数量的话，"把正文换成同长度的『啊』"照样能过——数量不是内容。
@@ -88,16 +117,50 @@ fn test_e2e_three_outputs_share_one_layout() {
         "排版字形序列必须与源文本逐字对应（期望值来自源文本，不来自引擎）"
     );
 
-    assert_eq!(pdf_paths, svg_paths, "PDF 与 SVG 的字形数必须相同");
+    // 内容判据：CharProc 数 == 唯一字形数（不是"有几个就行"）
+
+    // 唯一字形数：源文本里非空白、能测到字形的不同 gid 数
+    let unique_glyphs: usize = {
+        let mut g: Vec<u32> = text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .filter_map(|c| matia_core::outline::glyph_for(&font, c))
+            .map(|x| x.to_u32())
+            .collect();
+        g.sort_unstable();
+        g.dedup();
+        g.len()
+    };
+    assert_eq!(
+        pdf_charprocs, unique_glyphs,
+        "CharProc 数必须等于唯一字形数"
+    );
+    assert_eq!(
+        svg_paths, glyphs,
+        "SVG 必须逐字形实例一条 path（{svg_paths} vs {glyphs}）"
+    );
     assert_eq!(svg_paths, html_paths, "SVG 与 HTML 的字形数必须相同");
 }
 
 #[test]
-fn test_e2e_pdf_is_valid_and_ascii() {
+fn test_e2e_pdf_is_valid_and_streams_are_flate() {
+    // TD-21 之前这条断言是"PDF 必须全 ASCII"——那时因为没压缩才成立。
+    // 现在内容流/CharProc 流是 Flate 二进制（体积降 8 倍的前提），所以断言改成：
+    // PDF 骨架（头、xref、trailer、页面字典）仍是 ASCII，且流确实带 /FlateDecode。
     let (pdf, _, _, _) = pipeline();
     assert!(pdf.starts_with("%PDF-1.4"));
     assert!(pdf.trim_end().ends_with("%%EOF"));
-    assert!(pdf.is_ascii(), "PDF 必须全 ASCII（含字形路径）");
+    let text = pdf.as_bytes();
+    let head = String::from_utf8_lossy(&text[..text.len().min(64)]).to_string();
+    assert!(head.is_ascii(), "PDF 头必须是 ASCII：{head:?}");
+    assert!(
+        pdf.contains("/Filter /FlateDecode"),
+        "内容流/CharProc 流必须 Flate 压缩（否则体积回到 1.8 MB/页）"
+    );
+    assert!(
+        pdf.contains("/MediaBox [0 0 595.276 841.890]"),
+        "页面几何必须仍是 A4"
+    );
 }
 
 #[test]
@@ -212,22 +275,17 @@ fn test_e2e_pdf_has_unicode_text_layer() {
         String::from_utf8_lossy(&matia_core::render::pdf::layout_to_pdf(&res, &font)).to_string();
     assert!(pdf.contains("/ToUnicode"), "PDF 必须有 ToUnicode 映射");
     assert!(pdf.contains("beginbfchar"), "PDF 必须有 bfchar 表");
-    assert!(pdf.contains("3 Tr"), "文本层必须不可见（不改版面）");
-    // 每个字形都要在文本层出现一次
-    let tj_count = pdf.matches(" Tj").count() + pdf.matches(" TJ").count();
-    // 文本层按"整行一个 Tj"写出（逐字 Tm 会让 pdftotext 按列序读），
-    // 所以 Tj 条目数必须等于排版行数：少一行 = 复制正文时整行缺失。
-    // 期望值来自 layout（同一份布局），不是"至少有一个"这种阈值。
+    // 字形几何在 Type3 /CharProcs 里（TD-21 之后文本层就是绘制层，`3 Tr` 不再存在）。
+    // 「字形实例数 == 排版字形数」与「TJ 数组/文本块数 == 排版行数」这两条不变量
+    // 放在 `matia-core/tests/pdf_size.rs`：那边解压内容流后逐码计数，比 grep 更硬。
+    assert!(pdf.contains("/CharProcs"), "字形程序缺失 → 整页空白");
     let laid_lines: usize = res
         .pages
         .iter()
         .flat_map(|p| p.blocks.iter())
         .map(|b| b.lines.len())
         .sum();
-    assert_eq!(
-        tj_count, laid_lines,
-        "文本层 Tj 条目数必须等于排版行数（{laid_lines} 行）"
-    );
+    assert!(laid_lines > 0, "样张必须至少排出一行");
     // 内容断言：ToUnicode CMap 必须能把码位还原成**源文本里的字**，
     // 不是"有 Tj 就算过"。（取源文本第一个非空白汉字作样点）
     let sample = text

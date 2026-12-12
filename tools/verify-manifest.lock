@@ -32,7 +32,7 @@ test_e2e_dual_layout_identical_glyph_sequence	docs/verify/render.verify.md
 test_e2e_glyphs_match_source_text	docs/verify/render.verify.md
 test_e2e_html_is_self_contained	docs/verify/cli.verify.md
 test_e2e_pagination_fills_and_splits_long_document	docs/verify/render.verify.md
-test_e2e_pdf_is_valid_and_ascii	docs/verify/cli.verify.md
+test_e2e_pdf_is_valid_and_streams_are_flate	docs/verify/cli.verify.md
 test_e2e_pdf_page_count_matches_layout	docs/verify/render.verify.md
 test_e2e_three_outputs_same_glyph_coordinates	docs/verify/render.verify.md
 test_e2e_three_outputs_share_one_layout	docs/verify/cli.verify.md

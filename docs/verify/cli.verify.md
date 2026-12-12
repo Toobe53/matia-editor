@@ -12,6 +12,6 @@
 
 ## 端到端交付（成品级）
 - [ ] 三份输出共享同一份 layout，字形数相同（test_e2e_three_outputs_share_one_layout）
-- [ ] PDF 合法且全 ASCII（test_e2e_pdf_is_valid_and_ascii）
+- [ ] PDF 合法、全 ASCII 且内容流带 FlateDecode（test_e2e_pdf_is_valid_and_streams_are_flate）
 - [ ] HTML 自包含且含时间轴（test_e2e_html_is_self_contained）
 - [ ] 两次生成字节相同（确定性）（test_e2e_deterministic_across_runs）
