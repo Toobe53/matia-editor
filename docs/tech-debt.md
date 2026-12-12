@@ -229,7 +229,7 @@ M1 第 6 项。`/Outlines` 未实现。判据已定（条目数==Heading 数、�
 
 **验收**：`ls -la` 单页 PDF < 800 KB；`pdftotext` 仍能提取全部文字；`qpdf --check` 无错。
 
-## TD-22（P0，2026-12-12 lead 亲自核实）
+## TD-22（✅ 已修复并验证，2026-12-12，commit `50d192c`）
 
 **FFI 是空壳，`matia_layout` 什么都不做。**
 
@@ -277,13 +277,30 @@ debug 构建跑 65536 轮后 u16 回绕 panic，release 不回绕 → 死循环�
 **所以 `page_empty` 是放大器，不是根因**。根因是"回滚可能退到零进展，而循环没有终止判据"。
 修法必须包含终止判据（每次换页必须让 bi 前进），否则任何"整块推下页也不产生进展"的输入都会挂。
 
-**修法（约 20 行）**：pass 2 的换页分支加"行高 > 版心高"的显式检查 →
-返回 `MT-2002（版心高度不足：放不下一行）`，而不是继续循环。
+**修法（已落地，2026-12-12 F1）**：两道闸，都在 `crates/matia-core/src/layout/stack.rs`
+的 `plan_placements` 里，错误码都是 `MT-2002`：
+
+1. **闸 1（进循环前）**：算一次"空页能放几行"（`lines_per_page`）。== 0 就直接返回错误，
+   一次循环都不进。注意**不能**用"版心高 / 网格步长"去算——实测 A4 + 200pt 时网格步长
+   3pt 但每行实际吃掉 294pt（`snap_up(行底 + ascent + 半个 lead)` 的量化），按网格步长
+   会算出 136 行（真值 2 行），闸就永远不触发。函数里用一次差分求真实步长。
+2. **闸 2（换页分支内）**：换页次数上限 `2·total + 2`。合法的换页一定让 `bi` 前进
+   （或紧接着放下一行），所以 `total` 行的块不可能换到 `total + 1` 次以上；超限即证明
+   "零进展"。这一道才是杀掉 `--size 200` 那个输入的那道（容量 = 2 ≥ 1，闸 1 不触发）。
+
+调用链：`stack_blocks` / `layout_blocks_at` 改成返回 `Result`；`layout_blocks` /
+`layout_slides` **保持旧签名**（失败 → 空结果，与 `PageSetup::validate` 失败路径同一处置），
+可失败入口是既有的 `pub(crate) layout_blocks_at`（返回 `Result`），对外经已有的
+`facade::LayoutEngine::layout_flow`（本来就返回 `Result`）暴露——**一个 pub fn 都没新增**
+（R8 公开面登记表不用动）。
+CLI `cmd_typeset` 改走 `layout_flow`，把错误打出来并 `exit 1`。
 
 **验收**：
 ```bash
 # 必须快速失败并给出错误码，而不是挂死
-./target/release/matia-cli typeset /tmp/s1.txt --size 200 --font ... --outdir /tmp/x
-# 期望：MT-2002，exit 1，< 1 秒返回
+./target/debug/matia-cli typeset /tmp/s1.txt --size 200 --font ... --outdir /tmp/x
+# 实测：MT-2002，exit 1，0.008s
 ```
-加一条回归测试：`size` 取 `content_height / 1.5` 以上、以下各一档，断言前者报 MT-2002、后者正常。
+回归测试：`crates/matia-core/tests/page_overflow.rs`（4 条）——
+容量 0 → MT-2002 且 < 1s；**临界**（版心 == 一行行底）→ 正常 1 页，矮 1 毫点 → MT-2002；
+`--size 200` 原始输入 → MT-2002 且 < 1s；负控制（同 200pt、12 行段落）必须正常分页。
