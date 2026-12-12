@@ -17,7 +17,10 @@ use crate::page::Grid;
 use crate::shape::{ShapeFont, Shaper};
 use skrifa::{FontRef, GlyphId};
 
-use super::{first_baseline, line_pitch, BlockId, BlockKind, GlyphBox, Line, PageSetup};
+use super::{
+    first_baseline, line_pitch_at, style_from_kind, BlockId, BlockKind, BlockStyle, GlyphBox, Line,
+    PageSetup,
+};
 
 /// 一类块（标题/正文）的行度量。
 ///
@@ -56,6 +59,13 @@ pub(crate) struct BuiltBlock {
     pub(crate) break_to_line: BreakToLine,
     /// 行度量
     pub(crate) metrics: KindMetrics,
+    /// 段前距（来自 `NodeProps::space_before`；0 = v3 行为）
+    ///
+    /// 放在块上而不是 [`KindMetrics`] 里：段距是**块级**的纵向决策，pass 2 的
+    /// `line_bottom`/`lines_per_page` 只吃行度量，不该被它污染。
+    pub(crate) space_before: Length,
+    /// 段后距（来自 `NodeProps::space_after`；0 = v3 行为，段后距恒等于一整行行距）
+    pub(crate) space_after: Length,
 }
 
 /// 断点号 ↔ 行号的显式映射：从 pass 1 交给 pass 2 的**契约**。
@@ -197,16 +207,39 @@ pub(crate) struct BuiltBlocks {
 /// 版面自洽但**没有 kern/liga/连字**。不 panic（H1）。
 pub(crate) fn build_blocks(
     blocks: &[(BlockKind, String)],
+    styles: &[BlockStyle],
     font: &FontRef<'_>,
     setup: &PageSetup,
     id_offset: u32,
 ) -> BuiltBlocks {
-    // T2：字体行度量（hhea ascent/descent）→ 名义行距与实际行距
-    let body = kind_metrics(font, setup, setup.body_size);
-    let heading = kind_metrics(font, setup, setup.heading_size);
-    // T3：网格 = 基点 + 步长；原点取正文首基线（含行距上半份）
+    // T2：字体行度量（hhea ascent/descent）→ 名义行距与实际行距。
+    // 正文/标题两份无条件先算：网格的**基准集**永远是这两条（v3 就是这么算的），
+    // 块级覆盖只**追加**新的行距进去 —— 所以 props 全默认时网格逐位不变。
+    let mut memo: Vec<(Length, i32, KindMetrics)> = Vec::new();
+    let body = metrics_memo(&mut memo, font, setup.body_size, setup.line_height_permille);
+    let heading = metrics_memo(
+        &mut memo,
+        font,
+        setup.heading_size,
+        setup.line_height_permille,
+    );
+    let mut pitches = vec![body.pitch, heading.pitch];
+
+    // 逐块解析样式（props 通道）。`styles` 比 `blocks` 短时按类型默认补齐（防御性）。
+    let mut resolved: Vec<(KindMetrics, BlockStyle)> = Vec::with_capacity(blocks.len());
+    for (i, (kind, _)) in blocks.iter().enumerate() {
+        let st = match styles.get(i) {
+            Some(s) => *s,
+            None => style_from_kind(*kind, setup),
+        };
+        let m = metrics_memo(&mut memo, font, st.size, st.line_height_permille);
+        pitches.push(m.pitch);
+        resolved.push((m, st));
+    }
+    // T3：网格 = 基点 + 步长；原点取正文首基线（含行距上半份）。
+    // 步长 = 所有**用到**的行距的最大公约数（v3 时就是 gcd(正文, 标题)，同一函数同一顺序）。
     let origin = first_baseline(Length::ZERO, body.pitch, body.ascent, body.descent);
-    let grid = Grid::new(grid_pitch(body.pitch, heading.pitch), origin);
+    let grid = Grid::new(grid_pitch(&pitches), origin);
 
     let shape_font = ShapeFont::new(
         font.data().as_bytes().to_vec(),
@@ -216,14 +249,14 @@ pub(crate) fn build_blocks(
     let shaper: Option<&dyn Shaper> = shape_font.as_ref().map(|s| s as &dyn Shaper);
 
     let mut out: Vec<BuiltBlock> = Vec::with_capacity(blocks.len());
-    for (block_seq, (kind, text)) in blocks.iter().enumerate() {
-        let kind = *kind;
-        let metrics = match kind {
-            BlockKind::Heading1 => heading,
-            BlockKind::Paragraph => body,
+    for (block_seq, (_, text)) in blocks.iter().enumerate() {
+        let Some(&(metrics, st)) = resolved.get(block_seq) else {
+            continue; // 防御：resolved 与 blocks 由同一循环生成，等长
         };
         let id = BlockId(id_offset + block_seq as u32);
-        if let Some(b) = build_one(id, kind, text, font, setup, metrics, shaper) {
+        if let Some(mut b) = build_one(id, st.kind, text, font, setup, metrics, shaper) {
+            b.space_before = st.space_before;
+            b.space_after = st.space_after;
             out.push(b);
         }
     }
@@ -231,14 +264,33 @@ pub(crate) fn build_blocks(
 }
 
 /// 一类块的行度量（字号 → hhea 度量 → 行距）。
-fn kind_metrics(font: &FontRef<'_>, setup: &PageSetup, size: Length) -> KindMetrics {
+fn kind_metrics(font: &FontRef<'_>, size: Length, permille: i32) -> KindMetrics {
     let (ascent, descent) = crate::outline::vertical_metrics(font, size);
     KindMetrics {
         size,
         ascent,
         descent,
-        pitch: line_pitch(setup, size, ascent, descent),
+        pitch: line_pitch_at(size, permille, ascent, descent),
     }
+}
+
+/// [`kind_metrics`] 的记忆版：键是 `(字号, 行距千分比)`。
+///
+/// 为什么值得记：`build_blocks` 逐块取度量，而一份文档通常只有两三种字号；
+/// 不记就是每个节点都重解析一次 `hhea` 并做一次 26.6 换算。记忆表是 `Vec` 不是
+/// `HashMap`：键只有几项，线性查找比哈希快，且迭代序天然稳定（STD-T02 确定性）。
+fn metrics_memo(
+    memo: &mut Vec<(Length, i32, KindMetrics)>,
+    font: &FontRef<'_>,
+    size: Length,
+    permille: i32,
+) -> KindMetrics {
+    if let Some(&(_, _, m)) = memo.iter().find(|(s, p, _)| *s == size && *p == permille) {
+        return m;
+    }
+    let m = kind_metrics(font, size, permille);
+    memo.push((size, permille, m));
+    m
 }
 
 /// 一个块：tokenize → 断行 → 行内定位。返回 `None` 表示不产盒子。
@@ -377,22 +429,29 @@ fn build_one(
         lines,
         break_to_line,
         metrics,
+        // 段距由调用方按样式填入（`build_one` 只关心文本几何）
+        space_before: Length::ZERO,
+        space_after: Length::ZERO,
     })
 }
 
-/// 网格步长：正文行距与标题行距的最大公约数。
+/// 网格步长：文档里**所有用到**的行距的最大公约数。
 ///
-/// 这样两种字号都**正好**占整数个网格行（A4：15750 与 27000 → 2250，
+/// 这样每种字号都**正好**占整数个网格行（A4 无覆盖时：15750 与 27000 → 2250，
 /// 正文 7 行、标题 12 行），行距不被量化误差吃掉，基线又严格对齐同一条网格。
-fn grid_pitch(body_pitch: Length, heading_pitch: Length) -> Length {
-    let (mut x, mut y) = (
-        body_pitch.milli().unsigned_abs(),
-        heading_pitch.milli().unsigned_abs(),
-    );
-    while y != 0 {
-        let t = x % y;
-        x = y;
-        y = t;
+///
+/// v3 时调用点传的就是 `[正文行距, 标题行距]` 两项 —— 与旧的两参数版本逐位相同。
+/// v4 起块级 `line_height` 会把新的行距追加进来（gcd 只会变小 → 网格更细，
+/// 仍能整除每一条行距，基线仍全部落在网格上）。
+fn grid_pitch(pitches: &[Length]) -> Length {
+    let mut x: u32 = 0;
+    for p in pitches {
+        let mut y = p.milli().unsigned_abs();
+        while y != 0 {
+            let t = x % y;
+            x = y;
+            y = t;
+        }
     }
     Length::from_milli(if x == 0 { 1 } else { x as i32 })
 }
@@ -681,7 +740,7 @@ mod tests {
         let mut lines_checked = 0usize;
         for (name, text) in corpora() {
             let paras = crate::layout::paragraphs_from_text(text);
-            let built = build_blocks(&paras, &font, &setup, 0);
+            let built = build_blocks(&paras, &[], &font, &setup, 0);
             assert!(!built.blocks.is_empty(), "{name}：至少产出一个盒子");
             for b in &built.blocks {
                 let n = b.lines.len();

@@ -79,9 +79,11 @@ fn recompute_break_count(
     kind: BlockKind,
     text: &str,
 ) -> Option<usize> {
-    let size = match kind {
-        BlockKind::Heading1 => setup.heading_size,
-        BlockKind::Paragraph => setup.body_size,
+    // v4：三级标题共用 PageSetup::heading_size（分级字号走块级 props.font_size）
+    let size = if kind.is_heading() {
+        setup.heading_size
+    } else {
+        setup.body_size
     };
     let mut measure = |c: char| -> Option<Length> {
         matia_core::outline::glyph_for(font, c).map(|g| matia_core::outline::advance(font, g, size))

@@ -17,7 +17,7 @@
 mod build;
 mod stack;
 
-use crate::doc::Tree;
+use crate::doc::{NodeProps, Tree};
 use crate::geom::Length;
 use crate::page::Grid;
 use crate::shape::features::ShapeFeatures;
@@ -149,12 +149,124 @@ impl PageSetup {
 }
 
 /// 块类型（决定字号与段后距）。
+///
+/// D-11（v4）起标题有**三级**：`Node.props.heading_level` 是选择器，
+/// 1/2/3 分别映射到 [`BlockKind::Heading1`] / [`BlockKind::Heading2`] / [`BlockKind::Heading3`]
+/// （`heading_level` 缺省或为 0 时按节点 `kind` 走，`Heading` → `Heading1`）。
+///
+/// **三级标题今天共用 `PageSetup::heading_size` 一个字号**：`PageSetup` 里没有
+/// 分级字号字段（模板表 U-01..U-05 还没定），分级字号走块级 `props.font_size`。
+/// 这不是遗漏，是有意的：加分级字号字段会改 `PageSetup` 契约（`tests/contracts.rs` 钉着字段集），
+/// 而块级属性通道已经能表达它。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockKind {
-    /// 一级标题
+    /// 一级标题（章）
     Heading1,
+    /// 二级标题（节）
+    Heading2,
+    /// 三级标题（小节）
+    Heading3,
     /// 正文段落
     Paragraph,
+}
+
+impl BlockKind {
+    /// 是不是标题（三级都算）。
+    pub fn is_heading(self) -> bool {
+        matches!(
+            self,
+            BlockKind::Heading1 | BlockKind::Heading2 | BlockKind::Heading3
+        )
+    }
+
+    /// 由 `NodeProps::heading_level` + 节点 `kind` 决定块类型。
+    ///
+    /// 规则（`docs/mta-spec.md` §3.1）：
+    /// - `level` ∈ 1..=3 → 对应三级标题（**对任何节点都生效**：把一个 Paragraph 标成
+    ///   `heading_level = 2` 就是把它变成二级标题，属性面板与插件都需要这条）；
+    /// - 其余（`None`/0/4+）→ 按节点 `kind`：`Heading` → `Heading1`，`Paragraph`/
+    ///   `Exercise`/`Text` → `Paragraph`。
+    pub fn from_props(level: Option<u8>, kind_is_heading: bool) -> Self {
+        match level {
+            Some(1) => BlockKind::Heading1,
+            Some(2) => BlockKind::Heading2,
+            Some(3) => BlockKind::Heading3,
+            _ if kind_is_heading => BlockKind::Heading1,
+            _ => BlockKind::Paragraph,
+        }
+    }
+
+    /// 标题层级（1–3；正文返回 `None`）。大纲/书签按它排序。
+    pub fn heading_level(self) -> Option<u8> {
+        match self {
+            BlockKind::Heading1 => Some(1),
+            BlockKind::Heading2 => Some(2),
+            BlockKind::Heading3 => Some(3),
+            BlockKind::Paragraph => None,
+        }
+    }
+}
+
+/// 一个块**生效**的样式：`PageSetup` 打底、`NodeProps` 覆盖后的结果。
+///
+/// 它是 props 通道的**唯一出口**：pass 1（`layout/build.rs`）用它算字号/行距/度量，
+/// pass 2（`layout/stack.rs`）用它算段前段后距。两边都只看这个结构，不再回头读 `Node`。
+///
+/// 全默认的 `NodeProps` 解析出来的字段与 v3 的硬编码行为**逐位相同**：
+/// `size = setup.heading_size / body_size`、`line_height = setup.line_height_permille`、
+/// 段距 0 —— 这是"props 全默认时 PDF 逐字节不变"的结构性保证（不是碰巧）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BlockStyle {
+    /// 块类型（决定收进 `Block` 后渲染器怎么解释它，也决定网格）
+    pub(crate) kind: BlockKind,
+    /// 生效字号
+    pub(crate) size: Length,
+    /// 生效行距千分比
+    pub(crate) line_height_permille: i32,
+    /// 段前距（`>= 0`；页首不叠加）
+    pub(crate) space_before: Length,
+    /// 段后距（`>= 0`）
+    pub(crate) space_after: Length,
+}
+
+/// 行距合法区间（与 `PageSetup::validate` 同口径；越界的 props 视为未设置）。
+const LINE_HEIGHT_RANGE: core::ops::RangeInclusive<i32> = 100..=10_000;
+
+/// `NodeProps` + 节点类型 + `PageSetup` → 生效样式。
+///
+/// 越界值的处置写在 [`NodeProps`]：`font_size <= 0` 与 `line_height ∉ 100..=10000`
+/// 一律按"未设置"回落，不报错（一条坏属性不该让整篇排不出来）；负的段距夹到 0
+/// （负 vspace 会与分页游标的 `>= 0` 假设冲突，`layout/stack.rs` 的熔断不认负游标）。
+pub(crate) fn style_for(props: &NodeProps, kind: BlockKind, setup: &PageSetup) -> BlockStyle {
+    let base_size = if kind.is_heading() {
+        setup.heading_size
+    } else {
+        setup.body_size
+    };
+    let size = match props.font_size {
+        Some(s) if s.milli() > 0 => s,
+        _ => base_size,
+    };
+    let permille = match props.line_height {
+        Some(v) if LINE_HEIGHT_RANGE.contains(&(i32::from(v))) => i32::from(v),
+        _ => setup.line_height_permille,
+    };
+    let clamp0 = |l: Option<Length>| match l {
+        Some(v) if v.milli() > 0 => v,
+        _ => Length::ZERO,
+    };
+    BlockStyle {
+        kind,
+        size,
+        line_height_permille: permille,
+        space_before: clamp0(props.space_before),
+        space_after: clamp0(props.space_after),
+    }
+}
+
+/// 无 props 时的样式（`layout_blocks` / `layout_slides` 走这条：公开 API 没有 props 通道）。
+pub(crate) fn style_from_kind(kind: BlockKind, setup: &PageSetup) -> BlockStyle {
+    style_for(&NodeProps::default(), kind, setup)
 }
 
 /// 一个已定位的字形。
@@ -342,11 +454,10 @@ pub(crate) fn paragraphs(tree: &Tree) -> Vec<(BlockKind, String)> {
 pub(crate) fn paragraphs_indexed(tree: &Tree) -> Vec<(usize, BlockKind, String)> {
     let mut out = Vec::new();
     for (i, n) in tree.nodes.iter().enumerate() {
-        let kind = match n.kind.as_str() {
-            "Heading" => BlockKind::Heading1,
-            "Paragraph" | "Exercise" | "Text" => BlockKind::Paragraph,
-            _ => continue,
-        };
+        if !is_layout_candidate(&n.kind) {
+            continue;
+        }
+        let kind = BlockKind::from_props(n.props.heading_level, n.kind == "Heading");
         // 直接文本，或聚合子节点的 text（v3 起节点自带 text）
         let mut text = n.text.clone();
         if text.is_empty() {
@@ -367,15 +478,62 @@ pub(crate) fn paragraphs_indexed(tree: &Tree) -> Vec<(usize, BlockKind, String)>
     out
 }
 
+/// 节点 `kind` 是否入排版（四类之一）。
+///
+/// 单独提出来是因为 props 通道也要问同一个问题：`heading_level` 能把一个段落升级成标题，
+/// 但**不能**把 `Table`/`Figure` 拉进排版（M2 之前不做的类型不因属性而复活）。
+fn is_layout_candidate(kind: &str) -> bool {
+    matches!(kind, "Heading" | "Paragraph" | "Exercise" | "Text")
+}
+
+/// 语义树 → `(节点下标, 块类型, 文本, 生效样式)`：props 通道的**唯一**入口（D-11）。
+///
+/// 与 [`paragraphs_indexed`] 共用同一份过滤规则（[`is_layout_candidate`] + 子节点文本聚合），
+/// 只多做一件事：把 `tree.nodes[i].props` 按 `PageSetup` 解析成 [`BlockStyle`]。
+///
+/// **这是 v4 的字号/行距/段距真正进入排版的地方**：
+/// - `props.font_size` → `BlockStyle::size` → 断行度量 + `GlyphBox::size` + 行距；
+/// - `props.line_height` → `BlockStyle::line_height_permille` → 行距 → 基线网格；
+/// - `props.heading_level` → `BlockKind::HeadingN`；
+/// - `props.space_before` / `space_after` → pass 2 的游标（段前段后距）。
+///
+/// `props.indent_first` **不在**这里生效（只存不排，理由见 [`crate::doc::NodeProps::indent_first`]）。
+pub(crate) fn paragraphs_styled(
+    tree: &Tree,
+    setup: &PageSetup,
+) -> Vec<(usize, BlockStyle, String)> {
+    let mut out = Vec::with_capacity(tree.nodes.len());
+    for (i, kind, text) in paragraphs_indexed(tree) {
+        let props = tree.nodes.get(i).map(|n| n.props).unwrap_or_default();
+        out.push((i, style_for(&props, kind, setup), text));
+    }
+    out
+}
+
 /// 执行布局。
+///
+/// **props 通道的消费点**：走 [`paragraphs_styled`]，每个块带自己的字号/行距/段距；
+/// 块没有属性时解析结果与 `PageSetup` 逐位相同（见 [`BlockStyle`]）。
 pub fn layout(tree: &Tree, font: &FontRef<'_>, setup: &PageSetup) -> LayoutResult {
-    layout_blocks(&paragraphs(tree), font, setup)
+    let items = paragraphs_styled(tree, setup);
+    let blocks: Vec<(BlockKind, String)> = items
+        .iter()
+        .map(|(_, st, text)| (st.kind, text.clone()))
+        .collect();
+    let styles: Vec<BlockStyle> = items.iter().map(|(_, st, _)| *st).collect();
+    match layout_blocks_styled_at(&blocks, &styles, font, setup, 0) {
+        Ok(res) => res,
+        Err(_) => empty_result(setup),
+    }
 }
 
 /// 直接对"段落序列"布局（typeset 命令走这条）。
 ///
 /// 保持 infallible 签名：失败时退回**空结果**（与 [`PageSetup::validate`] 失败路径同一处置）。
 /// 需要拿到错误码的调用方走门面 [`crate::facade::LayoutEngine::layout_flow`]（TD-23）。
+///
+/// 这条入口**没有 props 通道**（公开 API 只认 `(BlockKind, String)`）：每个块按类型取
+/// `PageSetup` 的字号，段距 0 —— 与 v3 行为逐字节相同。
 pub fn layout_blocks(
     blocks: &[(BlockKind, String)],
     font: &FontRef<'_>,
@@ -401,7 +559,20 @@ fn empty_result(setup: &PageSetup) -> LayoutResult {
 /// 只按行距千分比算会让墨迹互相咬合：思源宋体在 24pt/1.4 倍行距下行距 33.6pt，
 /// 而 `hhea` 墨迹高 34.488pt（1151+286 millem）。取较大者，行永远不会比字矮。
 pub fn line_pitch(setup: &PageSetup, size: Length, ascent: Length, descent: Length) -> Length {
-    let named = setup.line_height(size);
+    line_pitch_at(size, setup.line_height_permille, ascent, descent)
+}
+
+/// [`line_pitch`] 的显式千分比版本（v4：块级 `props.line_height` 从这条进来）。
+///
+/// 与公开的 `line_pitch` 是**同一个公式**，公开那条只是用 `setup.line_height_permille` 调它——
+/// 所以 props 全默认时两条路径逐位相同（`tests/props_channel.rs` 钉着）。
+pub(crate) fn line_pitch_at(
+    size: Length,
+    permille: i32,
+    ascent: Length,
+    descent: Length,
+) -> Length {
+    let named = Length::from_em_per_mille(size, permille);
     let ink = ascent + descent;
     if named > ink {
         named
@@ -424,8 +595,28 @@ pub fn first_baseline(top: Length, pitch: Length, ascent: Length, descent: Lengt
 /// 两 pass 的串联点（开发文档 §23）——**除此之外本函数不再做任何排版决策**：
 /// 1. [`build::build_blocks`]：文本 → 盒子（断行 + 行内定位，唯一碰字体）；
 /// 2. [`stack::stack_blocks`]：盒子 → 页（分页 + 孤寡行 + 基线网格，不碰字体）。
+///
+/// 无 props 通道：样式按 [`BlockKind`] 从 `PageSetup` 取（v3 行为）。
 pub(crate) fn layout_blocks_at(
     blocks: &[(BlockKind, String)],
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+    id_offset: u32,
+) -> crate::error::Result<LayoutResult> {
+    let styles: Vec<BlockStyle> = blocks
+        .iter()
+        .map(|(kind, _)| style_from_kind(*kind, setup))
+        .collect();
+    layout_blocks_styled_at(blocks, &styles, font, setup, id_offset)
+}
+
+/// [`layout_blocks_at`] 的带样式版本（props 通道的落点）。
+///
+/// `styles` 与 `blocks` **必须等长且同序**：长度不一致时按"缺的块用类型默认样式"补齐，
+/// 多出来的忽略（防御性，不是正常路径——两个调用点都由同一个序列生成）。
+pub(crate) fn layout_blocks_styled_at(
+    blocks: &[(BlockKind, String)],
+    styles: &[BlockStyle],
     font: &FontRef<'_>,
     setup: &PageSetup,
     id_offset: u32,
@@ -436,7 +627,7 @@ pub(crate) fn layout_blocks_at(
         return Ok(empty_result(setup));
     }
 
-    let built = build::build_blocks(blocks, font, setup, id_offset);
+    let built = build::build_blocks(blocks, styles, font, setup, id_offset);
     let (pages, glyph_count) = stack::stack_blocks(built.blocks, setup, built.grid)?;
 
     Ok(LayoutResult {
@@ -444,6 +635,32 @@ pub(crate) fn layout_blocks_at(
         pages,
         glyph_count,
     })
+}
+
+/// 某页是不是**章起始页**（D-12 的唯一判据实现）。
+///
+/// 定义（`docs/verify/page.verify.md` 页眉条目的口径）：该页的**第一个块**是
+/// `BlockKind::Heading1`（= `Heading(props.heading_level = 1)`）的**首片段**
+/// （`fragment == 0`）。三条推论，逐条都有测试（`tests/props_channel.rs`）：
+///
+/// - 章首页 1 页 → 该页为真；
+/// - 同一章的第 2 页 → 首个块不是 Heading1 → 假（防"整章都不印页眉"）；
+/// - 章中某页恰好以 `Heading2` 开头 → 假（只有一级标题开新章）。
+///
+/// **页眉本身还没实现**（`grep -rn header crates/matia-core/src/render` 只命中 zlib/CFF 的
+/// 头字段；`layout/` 里没有页眉逻辑）。D-12 的裁决是"章起始页不印页眉"，
+/// 今天它只落成两处：本条判据 + 规格条目。实现页眉时**必须**调用本函数跳过章首页，
+/// 不许在渲染器里另写一遍"这一页开头是不是标题"。
+///
+/// `page_index` 越界 → `false`（不是"越界为真"：假值更安全，页眉会照印）。
+pub fn is_chapter_start_page(res: &LayoutResult, page_index: usize) -> bool {
+    let Some(page) = res.pages.get(page_index) else {
+        return false;
+    };
+    let Some(first) = page.blocks.first() else {
+        return false; // 空页不是章首页（空白页也不印页眉，那是另一条规则）
+    };
+    first.kind == BlockKind::Heading1 && first.fragment == 0
 }
 #[cfg(test)]
 mod tests {

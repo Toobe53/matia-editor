@@ -5,6 +5,34 @@
 ## [Unreleased]
 
 ### Added
+- **D-11：块级属性通道 + `.mta` v3 → v4（2026-12-13 裁决）**。
+  `doc::Node` 新增 `props: NodeProps`（**定长 `Copy`，不是 `HashMap`**：序列化要逐字节稳定、
+  排版要按值传递、`== default` 要能当"没设属性"的判据）。`NodeProps` 六个字段：
+  `font_size`（覆盖 `PageSetup.body_size/heading_size`）、`line_height`（千分比）、
+  `heading_level`（1–3 → `BlockKind::Heading1/2/3`，**修 S0-21「大纲只有一级」**）、
+  `space_before`/`space_after`（段距）、`indent_first`（**只存不排**：正确实现要逐行行宽，
+  断行器今天只吃一个行宽，见 `docs/mta-spec.md` §3.1）。
+  **格式**：`SUPPORTED_FORMAT` 3 → 4；`content.canonical` **前 5 列一字不动**，属性走
+  **可选的第 6 列**（`fs=12000;lh=1500`，键序固定，全默认时整列省略）——所以"没设属性的 v4
+  文档"与 v3 文档逐字节相同；`content.json` 仍是作者形态（引擎**只读不写**，未知属性不丢）。
+  **迁移**：新增 `migrate::v3_to_v4(bytes)`（容器或裸 canonical 都收）：v1–v3 读得出来，
+  从 `content.json` 按节点 id 补 `font_size/line_height/indent_first/space_before/space_after`
+  与 `Heading.level`（`TocEntry.level` 不算），版本号写 4，**正文一字节不动**，且幂等。
+  `is_readable` 的判据从"当前−2 的滑动窗口"改成闭区间 `[1, 4]`（v1 的 4 列节点行仍吃得下，
+  升版不该顺手砍掉能力）。
+  **D-12**：章起始页不印页眉的**规则**落成 `layout::is_chapter_start_page`
+  （页首块是 `Heading1` 的首片段）；**页眉本身仍未实现**，`docs/mta-spec.md` §3.3 已写明文
+  `Section.header_odd/header_even/header_first_page`，条目仍挂 TD-16。
+  证据：`crates/matia-core/tests/props_channel.rs` 13 条。**最重要的一条**是防回归：
+  props 全默认时 `layout(tree)` 与 `layout_blocks(paragraphs(tree))` **逐字段相等**
+  （整份 `LayoutResult`，不是抽样）；**产物字节**与改前 `c3d98a9` 逐字节相同——
+  `lesson-3p` / `lesson` / `--deck` 三种输入的 PDF/SVG/HTML 六份 sha256 全部相等
+  （PDF `efd2b678…`、SVG `cce69b8d…`、HTML `02334787…`）。真语料迁移：
+  `bench/b1-stress-book/book.mta` 2 363 节点逐节点比对 `id/type/parent/unknown/text` 全等，
+  195 个 Heading 拿到层级，迁移后排出**多级**大纲。公开面 +11 行（`tools/api-surface.txt` 手工插行）。
+  因格式版本升级而同步的两条既有契约断言（**逐条列明**）：
+  `tests/contracts.rs::test_contract_format_version_range`（3 → 4，并说明 v1 仍可读是超集）、
+  `tests/robustness.rs` 的版本门边界（同上）。
 - **T-22 / ADR-0018 第 2、3、5 项：HarfBuzz 真接入 —— advance 与位置分离（全链条第一个实接点）**。
   `shape/mod.rs` 新增正式入口 `shape_runs(&dyn Shaper, text, size, features) -> Result<Vec<ShapedRun>, ShapeError>`
   （内部 `split_runs` → 逐 run 整形，特性取 `features.effective_for(run.script)`）+ 契约类型

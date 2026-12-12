@@ -670,6 +670,7 @@ mod tests {
                 parent: None,
                 unknown: false,
                 text: text.into(),
+                props: crate::doc::NodeProps::default(),
             }],
             format_version: crate::doc::SUPPORTED_FORMAT,
         };
@@ -788,6 +789,7 @@ mod tests {
                 parent: None,
                 unknown: false,
                 text: "有字".into(),
+                props: crate::doc::NodeProps::default(),
             }],
             format_version: crate::doc::SUPPORTED_FORMAT,
         };
@@ -815,6 +817,7 @@ mod tests {
                 parent: None,
                 unknown: false,
                 text: "正文".into(),
+                props: crate::doc::NodeProps::default(),
             }],
             format_version: crate::doc::SUPPORTED_FORMAT,
         };

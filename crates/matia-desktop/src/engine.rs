@@ -328,6 +328,7 @@ pub(crate) fn length_from_pt(pt: f32) -> Length {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matia_core::doc::NodeProps;
     use matia_core::doc::Tree;
 
     #[test]
@@ -344,6 +345,7 @@ mod tests {
                         parent: None,
                         unknown: false,
                         text: "正文".into(),
+                        props: NodeProps::default(),
                     }],
                     format_version: matia_core::doc::SUPPORTED_FORMAT,
                 },
@@ -397,6 +399,7 @@ mod tests {
                     parent: None,
                     unknown: false,
                     text: String::new(),
+                    props: NodeProps::default(),
                 },
                 Node {
                     id: "h-0002".into(),
@@ -404,6 +407,7 @@ mod tests {
                     parent: Some(0),
                     unknown: false,
                     text: "第一章".into(),
+                    props: NodeProps::default(),
                 },
                 Node {
                     id: "tb-0003".into(),
@@ -411,6 +415,7 @@ mod tests {
                     parent: Some(0),
                     unknown: false,
                     text: "表格".into(),
+                    props: NodeProps::default(),
                 },
                 Node {
                     id: "par-0004".into(),
@@ -418,6 +423,7 @@ mod tests {
                     parent: Some(0),
                     unknown: false,
                     text: "正文".into(),
+                    props: NodeProps::default(),
                 },
                 Node {
                     id: "par-0005".into(),
@@ -425,6 +431,7 @@ mod tests {
                     parent: Some(0),
                     unknown: false,
                     text: String::new(),
+                    props: NodeProps::default(),
                 },
             ],
             format_version: matia_core::doc::SUPPORTED_FORMAT,

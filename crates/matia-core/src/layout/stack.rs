@@ -105,6 +105,19 @@ fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Resu
 
     for b in blocks {
         let m = b.metrics;
+        // 段前距（D-11 的 `props.space_before`；0 = v3 行为）。
+        // 页首不叠加：换页后 `cursor_y == 0`，此时段前距会被版心顶部吃掉——
+        // 这是书籍排版的标准做法（章首/页首不留白），也是"段前距不许把内容顶出页"的实现。
+        // 加完再夹到 `>= 0`：负段距会与下面的分页熔断（游标必须单调前进）冲突，
+        // `layout::style_for` 已把负值夹成 0，这里是第二道保险。
+        if cursor_y > Length::ZERO {
+            let bumped = cursor_y + b.space_before;
+            cursor_y = if bumped.milli() > 0 {
+                bumped
+            } else {
+                Length::ZERO
+            };
+        }
         // 行数取自 pass 1 的显式映射（**不是** `b.lines.len()`，更不是 `breaks.len()`）：
         // 映射的末项就是行数，由构造保证（`BreakToLine::note_line` / `note_empty`），
         // 孤寡行判据的 `total` 因此不可能落到断点空间里。
@@ -203,7 +216,8 @@ fn plan_placements(blocks: &[BuiltBlock], setup: &PageSetup, grid: Grid) -> Resu
         }
         if frag_lines > 0 {
             page_has_block = true; // 片段在块末收进当前页
-            cursor_y += setup.line_height(m.size); // 段后距
+                                   // 段后距 = 一整行行距（v3 的硬编码行为）+ `props.space_after`（v4，默认 0）
+            cursor_y += setup.line_height(m.size) + b.space_after;
         }
     }
     Ok(plan)

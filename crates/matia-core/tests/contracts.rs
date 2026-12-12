@@ -63,11 +63,16 @@ fn test_contract_page_setup_fields() {
 
 #[test]
 fn test_contract_format_version_range() {
-    // 开发文档 §30：可读范围 = 当前-2
-    assert_eq!(SUPPORTED_FORMAT, 3, "当前格式版本");
-    assert!(is_readable(3) && is_readable(2) && is_readable(1));
-    assert!(!is_readable(0), "v0 超出 当前-2");
-    assert!(!is_readable(4), "未来版本必须拒绝");
+    // 开发文档 §30：可读范围**至少**是 当前-2；D-11（2026-12-13）把当前升到 4。
+    //
+    // 判据从"当前-2 的滑动窗口"改成闭区间 [MIN_SUPPORTED_FORMAT, SUPPORTED_FORMAT]：
+    // 升到 v4 后旧公式会把 v1 一起拒掉，而 v1 的节点行（4 列）与 v2 同形、同一个解析
+    // 分支吃得下 —— 那是**能力倒退**，不是契约要求（§30 说的是"至少"）。
+    assert_eq!(SUPPORTED_FORMAT, 4, "当前格式版本（D-11：块级属性）");
+    assert!(is_readable(4) && is_readable(3) && is_readable(2));
+    assert!(is_readable(1), "v1 仍可读：是 当前-2 的**超集**，不是违约");
+    assert!(!is_readable(0), "v0 不存在（版本号从 1 起）");
+    assert!(!is_readable(5), "未来版本必须拒绝");
 
     // 版本号不在范围时必须是明确错误（MT-1003），不能静默当最新版处理
     let err = Tree::from_canonical("format_version\t99\n").unwrap_err();

@@ -15,6 +15,7 @@ pub mod font;
 pub mod geom;
 pub mod layout;
 pub mod line;
+pub mod migrate;
 pub mod outline;
 pub mod page;
 pub mod raster;

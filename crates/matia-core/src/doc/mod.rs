@@ -4,6 +4,71 @@
 #![deny(missing_docs)]
 
 use crate::error::{Code, MatiaError};
+use crate::geom::Length;
+
+/// 块级属性（v4 新增，D-11）：**一段一个字号**的存储通道。
+///
+/// # 为什么是定长结构而不是 `HashMap`
+///
+/// 三条硬理由，任何一条都足以否掉 map：
+/// 1. **确定性**：`to_canonical` 要求同一棵树两次序列化字节相同（ADR-0002 / PRD §4.4）。
+///    哈希表的迭代序不稳，序列化就随进程变；定长字段 + 固定键序没有这个问题。
+/// 2. **`Copy`**：排版路径按值传递（`BlockStyle` 逐块带进 pass 1/pass 2），
+///    引用一个堆上的 map 会让 `Node` 生命周期渗进 `layout` 的签名。
+/// 3. **可穷举**：`== NodeProps::default()` 是"这段没设属性"的唯一判据，
+///    `to_canonical` 靠它决定省不省第 6 列（省掉 → v4 默认文档与 v3 逐字节相同）。
+///
+/// # 语义（全部是"覆盖 `PageSetup`"，`None` = 不覆盖）
+///
+/// | 字段 | 覆盖什么 | 生效处 |
+/// |---|---|---|
+/// | [`font_size`](Self::font_size) | `PageSetup::body_size` / `heading_size` | 断行度量、`GlyphBox::size`、行距 |
+/// | [`line_height`](Self::line_height) | `PageSetup::line_height_permille` | 行距 → 基线网格 |
+/// | [`heading_level`](Self::heading_level) | `BlockKind`（1/2/3 → `Heading1..3`） | 块类型 |
+/// | [`space_before`](Self::space_before) / [`space_after`](Self::space_after) | 段前/段后距 | `layout/stack.rs` 游标 |
+/// | [`indent_first`](Self::indent_first) | 首行缩进 | **仅存不排**：见字段文档 |
+///
+/// 越界的值（例如 `font_size <= 0`、`line_height` 不在 100..=10000）在**使用处**按
+/// "未设置"处理，不在解析处报错：属性来自作者/第三方工具，一条坏属性不该让整篇文档打不开；
+/// 但语法错误仍然报 `MT-1002`（`docs/mta-spec.md` §3 规则 2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct NodeProps {
+    /// 字号覆盖（`None` = 用 `PageSetup` 的正文/标题字号）。
+    ///
+    /// 定点 1/1000pt。`<= 0` 视为未设置（排版按 0 字号会产出零宽行，属坏数据）。
+    pub font_size: Option<Length>,
+    /// 行距千分比覆盖（1500 = 1.5 倍）；与 `PageSetup::line_height_permille` 同口径。
+    ///
+    /// 合法区间 100..=10000；越界视为未设置（理由见类型文档）。
+    pub line_height: Option<u16>,
+    /// 首行缩进。
+    ///
+    /// **当前只存不排**（v4.0 的已知缺口，不是 bug）：正确实现需要**逐行不同的行宽**
+    /// （首行 = 版心 − 缩进），而断行器 `line::kp::break_items_converged` 只吃**一个**
+    /// 行宽，`layout/build.rs` 也不做逐行宽。硬塞进去的两种做法都是错的：
+    /// 断行后平移首行会右溢出版心；在项流前插胶会被 `kp::line_start` 当行首胶丢掉。
+    /// 所以本字段先按 v4 规格存下来（`content.json` ↔ canonical ↔ 属性面板三方通），
+    /// 排版落地排在 T-40 竖排同一批（都要动逐行宽）。
+    /// `tests/props_channel.rs::test_props_indent_first_is_stored_but_not_yet_laid_out`
+    /// 钉住"现在不生效"，实现它时那条测试必须同步改红→改绿。
+    pub indent_first: Option<Length>,
+    /// 标题层级（1/2/3）→ `BlockKind::Heading1/2/3`。
+    ///
+    /// `None` 或 `0` 表示"不是标题"；>3 视为未设置（规格只定义 1–3，
+    /// 见 `docs/mta-spec.md` §3.1）。这一条解决 S0-21「大纲只有一级」。
+    pub heading_level: Option<u8>,
+    /// 段前距（`None` = 0）。
+    pub space_before: Option<Length>,
+    /// 段后距（`None` = 0；v3 的段后距恒为 `PageSetup::line_height(body_size)`）。
+    pub space_after: Option<Length>,
+}
+
+impl NodeProps {
+    /// 是否全为默认（= 这段没设属性，序列化时省掉第 6 列）。
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
 
 /// 一个文档节点（扁平化存储：父节点用下标表示）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +83,8 @@ pub struct Node {
     pub unknown: bool,
     /// 节点文本（v3 起必需；容器节点为空串）
     pub text: String,
+    /// 块级属性（v4 新增；v1–v3 的文档读进来一律是 [`NodeProps::default`]）
+    pub props: NodeProps,
 }
 
 /// 文档树。
@@ -30,14 +97,120 @@ pub struct Tree {
 }
 
 /// 当前引擎支持的最高格式版本。
-pub const SUPPORTED_FORMAT: u16 = 3;
+///
+/// **v4（D-11，2026-12-13）**：节点多了 `props`（块级属性）。canonical 的前 5 列**不变**，
+/// props 走可选的**第 6 列**（`k=v;k=v`，全默认时整列省略）——于是"没设属性的 v4 文档"
+/// 与 v3 文档的 canonical 逐字节相同，旧语料、旧断言、旧渲染产物都不动。
+pub const SUPPORTED_FORMAT: u16 = 4;
 /// 引擎至少能读的旧版本。
+///
+/// `is_readable` 的判据是**闭区间** `[MIN_SUPPORTED_FORMAT, SUPPORTED_FORMAT]`，
+/// 不是"当前−2"。两句话都成立才算数：规格承诺「至少能读 当前−2」（`docs/mta-spec.md` §2），
+/// 而我们**确实**还能读 v1（v1/v2 的节点行都是 4 列，同一个解析分支吃得下），
+/// 所以在 v4 之后把 v1 一起拒掉是**能力倒退**、不是契约要求。
 pub const MIN_SUPPORTED_FORMAT: u16 = 1;
+
+/// props 的 canonical 列编码：`k=v;k=v`，键序固定，全默认返回空串。
+///
+/// 列里不许出现制表符/换行（它是 TSV 的第 6 列），键名固定 2 字符且只含 `[a-z]`，
+/// 值只含 `[-0-9]`，因此**不需要转义**。
+fn props_to_column(p: &NodeProps) -> String {
+    let mut out = String::new();
+    let mut push = |k: &str, v: i64| {
+        if !out.is_empty() {
+            out.push(';');
+        }
+        out.push_str(k);
+        out.push('=');
+        out.push_str(&v.to_string());
+    };
+    if let Some(v) = p.font_size {
+        push("fs", i64::from(v.milli()));
+    }
+    if let Some(v) = p.line_height {
+        push("lh", i64::from(v));
+    }
+    if let Some(v) = p.indent_first {
+        push("in", i64::from(v.milli()));
+    }
+    if let Some(v) = p.heading_level {
+        push("hl", i64::from(v));
+    }
+    if let Some(v) = p.space_before {
+        push("sb", i64::from(v.milli()));
+    }
+    if let Some(v) = p.space_after {
+        push("sa", i64::from(v.milli()));
+    }
+    out
+}
+
+/// [`props_to_column`] 的逆。语法错误一律 `MT-1002`，不猜、不丢。
+fn props_from_column(s: &str) -> crate::error::Result<NodeProps> {
+    let mut p = NodeProps::default();
+    if s.is_empty() {
+        return Ok(p);
+    }
+    for kv in s.split(';') {
+        let (k, v) = kv
+            .split_once('=')
+            .ok_or_else(|| MatiaError::new(Code::DocMalformed, format!("props 段缺 '=': {kv}")))?;
+        let n: i64 = v
+            .parse()
+            .map_err(|_| MatiaError::new(Code::DocMalformed, format!("props 值非法: {kv}")))?;
+        match k {
+            "fs" => p.font_size = Some(milli_from_i64(n, kv)?),
+            "lh" => p.line_height = Some(u16_from_i64(n, kv)?),
+            "in" => p.indent_first = Some(milli_from_i64(n, kv)?),
+            "hl" => p.heading_level = Some(u8_from_i64(n, kv)?),
+            "sb" => p.space_before = Some(milli_from_i64(n, kv)?),
+            "sa" => p.space_after = Some(milli_from_i64(n, kv)?),
+            other => {
+                return Err(MatiaError::new(
+                    Code::DocMalformed,
+                    format!("props 未知键: {other}（v4 只定义 fs/lh/in/hl/sb/sa）"),
+                ))
+            }
+        }
+    }
+    Ok(p)
+}
+
+fn milli_from_i64(n: i64, ctx: &str) -> crate::error::Result<Length> {
+    i32::try_from(n)
+        .map(Length::from_milli)
+        .map_err(|_| MatiaError::new(Code::DocMalformed, format!("props 值越界: {ctx}")))
+}
+
+fn u16_from_i64(n: i64, ctx: &str) -> crate::error::Result<u16> {
+    u16::try_from(n)
+        .map_err(|_| MatiaError::new(Code::DocMalformed, format!("props 值越界: {ctx}")))
+}
+
+fn u8_from_i64(n: i64, ctx: &str) -> crate::error::Result<u8> {
+    u8::try_from(n).map_err(|_| MatiaError::new(Code::DocMalformed, format!("props 值越界: {ctx}")))
+}
 
 impl Tree {
     /// 序列化为固定字段顺序的文本（键序稳定，ADR-0002 / PRD §4.4）。
+    ///
+    /// # 第 6 列（v4，D-11）
+    ///
+    /// 节点**没有**属性时整列省略 —— 这是"v4 默认文档 == v3 文档"的机械保证，
+    /// 也是 `tests/props_channel.rs::test_props_default_is_byte_identical_to_v3` 的判据。
+    ///
+    /// # 版本号
+    ///
+    /// 正常写 `self.format_version`；但若树里**带属性**而版本号 < 4，会写成 4：
+    /// 属性无法用 v3 表达，写 v3 头就是静默丢数据（`docs/mta-spec.md` §3 规则 2 的反面）。
+    /// 只升不降，且只由"确实有属性"触发，因此 v1–v3 的文档往返仍逐字节相同。
     pub fn to_canonical(&self) -> String {
-        let mut s = format!("format_version\t{}\n", self.format_version);
+        let ver = if self.nodes.iter().any(|n| !n.props.is_default()) {
+            SUPPORTED_FORMAT
+        } else {
+            self.format_version
+        };
+        let mut s = format!("format_version\t{ver}\n");
         for n in &self.nodes {
             // text 必须转义，否则制表符/换行会破坏列结构（v3）
             let escaped = n
@@ -45,8 +218,9 @@ impl Tree {
                 .replace('\\', "\\\\")
                 .replace('\t', "\\t")
                 .replace('\n', "\\n");
+            let props = props_to_column(&n.props);
             s.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}\t{}\t{}",
                 n.id,
                 n.kind,
                 n.parent
@@ -55,11 +229,21 @@ impl Tree {
                 if n.unknown { 1 } else { 0 },
                 escaped
             ));
+            if !props.is_empty() {
+                s.push('\t');
+                s.push_str(&props);
+            }
+            s.push('\n');
         }
         s
     }
 
     /// 从 `to_canonical` 的输出还原。
+    ///
+    /// 列数规则：v1/v2 = 4 列（无 `text`），v3 = 5 列，v4 = 5 列或 6 列（第 6 列为 props）。
+    /// **v3 文档直接读得出来**（`format_version` 保留 3，props 全默认）——这就是
+    /// "自动迁移、不报错"的落点：迁移在内存形态上已经发生（`Node.props` 恒存在），
+    /// 显式升版由 [`crate::migrate::v3_to_v4`] 负责。
     pub fn from_canonical(s: &str) -> crate::error::Result<Tree> {
         let mut lines = s.lines();
         let head = lines
@@ -82,7 +266,7 @@ impl Tree {
                 continue;
             }
             let f: Vec<&str> = line.split('\t').collect();
-            if f.len() != 4 && f.len() != 5 {
+            if !(4..=6).contains(&f.len()) {
                 return Err(MatiaError::new(
                     Code::DocMalformed,
                     format!("节点行格式错误: {line}"),
@@ -115,7 +299,7 @@ impl Tree {
                 }
             }
             // v2 只有 4 列（无 text）；v3 起 5 列
-            let text = if f.len() == 5 {
+            let text = if f.len() >= 5 {
                 {
                     // 先还原反斜杠本身，再还原 \t/\n，避免把 \\t 误解成制表符
                     let mut out = String::with_capacity(f[4].len());
@@ -137,12 +321,26 @@ impl Tree {
             } else {
                 String::new()
             };
+            // 第 6 列是 v4 的 props；出现在 v3 及以下就是自相矛盾的文件，报错而不是猜
+            let props = match f.get(5) {
+                None => NodeProps::default(),
+                Some(col) => {
+                    if ver < 4 {
+                        return Err(MatiaError::new(
+                            Code::DocMalformed,
+                            format!("v{ver} 文档不得带 props 列（v4 起才有）: {line}"),
+                        ));
+                    }
+                    props_from_column(col)?
+                }
+            };
             nodes.push(Node {
                 id: f[0].to_string(),
                 kind: f[1].to_string(),
                 parent,
                 unknown,
                 text,
+                props,
             });
         }
         Ok(Tree {
@@ -152,9 +350,11 @@ impl Tree {
     }
 }
 
-/// 版本是否在可读范围内（至少 `当前 - 2`）。
+/// 版本是否在可读范围内。
+///
+/// 闭区间 `[MIN_SUPPORTED_FORMAT, SUPPORTED_FORMAT]`（理由见 [`MIN_SUPPORTED_FORMAT`]）。
 pub fn is_readable(version: u16) -> bool {
-    version <= SUPPORTED_FORMAT && version + 2 >= SUPPORTED_FORMAT
+    (MIN_SUPPORTED_FORMAT..=SUPPORTED_FORMAT).contains(&version)
 }
 
 /// 本引擎当前能**真正排出来**的特性名（取自 `manifest.json` 的 `features_required`）。
@@ -197,6 +397,7 @@ mod tests {
                     parent: None,
                     unknown: false,
                     text: String::new(),
+                    props: NodeProps::default(),
                 },
                 Node {
                     id: "par-0002".into(),
@@ -204,6 +405,7 @@ mod tests {
                     parent: Some(0),
                     unknown: false,
                     text: String::new(),
+                    props: NodeProps::default(),
                 },
                 Node {
                     id: "weird-0003".into(),
@@ -211,6 +413,7 @@ mod tests {
                     parent: Some(0),
                     unknown: true,
                     text: String::new(),
+                    props: NodeProps::default(),
                 },
             ],
         }
@@ -255,12 +458,14 @@ mod tests {
 
     #[test]
     fn test_doc_migration_supported_range() {
-        // v3 引擎：可读 v1–v3（PRD 附录B：至少读 当前-2）
+        // v4 引擎：可读 v1–v4（PRD 附录B「至少读 当前-2」；v1 仍能读，是超集不是违约）
+        assert_eq!(SUPPORTED_FORMAT, 4, "D-11 把格式版本升到 4");
+        assert!(is_readable(4));
         assert!(is_readable(3));
         assert!(is_readable(2));
-        assert!(is_readable(1));
-        assert!(!is_readable(0), "v0 已超出 当前-2 范围");
-        assert!(!is_readable(4));
+        assert!(is_readable(1), "v1 的节点行是 4 列，同一解析分支吃得下");
+        assert!(!is_readable(0), "v0 不存在（版本号从 1 起）");
+        assert!(!is_readable(5), "未来版本必须拒绝");
         assert!(Tree::from_canonical("format_version\t9\n").is_err());
     }
 
@@ -299,5 +504,109 @@ mod tests {
         t.nodes[1].text = "含\t制表\n换行\\反斜杠".to_string();
         let back = Tree::from_canonical(&t.to_canonical()).expect("往返必须成功");
         assert_eq!(back.nodes[1].text, t.nodes[1].text);
+    }
+
+    #[test]
+    fn test_doc_v3_still_reads_and_has_default_props() {
+        // D-11：v3 文档必须能读，且 props 全默认（内存形态已是 v4，只是版本号记着 3）
+        let v3 = "format_version\t3\ndoc-0001\tDocument\t-\t0\t\nh-0002\tHeading\t0\t0\t第一章\n";
+        let t = Tree::from_canonical(v3).expect("v3 文档必须可读");
+        assert_eq!(
+            t.format_version, 3,
+            "版本号记录来源版本，由 migrate 显式升 4"
+        );
+        assert_eq!(t.nodes.len(), 2);
+        assert!(
+            t.nodes.iter().all(|n| n.props.is_default()),
+            "v3 无 props 列 → 全默认"
+        );
+        // 语义不变：文本逐字节相同
+        assert_eq!(t.nodes[1].text, "第一章");
+    }
+
+    #[test]
+    fn test_doc_v4_props_roundtrip_is_byte_stable() {
+        // D-11 验收 4：v4 文档写出再读回，逐字节相同
+        let mut t = sample();
+        t.format_version = SUPPORTED_FORMAT;
+        t.nodes[1].props = NodeProps {
+            font_size: Some(Length::from_milli(12_000)),
+            line_height: Some(1400),
+            indent_first: Some(Length::from_milli(21_000)),
+            heading_level: None,
+            space_before: Some(Length::from_milli(6_000)),
+            space_after: None,
+        };
+        let a = t.to_canonical();
+        let back = Tree::from_canonical(&a).expect("v4 往返必须成功");
+        assert_eq!(back, t, "读回的树必须与写出的树逐字段相同");
+        let b = back.to_canonical();
+        assert_eq!(a, b, "往返必须逐字节相同");
+        // 第 6 列的形状被钉住（键序固定、只写设置过的项、`;` 分隔）
+        let line = a.lines().nth(2).expect("第 2 个节点行");
+        assert!(
+            line.ends_with("\tfs=12000;lh=1400;in=21000;sb=6000"),
+            "props 列形状固定：{line}"
+        );
+    }
+
+    #[test]
+    fn test_doc_props_column_is_omitted_when_default() {
+        // v4 文档全默认属性时**不带第 6 列** —— 这是"v4 默认 == v3 字节"的机械保证
+        let mut t = sample();
+        t.format_version = SUPPORTED_FORMAT;
+        let canon = t.to_canonical();
+        for line in canon.lines().skip(1) {
+            assert_eq!(
+                line.split('\t').count(),
+                5,
+                "默认属性不得多出第 6 列: {line}"
+            );
+        }
+        assert_eq!(
+            canon,
+            sample()
+                .to_canonical()
+                .replace("format_version\t2", "format_version\t4"),
+            "v4 默认文档与 v3 文档只差头部版本号"
+        );
+    }
+
+    #[test]
+    fn test_doc_props_in_v3_header_is_rejected() {
+        // 自相矛盾的文件（v3 头 + 第 6 列）必须报错，不许猜
+        let bad = "format_version\t3\ndoc-0001\tDocument\t-\t0\t\tfs=12000\n";
+        let err = Tree::from_canonical(bad).expect_err("v3 不得带 props 列");
+        assert_eq!(err.code, Code::DocMalformed);
+    }
+
+    #[test]
+    fn test_doc_props_malformed_is_rejected() {
+        for bad in [
+            "format_version\t4\ndoc-0001\tDocument\t-\t0\t\tfs\n", // 缺 '='
+            "format_version\t4\ndoc-0001\tDocument\t-\t0\t\tfs=x\n", // 值非整数
+            "format_version\t4\ndoc-0001\tDocument\t-\t0\t\tzz=1\n", // 未知键
+            "format_version\t4\ndoc-0001\tDocument\t-\t0\t\tfs=99999999999999\n", // i32 越界
+            "format_version\t4\ndoc-0001\tDocument\t-\t0\t\tlh=-1\n", // u16 越界
+        ] {
+            assert!(
+                Tree::from_canonical(bad).is_err(),
+                "非法 props 必须报错（不得静默丢数据）: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_doc_props_force_version_4_on_write() {
+        // 带属性的树写成 v3 头就是丢数据 → to_canonical 只升不降
+        let mut t = sample();
+        t.format_version = 2;
+        t.nodes[1].props.font_size = Some(Length::from_milli(12_000));
+        assert!(
+            t.to_canonical().starts_with("format_version\t4\n"),
+            "带 props 的树必须写成 v4"
+        );
+        // 没属性的树保留原版本号（v1–v3 往返字节不变）
+        assert!(sample().to_canonical().starts_with("format_version\t2\n"));
     }
 }

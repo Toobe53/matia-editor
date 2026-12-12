@@ -154,8 +154,8 @@ pub trait LayoutEngine: Send + Sync {
     ///
     /// let tree = Tree {
     ///     nodes: vec![
-    ///         Node { id: "t-0001".into(), kind: "Table".into(), parent: None, unknown: false, text: "表格".into() },
-    ///         Node { id: "h-0002".into(), kind: "Heading".into(), parent: None, unknown: false, text: "第一章".into() },
+    ///         Node { id: "t-0001".into(), kind: "Table".into(), parent: None, unknown: false, text: "表格".into(), props: Default::default() },
+    ///         Node { id: "h-0002".into(), kind: "Heading".into(), parent: None, unknown: false, text: "第一章".into(), props: Default::default() },
     ///     ],
     ///     format_version: 3,
     /// };
@@ -204,7 +204,7 @@ pub trait LayoutEngine: Send + Sync {
 /// impl DocumentCodec for Demo {}
 ///
 /// let codec = Demo;
-/// assert_eq!(codec.format_version(), 3);
+/// assert_eq!(codec.format_version(), 4);
 /// assert!(codec.is_readable(codec.format_version()));
 /// assert!(!codec.is_readable(codec.format_version() + 9));
 /// ```
@@ -256,7 +256,7 @@ mod tests {
         let e: Box<dyn LayoutEngine> = Box::new(Demo);
         let c: Box<dyn DocumentCodec> = Box::new(Demo);
         assert_eq!(e.engine_version(), crate::ENGINE_VERSION);
-        assert_eq!(c.format_version(), 3);
+        assert_eq!(c.format_version(), 4);
     }
 
     #[test]
@@ -323,6 +323,7 @@ mod tests {
                 parent: None,
                 unknown: false,
                 text: "含\t制表\n换行".into(),
+                props: crate::doc::NodeProps::default(),
             }],
             format_version: crate::doc::SUPPORTED_FORMAT,
         };

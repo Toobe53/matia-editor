@@ -20,7 +20,7 @@
 //!
 //! 另配两条**负控制**，证明上面的等式不是"两边都空"的假绿。
 
-use matia_core::doc::{Node, Tree};
+use matia_core::doc::{Node, NodeProps, Tree};
 use matia_core::facade::LayoutEngine;
 use matia_core::layout::{self, BlockKind, PageSetup};
 use skrifa::FontRef;
@@ -35,6 +35,7 @@ fn node(id: &str, kind: &str, parent: Option<usize>, text: &str) -> Node {
         parent,
         unknown: false,
         text: text.to_string(),
+        props: NodeProps::default(),
     }
 }
 

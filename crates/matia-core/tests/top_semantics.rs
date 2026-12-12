@@ -81,16 +81,19 @@ impl Metrics {
     }
 
     fn ascent(&self, kind: BlockKind) -> Length {
-        match kind {
-            BlockKind::Heading1 => self.head_ascent,
-            BlockKind::Paragraph => self.body_ascent,
+        // 三级标题共用标题度量（分级字号走块级 props.font_size）
+        if kind.is_heading() {
+            self.head_ascent
+        } else {
+            self.body_ascent
         }
     }
 
     fn descent(&self, kind: BlockKind) -> Length {
-        match kind {
-            BlockKind::Heading1 => self.head_descent,
-            BlockKind::Paragraph => self.body_descent,
+        if kind.is_heading() {
+            self.head_descent
+        } else {
+            self.body_descent
         }
     }
 }

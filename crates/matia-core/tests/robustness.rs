@@ -69,8 +69,9 @@ fn test_robust_canonical_length_bounds() {
 #[test]
 fn test_robust_version_gate() {
     // v3 引擎：可读 v1..v3（PRD 附录B：至少读 当前-2）
-    assert!(is_readable(1) && is_readable(2) && is_readable(3));
-    assert!(!is_readable(0));
-    assert!(!is_readable(4));
+    // 版本门（STD-D04）：闭区间 [1, 当前]；D-11 把当前升到 4
+    assert!(is_readable(1) && is_readable(2) && is_readable(3) && is_readable(4));
+    assert!(!is_readable(0), "v0 不存在");
+    assert!(!is_readable(5), "未来版本必须拒绝");
     assert!(Tree::from_canonical("format_version\t65535\n").is_err());
 }

@@ -263,6 +263,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matia_core::doc::NodeProps;
 
     fn node(id: &str, text: &str) -> Node {
         Node {
@@ -271,6 +272,7 @@ mod tests {
             parent: None,
             unknown: false,
             text: text.into(),
+            props: NodeProps::default(),
         }
     }
 

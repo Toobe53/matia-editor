@@ -3,6 +3,7 @@ test_break_to_line_zero_height_break	docs/verify/typeset.verify.md
 test_budget_limits_match_prd	docs/verify/verify.verify.md
 test_budget_verdict_boundary	docs/verify/verify.verify.md
 test_capability_gap_is_reported_before_export	docs/verify/render.verify.md
+test_chapter_start_page_rule	docs/verify/page.verify.md
 test_cjk_latin_spacing	docs/verify/line.verify.md
 test_command_ids_unique	docs/verify/presenter.verify.md
 test_command_registry_is_platform_independent	docs/verify/presenter.verify.md
