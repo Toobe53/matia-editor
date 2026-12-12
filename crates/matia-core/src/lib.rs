@@ -9,6 +9,7 @@
 pub mod budget;
 pub mod container;
 pub mod doc;
+pub mod edit;
 pub mod error;
 pub mod facade;
 pub mod font;

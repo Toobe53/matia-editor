@@ -33,6 +33,13 @@ matia-core/doc/mod.rs	from_canonical	契约
 matia-core/doc/mod.rs	is_default	非契约
 matia-core/doc/mod.rs	is_readable	契约
 matia-core/doc/mod.rs	to_canonical	契约
+matia-core/edit/doc_map.rs	block	非契约
+matia-core/edit/doc_map.rs	block_byte	非契约
+matia-core/edit/doc_map.rs	build	非契约
+matia-core/edit/doc_map.rs	caret_at	非契约
+matia-core/edit/doc_map.rs	key	非契约
+matia-core/edit/doc_map.rs	len	非契约
+matia-core/edit/doc_map.rs	node_ranges	非契约
 matia-core/error.rs	category_key	非契约
 matia-core/error.rs	new	非契约
 matia-core/error.rs	number	非契约
