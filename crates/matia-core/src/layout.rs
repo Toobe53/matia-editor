@@ -18,6 +18,8 @@ pub(crate) mod build;
 pub(crate) mod stack;
 pub(crate) mod table;
 
+use std::collections::{HashMap, HashSet};
+
 use crate::doc::{NodeProps, Tree};
 use crate::geom::Length;
 use crate::page::Grid;
@@ -947,6 +949,20 @@ pub(crate) fn paragraphs_indexed(tree: &Tree) -> Vec<(usize, BlockKind, String)>
 /// 空文本不入排版 / 标题层级），抽出来给 [`flows_styled`] 复用——文本块与表格混排时
 /// 两边的过滤规则不能各写一份（否则表格文档与纯文本文档会对同一节点给出不同答案）。
 pub(crate) fn node_block(tree: &Tree, i: usize) -> Option<(BlockKind, String)> {
+    node_block_with(tree, i, None)
+}
+
+/// [`node_block`] 的可选行内替换版（T-071）：`references` 非空时把**直接子节点**里
+/// `CrossRef` 的文本换成解析后的行内标签（悬空/无标签时保留原文 id）。
+///
+/// 为什么要塞进过滤规则的唯一实现里：`CrossRef` 是行内节点（与 T-016 的
+/// `FootnoteRef` 同形），替换必须发生在"聚合子节点文本"这一步，否则引用要么被
+/// 丢弃、要么以目标 id 的字面量形态进版面。旧路径传 `None`，逐字节不变。
+fn node_block_with(
+    tree: &Tree,
+    i: usize,
+    references: Option<&Numbering>,
+) -> Option<(BlockKind, String)> {
     let n = tree.nodes.get(i)?;
     if !is_layout_candidate(&n.kind) {
         return None;
@@ -955,13 +971,46 @@ pub(crate) fn node_block(tree: &Tree, i: usize) -> Option<(BlockKind, String)> {
     // 直接文本，或聚合子节点的 text（v3 起节点自带 text）
     let mut text = n.text.clone();
     if text.is_empty() {
-        for c in &tree.nodes {
-            if c.parent == Some(i) && !c.text.is_empty() {
-                if !text.is_empty() {
-                    text.push(' ');
-                }
-                text.push_str(&c.text);
+        for (child_index, c) in tree.nodes.iter().enumerate() {
+            if c.parent != Some(i) {
+                continue;
             }
+            // CrossRef 子节点：换成行内标签；其余子节点原样（空格连接，与旧规则一致）。
+            let child_text = match references {
+                Some(num) if c.kind == "CrossRef" => num
+                    .references
+                    .get(child_index)
+                    .and_then(|label| label.clone())
+                    .unwrap_or_else(|| c.text.clone()),
+                _ => c.text.clone(),
+            };
+            if child_text.is_empty() {
+                continue;
+            }
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&child_text);
+        }
+    } else if let Some(num) = references {
+        // 自身 text 非空：行内位置不可知，CrossRef 标签追加到块末（v1 保守处理，
+        // 与 T-016 的 `FootnoteRef` "块有自身文本时引用退到块末"同一处置）。
+        for (child_index, c) in tree.nodes.iter().enumerate() {
+            if c.parent != Some(i) || c.kind != "CrossRef" {
+                continue;
+            }
+            let label = num
+                .references
+                .get(child_index)
+                .and_then(|label| label.clone())
+                .unwrap_or_else(|| c.text.clone());
+            if label.is_empty() {
+                continue;
+            }
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&label);
         }
     }
     if text.is_empty() {
@@ -976,6 +1025,371 @@ pub(crate) fn node_block(tree: &Tree, i: usize) -> Option<(BlockKind, String)> {
 /// 但**不能**把 `Table`/`Figure` 拉进排版（M2 之前不做的类型不因属性而复活）。
 fn is_layout_candidate(kind: &str) -> bool {
     matches!(kind, "Heading" | "Paragraph" | "Exercise" | "Text")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 自动编号 + 交叉引用（T-071 / TD-18 收口）
+//
+// 规格：`docs/dev/numbering-crossref-spec.md`。三句话：
+//   1. 编号是**派生量**：每次布局从语义树现场算，**不回写 `Tree`**、不加 props；
+//   2. 标题 = `编号 + 全角空格 + 原标题`（同字号、同行首、不新增块）；
+//      图/表按章编号（章号取最近 `Heading` level 1 的编号，章前对象章号 0），
+//      题注文本前缀 `图 X-Y　` / `表 X-Y　`；
+//   3. `CrossRef` 的 `node.text` 存目标 id，解析成**行内文本**；悬空/重复目标只记
+//      诊断（不 panic、不静默改内容），入口见 [`layout_with_diagnostics`]。
+//
+// # 为什么不改旧入口的行为
+//
+// 规格 §1 要求"编号是派生量"，而 R2 判据 5（`tests/props_channel.rs` 的
+// `test_props_default_layout_is_unchanged_from_kind_path` /
+// `test_props_default_matches_txt_pipeline_including_grid`）钉死了
+// "`layout(tree)` == `layout_blocks(paragraphs(tree))`"——树路径一旦给标题加编号，
+// 两条旧断言当场变红。所以编号走**新入口** [`layout_numbered`] /
+// [`layout_with_diagnostics`]，[`layout`] 与 [`layout_with_toc_report`] 零行为变化。
+// 这是一处**已登记的规格偏离**（T-071 报告 §偏离），后续若要 `layout` 默认编号，
+// 必须同批更新那两条 R2 判据并重 bless 样张。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 图/表题注的字号（9 pt，D-20 第 14 条；`content-format-rules.md` §2）。
+const CAPTION_SIZE_MILLI: i32 = 9_000;
+
+/// 图/表题注的行距千分比（1.3 × 字号，沿用注文档位；`content-format-rules.md` §1）。
+const CAPTION_LINE_HEIGHT_PERMILLE: i32 = 1_300;
+
+/// 编号与交叉引用的诊断（T-071）。
+///
+/// 诊断是**派生量**：只报告"引用没解析成功"，不 panic、不改写内容。旧入口
+/// （[`layout`]）不应用编号也不产诊断；要拿诊断走 [`layout_with_diagnostics`]
+/// （或纯计算的 [`numbering`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LayoutDiagnostic {
+    /// `CrossRef` 的目标不存在，或目标节点没有可引用的标签（例如目标是正文段落）：
+    /// 引用**保留原文**（目标 id）并记一条诊断。
+    DanglingCrossRef {
+        /// `CrossRef` 节点在 `tree.nodes` 里的下标
+        node: usize,
+        /// 原始目标 id（`node.text` 去首尾空白后的原样内容）
+        target: String,
+    },
+    /// 目标 id 在树里重复：取**文档顺序第一个**目标，并记一条诊断。
+    DuplicateCrossRefTarget {
+        /// `CrossRef` 节点在 `tree.nodes` 里的下标
+        node: usize,
+        /// 目标 id
+        target: String,
+    },
+}
+
+/// 派生编号表（T-071）：标题编号 + 图/表编号 + 交叉引用标签。
+///
+/// **派生量，不回写 `Tree`**（`numbering-crossref-spec.md` §1）：每次布局现场算，
+/// 不新增 props、不引第二份真源；移动章/改标题只需重排，编号与引用自然重算。
+///
+/// 由 [`numbering`] 计算；测试用它做**逐条内容等式**（`labels[i] == Some("图 1-2")`），
+/// 两个编号布局入口把它落成行内文本。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Numbering {
+    /// 每个节点下标 → 标签：
+    /// - `Heading`（会产出标题块的）→ `1` / `1.2` / `1.2.3`；
+    /// - `Figure` / `Table` → `图 1-2` / `表 2-3`；
+    /// - `FigureCaption` / `TableCaption`（宿主图/表存在时）→ 宿主的标签；
+    /// - 其余节点、不进排版的空标题、孤立题注 → `None`。
+    pub labels: Vec<Option<String>>,
+    /// 每个节点下标 → `CrossRef` 解析后的**行内标签**（`None` = 悬空/重复/目标无标签）。
+    pub references: Vec<Option<String>>,
+    /// 诊断（按 `CrossRef` 的文档顺序）。
+    pub diagnostics: Vec<LayoutDiagnostic>,
+}
+
+/// 计算派生编号（T-071 的**唯一实现**）：不回写 `Tree`、不 panic。
+///
+/// 规则（`numbering-crossref-spec.md` §2/§3）：
+/// - 只有**会产出排版块**的标题才有编号（空标题被 `paragraphs_indexed` 丢弃，不占号，
+///   这样显示出来的编号永远连续）；
+/// - 图/表序号在**本章内**从 1 起；章号 = 该对象之前最近一级标题的编号，章前对象 = 0；
+/// - 题注跟随宿主标签：图题在 `Figure` 下方（紧跟），表题在 `Table` 上方（紧邻）；
+/// - `CrossRef` 目标是 `Heading` → 标题编号；是 `Figure`/`Table`（含题注）→ 图/表标签；
+///   目标不存在/无标签 → 保持原文并记 [`LayoutDiagnostic::DanglingCrossRef`]；
+///   目标 id 重复 → 取文档顺序第一个并记 [`LayoutDiagnostic::DuplicateCrossRefTarget`]。
+pub fn numbering(tree: &Tree) -> Numbering {
+    let node_count = tree.nodes.len();
+    let mut out = Numbering {
+        labels: vec![None; node_count],
+        references: vec![None; node_count],
+        diagnostics: Vec::new(),
+    };
+    // 1) 标题块表：与 TOC 的标题清单同源（`paragraphs_indexed` 的唯一过滤规则）。
+    let mut heading_kind: Vec<Option<BlockKind>> = vec![None; node_count];
+    for (index, kind, _text) in paragraphs_indexed(tree) {
+        if kind.is_heading() {
+            if let Some(slot) = heading_kind.get_mut(index) {
+                *slot = Some(kind);
+            }
+        }
+    }
+    // 2) 文档顺序一遍：标题编号（1 / 1.2 / 1.2.3）+ 图/表按章编号。
+    let mut counts = [0u32; 3];
+    let mut chapter: u32 = 0;
+    let mut figure_seq: u32 = 0;
+    let mut table_seq: u32 = 0;
+    for index in 0..node_count {
+        if let Some(Some(kind)) = heading_kind.get(index) {
+            if let Some(level) = kind.heading_level() {
+                let slot = usize::from(level - 1);
+                if let Some(counter) = counts.get_mut(slot) {
+                    *counter = counter.saturating_add(1);
+                }
+                // 进入更深/同级标题时，其下各级计数器归零（1.2 之后下一个二级是 1.3）。
+                for deeper in counts.iter_mut().skip(slot.saturating_add(1)) {
+                    *deeper = 0;
+                }
+                if level == 1 {
+                    chapter = counts.first().copied().unwrap_or(0);
+                    figure_seq = 0;
+                    table_seq = 0;
+                }
+                let end = slot.saturating_add(1).min(counts.len());
+                out.labels[index] = Some(heading_number(&counts[..end]));
+            }
+        }
+        let node_kind = match tree.nodes.get(index) {
+            Some(node) => node.kind.as_str(),
+            None => continue,
+        };
+        match node_kind {
+            "Figure" => {
+                figure_seq = figure_seq.saturating_add(1);
+                out.labels[index] = Some(format!("图 {chapter}-{figure_seq}"));
+            }
+            "Table" => {
+                table_seq = table_seq.saturating_add(1);
+                out.labels[index] = Some(format!("表 {chapter}-{table_seq}"));
+            }
+            _ => {}
+        }
+    }
+    // 3) 题注跟随宿主标签（宿主关联规则见 [`caption_owner`]）。
+    for index in 0..node_count {
+        let is_caption = tree
+            .nodes
+            .get(index)
+            .map(|node| is_caption_kind(&node.kind))
+            .unwrap_or(false);
+        if !is_caption {
+            continue;
+        }
+        if let Some(owner) = caption_owner(tree, index) {
+            if let Some(label) = out.labels.get(owner).and_then(|label| label.clone()) {
+                out.labels[index] = Some(label);
+            }
+        }
+    }
+    // 4) CrossRef 解析：目标 id 重复只记诊断（取第一个），悬空保留原文。
+    let mut first_index: HashMap<&str, usize> = HashMap::with_capacity(node_count);
+    let mut duplicated: HashSet<&str> = HashSet::new();
+    for (index, node) in tree.nodes.iter().enumerate() {
+        if first_index.contains_key(node.id.as_str()) {
+            duplicated.insert(node.id.as_str());
+        } else {
+            first_index.insert(node.id.as_str(), index);
+        }
+    }
+    for (index, node) in tree.nodes.iter().enumerate() {
+        if node.kind != "CrossRef" {
+            continue;
+        }
+        let target = node.text.trim();
+        if target.is_empty() {
+            out.diagnostics.push(LayoutDiagnostic::DanglingCrossRef {
+                node: index,
+                target: String::new(),
+            });
+            continue;
+        }
+        match first_index.get(target) {
+            None => out.diagnostics.push(LayoutDiagnostic::DanglingCrossRef {
+                node: index,
+                target: target.to_string(),
+            }),
+            Some(&target_index) => {
+                if duplicated.contains(target) {
+                    out.diagnostics
+                        .push(LayoutDiagnostic::DuplicateCrossRefTarget {
+                            node: index,
+                            target: target.to_string(),
+                        });
+                }
+                match out.labels.get(target_index).and_then(|label| label.clone()) {
+                    Some(label) => {
+                        if let Some(slot) = out.references.get_mut(index) {
+                            *slot = Some(label);
+                        }
+                    }
+                    None => out.diagnostics.push(LayoutDiagnostic::DanglingCrossRef {
+                        node: index,
+                        target: target.to_string(),
+                    }),
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 标题编号文本：`[1]` → `"1"`、`[1,2]` → `"1.2"`、`[1,2,3]` → `"1.2.3"`。
+fn heading_number(parts: &[u32]) -> String {
+    let mut out = String::new();
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            out.push('.');
+        }
+        out.push_str(&part.to_string());
+    }
+    out
+}
+
+/// 题注节点类型（`FigureCaption` / `TableCaption`）。
+fn is_caption_kind(kind: &str) -> bool {
+    matches!(kind, "FigureCaption" | "TableCaption")
+}
+
+/// 图/表题注的宿主节点下标（T-071 v1 的关联规则）。
+///
+/// - 题注作为图/表的**直接子节点** → 宿主 = 父节点；
+/// - `FigureCaption` → 同父的**前一个**兄弟必须是 `Figure`（"图题在图下方"）；
+/// - `TableCaption` → 同父的**后一个**兄弟必须是 `Table`（"表题在表上方"）；
+/// - 孤立题注（上面三条都不成立）→ `None`：**不编号**，题注原文照排（不静默丢内容）。
+///
+/// "前一个/后一个兄弟"按 `tree.nodes` 的顺序取：canonical 格式里节点按文档顺序
+/// 排列，同一父节点的兄弟因此在数组里相邻出现（`doc::Tree` 的读入契约）。
+fn caption_owner(tree: &Tree, index: usize) -> Option<usize> {
+    let node = tree.nodes.get(index)?;
+    let (want, forward) = match node.kind.as_str() {
+        "FigureCaption" => ("Figure", false),
+        "TableCaption" => ("Table", true),
+        _ => return None,
+    };
+    if let Some(parent) = node.parent {
+        if tree
+            .nodes
+            .get(parent)
+            .map(|node| node.kind == want)
+            .unwrap_or(false)
+        {
+            return Some(parent);
+        }
+    }
+    let parent = node.parent;
+    if forward {
+        for (candidate_index, candidate) in
+            tree.nodes.iter().enumerate().skip(index.saturating_add(1))
+        {
+            if candidate.parent != parent {
+                continue;
+            }
+            return if candidate.kind == want {
+                Some(candidate_index)
+            } else {
+                None
+            };
+        }
+        None
+    } else {
+        for candidate_index in (0..index).rev() {
+            let candidate = tree.nodes.get(candidate_index)?;
+            if candidate.parent != parent {
+                continue;
+            }
+            return if candidate.kind == want {
+                Some(candidate_index)
+            } else {
+                None
+            };
+        }
+        None
+    }
+}
+
+/// 题注块的生效样式：9 pt / 1.3 倍行距（D-20 第 14 条）。无段距：题注与图/表的
+/// 0.5 行间距属 T-017 的浮动体放置，不在本任务范围。
+fn caption_style() -> BlockStyle {
+    BlockStyle {
+        kind: BlockKind::Paragraph,
+        size: Length::from_milli(CAPTION_SIZE_MILLI),
+        line_height_permille: CAPTION_LINE_HEIGHT_PERMILLE,
+        space_before: Length::ZERO,
+        space_after: Length::ZERO,
+    }
+}
+
+/// 编号版"块文本"序列（T-071）：[`paragraphs_indexed`] 的编号投影。
+///
+/// 与旧序列的差别（**只在新入口里用**）：
+/// - 标题块文本 = `编号 + 全角空格 U+3000 + 原标题`；
+/// - 聚合块里 `CrossRef` 子节点的文本换成行内标签（悬空时保留原文 id）；
+/// - 题注节点（`FigureCaption`/`TableCaption`）作为正文块出现，文本 =
+///   `图 X-Y　` / `表 X-Y　` + 题注原文（无宿主时只排原文）。
+///
+/// 这是测试的**公开可观测面**：块文本按文档顺序给出，下标即编号布局里文本块的
+/// `BlockId.0`（题注块也算文本块，因此后续块 id 与旧入口不同——新入口的契约）。
+pub fn numbered_paragraphs(tree: &Tree) -> Vec<(usize, BlockKind, String)> {
+    let num = numbering(tree);
+    let mut out = Vec::with_capacity(tree.nodes.len());
+    for index in 0..tree.nodes.len() {
+        if let Some((kind, text)) = node_block_numbered(tree, index, &num) {
+            out.push((index, kind, text));
+        } else if let Some(text) = caption_block_text(tree, index, &num) {
+            out.push((index, BlockKind::Paragraph, text));
+        }
+    }
+    out
+}
+
+/// [`node_block`] 的编号版：在基准文本上叠标题编号（CrossRef 替换在
+/// [`node_block_with`] 里完成）。
+fn node_block_numbered(tree: &Tree, index: usize, num: &Numbering) -> Option<(BlockKind, String)> {
+    let (kind, mut text) = node_block_with(tree, index, Some(num))?;
+    if kind.is_heading() {
+        if let Some(label) = num.labels.get(index).and_then(|label| label.as_deref()) {
+            text = format!("{label}\u{3000}{text}");
+        }
+    }
+    Some((kind, text))
+}
+
+/// 题注块文本（编号 + 全角空格 + 原文）；不是题注/没有文本时返回 `None`。
+fn caption_block_text(tree: &Tree, index: usize, num: &Numbering) -> Option<String> {
+    let node = tree.nodes.get(index)?;
+    if !is_caption_kind(&node.kind) {
+        return None;
+    }
+    let mut text = own_or_aggregated_text(tree, index)?;
+    if let Some(label) = num.labels.get(index).and_then(|label| label.as_deref()) {
+        text = format!("{label}\u{3000}{text}");
+    }
+    Some(text)
+}
+
+/// 一个节点的文本：自身 `text` 非空就用它，否则聚合直接子节点的非空 `text`
+/// （空格连接，按节点顺序）——与 [`node_block`] 的聚合规则**同一份实现**。
+fn own_or_aggregated_text(tree: &Tree, index: usize) -> Option<String> {
+    let node = tree.nodes.get(index)?;
+    let mut text = node.text.clone();
+    if text.is_empty() {
+        for child in &tree.nodes {
+            if child.parent == Some(index) && !child.text.is_empty() {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&child.text);
+            }
+        }
+    }
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
 }
 
 /// 语义树 → `(节点下标, 块类型, 文本, 生效样式)`：props 通道的**唯一**入口（D-11）。
@@ -1116,6 +1530,46 @@ pub fn layout_with_toc_report(
     match layout_flows(&flows, &styles, &notes, font, setup) {
         Ok(res) => (res, report),
         Err(_) => (empty_result(setup), report),
+    }
+}
+
+/// 应用**派生自动编号**的布局入口（T-071 / TD-18 收口）。
+///
+/// 与 [`layout`] 是**同一条** pass 1/2 链，只在建流时多叠三样派生文本
+/// （规格 `docs/dev/numbering-crossref-spec.md`）：
+/// 1. 标题块 = `编号 + 全角空格 U+3000 + 原标题`（`1` / `1.2` / `1.2.3`，同字号、同行首）；
+/// 2. 图/表题注块 = `图 <章>-<序>　` / `表 <章>-<序>　` + 题注原文（题注 9 pt）；
+/// 3. `CrossRef` 节点解析成的行内标签（目标不存在时**保留原文**并产诊断，
+///    诊断走 [`layout_with_diagnostics`]）。
+///
+/// **编号不回写 `Tree`**：`tree.to_canonical()` 在调用前后逐字节相同。
+/// 旧入口 [`layout`] 的行为不变（见本模块 T-071 段的说明）；要诊断用
+/// [`layout_with_diagnostics`]。
+pub fn layout_numbered(tree: &Tree, font: &FontRef<'_>, setup: &PageSetup) -> LayoutResult {
+    layout_with_diagnostics(tree, font, setup).0
+}
+
+/// [`layout_numbered`] 的诊断版：额外返回悬空/重复引用诊断（文档顺序）。
+///
+/// [`LayoutResult`] 的契约不加字段（`PageSetup` 同理），诊断因此走这个独立入口
+/// ——与 T-019 的 [`layout_with_toc_report`] 同一处置方式。
+///
+/// 无 `CrossRef` 的文档返回空诊断（不是错误）；无效 `PageSetup` 与 [`layout`]
+/// 同处置：返回空结果 + 空诊断（不 panic）。
+pub fn layout_with_diagnostics(
+    tree: &Tree,
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+) -> (LayoutResult, Vec<LayoutDiagnostic>) {
+    if setup.validate().is_err() {
+        return (empty_result(setup), Vec::new());
+    }
+    let num = numbering(tree);
+    let ((flows, styles, notes), _report, diagnostics) =
+        flows_styled_with_numbering(tree, setup, font, Some(&num));
+    match layout_flows(&flows, &styles, &notes, font, setup) {
+        Ok(res) => (res, diagnostics),
+        Err(_) => (empty_result(setup), diagnostics),
     }
 }
 
@@ -1297,19 +1751,38 @@ pub(crate) fn flows_styled_with_report(
     setup: &PageSetup,
     font: &FontRef<'_>,
 ) -> (StyledFlows, TocReport) {
+    let (styled, report, _diagnostics) = flows_styled_with_numbering(tree, setup, font, None);
+    (styled, report)
+}
+
+/// [`flows_styled_with_report`] 的编号版（T-071）：`numbering` 非空时把派生编号 /
+/// 引用标签落成文本，并把诊断带出来。
+///
+/// 旧入口传 `None`：`flows_styled_once` 走未编号分支，结果与改前逐项相同
+/// （`tests/props_channel.rs` 判据 5 与样张 sha 兜底）。
+fn flows_styled_with_numbering(
+    tree: &Tree,
+    setup: &PageSetup,
+    font: &FontRef<'_>,
+    numbering: Option<&Numbering>,
+) -> (StyledFlows, TocReport, Vec<LayoutDiagnostic>) {
+    let diagnostics: Vec<LayoutDiagnostic> = numbering
+        .map(|num| num.diagnostics.clone())
+        .unwrap_or_default();
     let needs_fixpoint = tree
         .nodes
         .iter()
         .any(|n| n.kind == "TOC" || n.kind == "PageNumber");
     if !needs_fixpoint {
         let (flows, styles, notes, _) =
-            flows_styled_once(tree, setup, font, &GeneratedLabels::default());
+            flows_styled_once(tree, setup, font, &GeneratedLabels::default(), numbering);
         return (
             (flows, styles, notes),
             TocReport {
                 rounds: 0,
                 converged: true,
             },
+            diagnostics,
         );
     }
     let heading_count = paragraphs_indexed(tree)
@@ -1320,7 +1793,7 @@ pub(crate) fn flows_styled_with_report(
     let mut labels = GeneratedLabels::initial(heading_count, page_count);
     let mut last: Option<(StyledFlows, usize)> = None;
     for round in 1..=TOC_MAX_ROUNDS {
-        let (flows, styles, notes, info) = flows_styled_once(tree, setup, font, &labels);
+        let (flows, styles, notes, info) = flows_styled_once(tree, setup, font, &labels, numbering);
         let built = build::build_flows(&flows, &styles, font, setup, &notes);
         let pages = match stack::stack_items(
             built.items,
@@ -1338,6 +1811,7 @@ pub(crate) fn flows_styled_with_report(
                         rounds: round,
                         converged: false,
                     },
+                    diagnostics,
                 )
             }
         };
@@ -1349,6 +1823,7 @@ pub(crate) fn flows_styled_with_report(
                     rounds: round,
                     converged: true,
                 },
+                diagnostics,
             );
         }
         labels = next;
@@ -1361,17 +1836,19 @@ pub(crate) fn flows_styled_with_report(
                 rounds,
                 converged: false,
             },
+            diagnostics,
         ),
         // 循环至少跑一轮，理论上不可达；防御性退回单轮（不 panic、不丢内容）
         None => {
             let (flows, styles, notes, _) =
-                flows_styled_once(tree, setup, font, &GeneratedLabels::default());
+                flows_styled_once(tree, setup, font, &GeneratedLabels::default(), numbering);
             (
                 (flows, styles, notes),
                 TocReport {
                     rounds: 0,
                     converged: false,
                 },
+                diagnostics,
             )
         }
     }
@@ -1392,6 +1869,7 @@ fn flows_styled_once(
     setup: &PageSetup,
     font: &FontRef<'_>,
     labels: &GeneratedLabels,
+    numbering: Option<&Numbering>,
 ) -> (
     Vec<build::Flow>,
     Vec<BlockStyle>,
@@ -1404,8 +1882,19 @@ fn flows_styled_once(
     // 后面的流序列与改前逐项相同（零行为变化）。
     let footnotes = footnote_input(tree);
     // 单节点 → 块文本先算一遍：文本块总数决定生成块 BlockId 的起点。
-    let blocks: Vec<Option<(BlockKind, String)>> =
-        (0..tree.nodes.len()).map(|i| node_block(tree, i)).collect();
+    //
+    // T-071：编号模式（`numbering = Some`）下标题文本带编号、聚合块里的 CrossRef
+    // 换成行内标签、题注节点作为**正文块**出现（题注也算文本块，占用文本 id 空间；
+    // 这是新入口的 BlockId 契约，旧入口不变）。
+    let blocks: Vec<Option<(BlockKind, String)>> = (0..tree.nodes.len())
+        .map(|i| match numbering {
+            Some(num) => match node_block_numbered(tree, i, num) {
+                Some(block) => Some(block),
+                None => caption_block_text(tree, i, num).map(|text| (BlockKind::Paragraph, text)),
+            },
+            None => node_block(tree, i),
+        })
+        .collect();
     let text_total = blocks.iter().filter(|b| b.is_some()).count() as u32;
     // 标题块（文本 id 空间）先扫一遍：`TOC` 节点可能在标题之前，而条目必须来自
     // 全文档所有 `Heading`（按文档顺序）——不能在主循环里边走边收集。
@@ -1441,7 +1930,18 @@ fn flows_styled_once(
                 text,
                 footnotes: refs,
             });
-            styles.push(style_for(&props, kind, setup));
+            // 题注块用 9 pt 档（D-20 第 14 条）；其余块仍走 props 通道。
+            let is_caption = numbering.is_some()
+                && tree
+                    .nodes
+                    .get(i)
+                    .map(|node| is_caption_kind(&node.kind))
+                    .unwrap_or(false);
+            styles.push(if is_caption {
+                caption_style()
+            } else {
+                style_for(&props, kind, setup)
+            });
             text_id += 1;
             continue;
         }

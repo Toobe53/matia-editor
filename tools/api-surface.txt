@@ -131,6 +131,8 @@ matia-core/layout.rs	layout_blocks_styled_at	非契约
 matia-core/layout.rs	layout_slides	契约
 matia-core/layout.rs	layout_with_toc_report	非契约
 matia-core/layout.rs	layout_tree_flows_at	非契约
+matia-core/layout.rs	layout_numbered	非契约
+matia-core/layout.rs	layout_with_diagnostics	非契约
 matia-core/layout.rs	line_height	契约
 matia-core/layout.rs	line_pitch	非契约
 matia-core/layout.rs	line_pitch_at	非契约
@@ -138,6 +140,8 @@ matia-core/layout.rs	new	非契约
 matia-core/layout.rs	new	非契约
 matia-core/layout.rs	new	非契约
 matia-core/layout.rs	node_block	非契约
+matia-core/layout.rs	numbered_paragraphs	非契约
+matia-core/layout.rs	numbering	非契约
 matia-core/layout.rs	open_page	非契约
 matia-core/layout.rs	overflows	非契约
 matia-core/layout.rs	page_empty	非契约
