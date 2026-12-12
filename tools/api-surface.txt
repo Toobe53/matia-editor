@@ -237,6 +237,7 @@ matia-core/render/mod.rs	len	非契约
 matia-core/render/mod.rs	svg_d	非契约
 matia-core/render/pdf.rs	adler32	非契约
 matia-core/render/pdf.rs	layout_to_pdf	非契约
+matia-core/render/pdf.rs	layout_to_pdf_with_bleed	非契约
 matia-core/render/pdf.rs	zlib	非契约
 matia-core/render/pdf_text.rs	bank_count	非契约
 matia-core/render/pdf_text.rs	bank_glyphs	非契约

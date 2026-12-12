@@ -35,16 +35,16 @@
 //!   `/MediaBox` 逐值相同，但**语义是两件事**，不能省：印厂按 `/TrimBox` 裁切。
 //! - 有标题时写 `/Outlines` 书签树（深度 == `Heading1/2/3` 层级，`/Dest` 指向标题
 //!   首次出现页），并在 `/Catalog` 挂 `/PageMode /UseOutlines`。
-//! - `/BleedBox`（3mm 出血）**今天不写**：`ExportOpts` 只有 `title`，没有出血开关，
-//!   本任务不新造公开 API。产品开关落地时在两条路径的页对象各加一条 `/BleedBox`
-//!   （记账：T-005 交付报告）。
+//! - `/BleedBox`（出血框，R-07）由 `ExportOpts.bleed` 控制：`Some(x)` 时两条页对象路径
+//!   （Type0 生产路径与 Type3 兜底路径）都写 `/BleedBox [-x -x w+x h+x]`；默认 `None`
+//!   不写，产物与改前**逐字节相同**。产品值 3mm = `Length::from_mm(3)`（精确 8504 毫 pt）。
 //!
 //! 风格：核心非测试代码禁用 `unwrap` / `expect` / 宏式崩溃 / 标准输出打印（开发规范 §3/§4，G2b R2），
 //! `render/` 内除 `to_pdf_space` 外禁止自己写 y 翻转（G2b R6）。
 #![allow(clippy::doc_markdown)] // 文档里大量 `CharProc`/`TJ`/`gid` 属于 PDF 术语，不逐一双反引号
 
 use crate::geom::Length;
-use crate::layout::{GlyphBox, LayoutResult};
+use crate::layout::{GlyphBox, LayoutResult, PageSetup};
 use crate::outline::{to_pdf_ops, PathCmd, Point};
 use crate::render::pdf_text::TextLayer;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
@@ -205,10 +205,54 @@ fn for_each_point(cmds: &[PathCmd], mut f: impl FnMut(Point)) {
 /// 回退条件：字体不是 CID-keyed CFF、CFF 用了我们不展开的特性、或子集自检失败。
 /// 回退**不是降级体验**：产物仍然完整（只是体积回到 142 KB/页）。
 pub fn layout_to_pdf(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
-    if let Some(pdf) = layout_to_pdf_type0(res, font) {
+    layout_to_pdf_with_bleed(res, font, None)
+}
+
+/// 带出血框参数的 PDF 导出入口（R-07）。
+///
+/// `bleed = Some(x)`：两条页对象路径都写 `/BleedBox [-x -x w+x h+x]`（PDF 用户空间，
+/// 单位 pt）；`None`（默认）与 [`layout_to_pdf`] **逐字节相同**。只影响印刷页面框，
+/// `/MediaBox` / `/TrimBox`、排版与字形坐标都不变。
+pub fn layout_to_pdf_with_bleed(
+    res: &LayoutResult,
+    font: &FontRef<'_>,
+    bleed: Option<Length>,
+) -> Vec<u8> {
+    if let Some(pdf) = layout_to_pdf_type0(res, font, bleed) {
         return pdf;
     }
-    layout_to_pdf_type3(res, font)
+    layout_to_pdf_type3(res, font, bleed)
+}
+
+/// `#[cfg(test)]` 直通 Type3 兜底路径的测试入口。
+///
+/// 为什么需要：自动回退只在字体不是 CID-keyed CFF（或 CFF 子集失败）时发生，
+/// 仓内两个字体都是 CID-keyed CFF，正常 `layout_to_pdf` 在测试里永远走 Type0——
+/// 兜底路径的页对象（`/BleedBox` 等）就没有测试能碰到。本入口只测试可见，不进公开面。
+#[cfg(test)]
+pub(crate) fn layout_to_pdf_type3_for_test(
+    res: &LayoutResult,
+    font: &FontRef<'_>,
+    bleed: Option<Length>,
+) -> Vec<u8> {
+    layout_to_pdf_type3(res, font, bleed)
+}
+
+/// `/BleedBox` 的坐标子句（R-07）：` /BleedBox [-x -x w+x h+x]`（PDF 用户空间，单位 pt）。
+///
+/// 出血是**印刷**概念：成品裁切框 `/TrimBox` 外再留一刀，所以四边各外扩 `x`。
+/// 坐标全程整数（ADR-0002）：`x` 与 `PageSetup` 宽高都是 `Length` 定点，
+/// 只在格式化这一边界走 `to_pt_f64`（与 `/MediaBox` 同一条通道，`{:.3}` 风格一致）。
+///
+/// 返回值带**前导空格**（调用方把它直接拼在 `/TrimBox ...]` 之后）：`None` 时调用方
+/// 传空串，页对象字节与改前完全相同；`Some` 时是 `" /BleedBox [...]"`，两边的空格
+/// 由调用方格式串补齐，PDF 关键字不会粘在一起。
+fn bleed_box_clause(setup: &PageSetup, bleed: Length) -> String {
+    let b = bleed.milli();
+    let x0 = Length::from_milli(0_i32.saturating_sub(b)).to_pt_f64();
+    let x1 = Length::from_milli(setup.width.milli().saturating_add(b)).to_pt_f64();
+    let y1 = Length::from_milli(setup.height.milli().saturating_add(b)).to_pt_f64();
+    format!(" /BleedBox [{x0:.3} {x0:.3} {x1:.3} {y1:.3}]")
 }
 
 /// 子集前缀的 tag。
@@ -222,10 +266,16 @@ const SUBSET_TAG: &str = "MATIAP";
 ///
 /// 返回 `None` = "这条路走不通，请回退 Type3"：字体没有 `CFF ` 表、不是 CID-keyed、
 /// CFF 用了我们不展开的特性、或子集自检失败。**任何一条都不该让导出失败**。
-fn layout_to_pdf_type0(res: &LayoutResult, font: &FontRef<'_>) -> Option<Vec<u8>> {
+fn layout_to_pdf_type0(
+    res: &LayoutResult,
+    font: &FontRef<'_>,
+    bleed: Option<Length>,
+) -> Option<Vec<u8>> {
     let s = &res.setup;
     let w = s.width.to_pt_f64();
     let h = s.height.to_pt_f64();
+    // R-07：出血框子句。`None` → 空串 → 页对象字节与改前**完全相同**（默认行为不变）。
+    let bleed_clause = bleed.map(|b| bleed_box_clause(s, b)).unwrap_or_default();
 
     // ---- 1) 收集本份文档用到的字形（文档顺序）----
     let mut gids: BTreeSet<u16> = BTreeSet::new();
@@ -451,11 +501,12 @@ fn layout_to_pdf_type0(res: &LayoutResult, font: &FontRef<'_>) -> Option<Vec<u8>
     for content_no in &content_nos {
         // `/TrimBox` = 成品裁切框（印刷级，B-09）。今天的成品尺寸就是页面尺寸，
         // 所以与 `/MediaBox` 同值；用同一处 `{w:.3}/{h:.3}` 格式化，避免两处漂移。
-        // `/BleedBox` 待 `ExportOpts` 出血开关（本文件不新造公开 API），见文件头。
+        // `/BleedBox` 由 `ExportOpts.bleed` 控制（R-07）：`Some(x)` 时插进来，
+        // `None` 时 `bleed_clause` 为空串 → 产物逐字节不变。
         let no = objs.obj(
             format!(
                 "<< /Type /Page /Parent {pages_no} 0 R /MediaBox [0 0 {w:.3} {h:.3}] \
-/TrimBox [0 0 {w:.3} {h:.3}] \
+/TrimBox [0 0 {w:.3} {h:.3}]{bleed_clause} \
 /Resources << /Font << /F0 {type0_no} 0 R >> >> /Contents {content_no} 0 R >>"
             )
             .into_bytes(),
@@ -517,10 +568,12 @@ fn cap_height_milli(font: &FontRef<'_>) -> Option<i32> {
 ///
 /// 字形几何在 `Type3` 的 `/CharProcs` 里（每个 (gid, 字号) 一份），页面内容流只有文本
 /// 定位算子。自包含、任何阅读器都能开、与 SVG/HTML 用同一份轮廓。
-fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
+fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Length>) -> Vec<u8> {
     let s = &res.setup;
     let w = s.width.to_pt_f64();
     let h = s.height.to_pt_f64();
+    // R-07：与 Type0 路径同一个 `bleed_box_clause`（两条路径不重复格式化逻辑）。
+    let bleed_clause = bleed.map(|b| bleed_box_clause(s, b)).unwrap_or_default();
 
     // ---- 1) 登记文本层字形（Type3 字符码 → Unicode/宽度）----
     //
@@ -760,10 +813,11 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
     let mut page_nos: Vec<usize> = Vec::with_capacity(n);
     for content_no in &content_nos {
         // `/TrimBox` 与 Type0 路径同一语义：成品裁切框（印刷级，B-09）。
+        // `/BleedBox` 同 Type0：`ExportOpts.bleed = Some(x)` 时才写（R-07）。
         let no = objs.obj(
             format!(
                 "<< /Type /Page /Parent {pages_no} 0 R /MediaBox [0 0 {w:.3} {h:.3}] \
-/TrimBox [0 0 {w:.3} {h:.3}] \
+/TrimBox [0 0 {w:.3} {h:.3}]{bleed_clause} \
 /Resources << /Font << {font_res}>> >> /Contents {content_no} 0 R >>"
             )
             .into_bytes(),
@@ -786,9 +840,8 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 //
 // `/TrimBox` 在两条路径的页对象里都写了（生产路径 Type0 与兜底 Type3 结构不同，
-// 页面框语义相同）。`/BleedBox`（3mm 出血）**今天不写**：`ExportOpts`（render/registry.rs）
-// 只有 `title`，没有出血开关；任务边界是"不新造公开 API"。产品开关落地时在两处页对象
-// 各加 `/BleedBox [-b -b w+2b h+2b]`，并给 `ExportOpts` 加字段（那是另一个 owner 区）。
+// 页面框语义相同）。`/BleedBox` 由同一处 `bleed_box_clause` 生成、两条路径都写
+// （R-07：`ExportOpts.bleed = Some(x)` → `[-x -x w+x h+x]`；默认 `None` 不写）。
 
 /// 一个待写入 `/Outlines` 的书签条目。
 struct OutlineEntry {
