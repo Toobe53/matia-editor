@@ -188,8 +188,9 @@ impl Exporter for PdfExporter {
         ExporterId::Pdf
     }
     fn capabilities(&self) -> Capabilities {
-        // **有**文本层：`pdf::layout_to_pdf` 每行写 `3 Tr` 不可见文本 + Type3 `/ToUnicode`，
-        // 视觉仍由字形轮廓提供。实测（`pdftotext out/sample/lesson.pdf -` 能取出正文、
+        // **有**文本层：`pdf::layout_to_pdf` 把字形几何写进 Type3 `/CharProcs`（字形程序
+        // 即文本层）并带 `/ToUnicode`，视觉与可检索性由同一层提供（TD-21 之后不再是
+        // "轮廓层 + 不可见文本层"两套）。实测（`pdftotext out/sample/lesson.pdf -` 能取出正文、
         // `pdffonts` 显示 `uni=yes`），所以能力声明必须是 `text_layer: true`；
         // 曾经虚报 false 是"诚实性"回归的反方向，见 test_capability_gap_is_reported_before_export。
         // 真正的字体子集嵌入（体积 322KB→≤120KB）是另一件事，见 B-08 / TD-08。
@@ -330,7 +331,7 @@ mod tests {
     #[test]
     fn test_capability_gap_is_reported_before_export() {
         // 能力声明必须与**真实产物**一致，两个方向都要钉住：
-        // - PDF 确实写了不可见文本层（`pdf::layout_to_pdf` 的 `3 Tr` + Type3 `/ToUnicode`；
+        // - PDF 确实写了文本层（`pdf::layout_to_pdf` 的 Type3 `/CharProcs` + `/ToUnicode`；
         //   `pdftotext out/sample/lesson.pdf -` 实测能取出正文，`pdffonts` 显示 `uni=yes`）
         //   → 不得再虚报 `text_layer: false`；
         // - PDF 确实没有时间轴/动效 → 要求动效时必须报缺（这正是 MT-4001 的机器可读依据）。
@@ -367,8 +368,10 @@ mod tests {
     fn test_render_pdf_text_searchable() {
         // 不变量：PDF 必须写文本层（可检索/可复制）。
         // 旧断言只是一个结构体常量 `text_layer == true`——结构体删掉后毫无意义；
-        // 现在断言：要求文本层时能力门放行，且产物里真有 `3 Tr` 不可见文本与 `/ToUnicode`
-        // 映射（`pdftotext` 能取出字），不是"声明有"。
+        // 现在断言：要求文本层时能力门放行，且产物里真有 `/CharProcs`（字形程序本身就是
+        // 文本层）与 `/ToUnicode` 映射（`pdftotext` 能取出字），不是"声明有"。
+        // TD-21 之后字形几何搬进 Type3 `/CharProcs`，文本层从"不可见叠加层"变成唯一
+        // 绘制层（`3 Tr` 不再出现），内容流被 Flate 压缩 → 断言落在未压缩的字体字典上。
         let bytes = font_bytes();
         if bytes.is_empty() {
             return; // 字体未就绪时跳过
@@ -396,8 +399,12 @@ mod tests {
             "缺 /ToUnicode → 复制出来是乱码，可检索不成立"
         );
         assert!(
-            s.contains("3 Tr"),
-            "缺 3 Tr → 文本层会显影盖住轮廓（本 PDF 用轮廓出字）"
+            s.contains("/CharProcs"),
+            "缺 /CharProcs → 没有字形程序，PDF 会整页空白"
+        );
+        assert!(
+            s.contains("/Filter /FlateDecode"),
+            "缺 /FlateDecode → TD-21 的压缩没生效（体积会回到 1.8 MB/页）"
         );
 
         // 负控制：同一注册表、同一份排版，要求 PDF 装不下的能力必须报 MT-4001，
