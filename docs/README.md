@@ -41,6 +41,7 @@ make sample                 # 出样张，肉眼看版面
 |---|---|
 | 导出矩阵 / 四类输出契约 | [`docs/dev/output-matrix.md`](dev/output-matrix.md) |
 | 坐标转换 | [`docs/dev/coordinate-contract.md`](dev/coordinate-contract.md) |
+| 编辑区命中/选区/光标/IME/增量重排（D-07 方案 A） | [`docs/dev/editing-layer-spec.md`](dev/editing-layer-spec.md) |
 | 讲义/演示两版参数 | [`docs/dev/dual-layout.md`](dev/dual-layout.md) |
 | `.mta` 格式 | [`docs/mta-spec.md`](mta-spec.md) |
 | 质量门定义 | [`Matia-产品开发文档-v1.1.md`](../Matia-产品开发文档-v1.1.md) §7 |
