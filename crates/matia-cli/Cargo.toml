@@ -12,4 +12,4 @@ matia-presenter.workspace = true
 # T-30 插件安装 v1：`matia plugin install/list/remove`。
 # 注：workspace 的 `[workspace.dependencies]` 里还没有 matia-plugin（根 Cargo.toml 不在
 # 本任务写域），所以这里用等价的 path 依赖；依赖方向仍是 cli → plugin → {core, presenter}。
-matia-plugin = { path = "../matia-plugin" }
+matia-plugin.workspace = true

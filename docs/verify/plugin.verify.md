@@ -65,3 +65,11 @@
 - [ ] manifest `[ui]` 段三字段逐字解析；缺 `[ui]` → `None`；部分字段 → 其余 `None`（test_plugin_manifest_parses_ui_section）
 - [ ] 无 `[ui]` 的旧插件向后兼容：加载成功、UI 贡献为空、commands 不变（test_plugin_loader_absent_ui_is_backwards_compatible）
 - [ ] UI 文件 >64KiB → `Err`（detail 含 MT-7025/65536 上限，按实际字节数二次复查）（test_plugin_loader_rejects_oversized_ui_file）
+
+## 插件安装流程（`b2e8f04`）
+- [ ] 安装/列表/移除往返：`list` 与 `install` 返回逐字段相等、plugin.toml 落盘逐字节相等、移除后目录已删、无临时残留（test_plugin_store_install_list_remove_roundtrip）
+- [ ] 校验先于落盘：非法插件 → `Err` 且**仓库根未创建**（一个字节都不落盘）（test_plugin_store_rejects_invalid_bundle）
+- [ ] 符号链接拒绝（含指向包外）：`Err` 且 detail 点名路径、根未创建；非 Unix 显式跳过（test_plugin_store_rejects_symlink）
+- [ ] 升级/重复：同 id 同版本 → `Err`；升版本 → list 指向新版本且旧版本目录保留（test_plugin_store_upgrade_and_duplicate）
+- [ ] 移除未知 id / 非法 id → `Err` 且不越界（test_plugin_store_remove_unknown）
+- [ ] 总量 >32MiB 拒绝且根未创建（test_plugin_store_rejects_oversized_total）

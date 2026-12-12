@@ -17,3 +17,10 @@
 - [ ] 过滤结果内容等式（大小写不敏感；空查询前 12 条）；Esc 关闭（test_command_palette_filter_and_escape）
 - [ ] 只执行已实现的命令（导出/打开计数 +1）；占位命令不执行且提示"未实现（占位命令）"（test_command_palette_execute_implemented_only）
 - [ ] 快捷键注册为 Ctrl/Cmd+Shift+P；缺修饰键/换键为负控制（test_command_palette_shortcut_registered）
+
+## 插件 UI 贡献渲染（T-V2 第一阶段，`93125b1`）
+- [ ] 插件主题 = 内置 base + 插件 tokens 覆盖：覆盖 token 逐值相等，未覆盖的 10 个 token 逐字节等于 base（只覆盖不删除）；`applied_theme` 身份正确（test_plugin_theme_applied）
+- [ ] 插件主题持久化：`ui.conf` 写 `theme=plugin:<plugin_id>:<theme_id>`，读回重启后 12 token 逐 token 相等（test_plugin_theme_persist）
+- [ ] 插件命令进命令面板候选（按 id 可搜）；执行后 note 逐字 `"插件运行时未接入（S-20）"`、不执行其它动作、面板关闭（test_plugin_commands_in_palette）
+- [ ] 坏插件包不阻塞启动：合法插件仍加载、错误列表点名目录名与码 `MT-7001`、状态栏 note 逐字（test_invalid_plugin_bundle_does_not_crash）
+- [ ] 配置的插件主题找不到 → 回退内置亮色 + note 含"插件主题/回退"（test_plugin_theme_missing_falls_back_with_note）

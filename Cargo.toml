@@ -11,6 +11,7 @@ rust-version = "1.92"
 [workspace.dependencies]
 matia-core = { path = "crates/matia-core" }
 matia-presenter = { path = "crates/matia-presenter" }
+matia-plugin = { path = "crates/matia-plugin" }
 
 [profile.release]
 lto = "thin"
