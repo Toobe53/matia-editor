@@ -55,7 +55,7 @@
 | D5 | 撤销 | **按插件分桶 + 全局 `seq` 排序的跨桶撤销**（见 §5.9 的选项与代价） | §2.3 三个坑 | T-32 |
 | D6 | ABI 版本 | **`MAJOR.MINOR`：MAJOR 破兼容，MINOR 只增；插件声明"最低 minor + 同 major"** | §6 | T-30 |
 | D7 | 库 | **宿主自带 CPython + 每插件独立 venv（`--require-hashes --only-binary`）**（**已收窄，见 ADR-0021 §6**：这是 **Tier A 的做法**；Tier B 无 pip、无 venv，只有冻进 `rustpython.wasm` 的 stdlib + `.whl` 里的**纯 Python 包**） | §7 + ADR-0021 §6 | T-30 → `work-split.md` 的 T-063 |
-| D8 | 鸿蒙 | **三层制（ADR-0021 已实测）：A 桌面 CPython / B WASM 里的 Python（纯 Python 包，wasmi 在 ohos 实测通过）/ C 声明式规则。C 扩展（numpy 等）鸿蒙不可用，安装前拒绝** | §7.5 + [`plugin-harmony-plan.md`](plugin-harmony-plan.md) | T-35…T-39 |
+| D8 | 鸿蒙 | **三层制（ADR-0021 已实测）：A 桌面 CPython / B WASM 里的 Python（纯 Python 包，wasmi 在 ohos 实测通过）/ C 声明式规则。C 扩展（numpy 等）鸿蒙不可用，安装前拒绝**；**Tier B 禁止数据加工**（ADR-0021 §6.1-1，见 §3.15） | §7.5 + [`plugin-harmony-plan.md`](plugin-harmony-plan.md) | T-35…T-40 |
 | D9 | 命令/UI | **命令进独立 `plugin_cmds` 表（不进 230）；UI 用声明式 JSON 描述符，egui 与 ArkTS 各写一个渲染器** | §8、PS-E4/PS-E10 | T-31 |
 
 **一句话**：插件跑在**独立进程**里，只经**请求-应答式文档 API** 改文档，一次调用落一个**插件专属撤销桶**的 patch；
