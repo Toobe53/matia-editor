@@ -406,7 +406,7 @@ def main(argv=None):
             print(f"  {flag} {label:<18} geom={'OK  ' if geom_ok else 'FAIL'} "
                   f"Δl/r/t/b={d_txt}(≤{args.geom_tol}) "
                   f"vis={'OK  ' if vis_ok else 'FAIL'} "
-                  f"超阈={ratio:.4%}(≤{args.vis_ratio:.4%}) "
+                  f"超阈={ratio:.6%}(≤{args.vis_ratio:.4%}) "
                   f"模糊后最大Δ={blur_max} 原始最大Δ={raw_max}")
 
     verdict = "PASS" if (rc == 0) else "FAIL"
@@ -428,7 +428,7 @@ def main(argv=None):
         return rc
 
     print(f"  几何：{len(pages) - n_geom_fail}/{len(pages)} 页过（最大端点差 {worst_geom}px）  "
-          f"视觉：{len(pages) - n_vis_fail}/{len(pages)} 页过（最大超阈占比 {worst_vis:.4%}）")
+          f"视觉：{len(pages) - n_vis_fail}/{len(pages)} 页过（最大超阈占比 {worst_vis:.6%}）")
     if verdict == "PASS":
         print(f"RESULT: PASS  {len(pages)} 页全过")
     else:
