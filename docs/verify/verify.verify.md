@@ -2,6 +2,9 @@
 
 - [ ] 章标题字号不符时报 error（test_verify_rule_heading_style）
 - [ ] 参考文献顺序错误时报 error（test_verify_rule_ref_order）
+
+> **判据依赖参数（TD-13）**：`rule_heading_style` 的两个输入（实际/期望字号）在语义树里不存在（字号属排版层 `PageSetup.heading_size`），需由 `matia verify --check rules --heading-size N --template-heading-size M` 提供；缺任一个即「跳过并说明」，**不假装通过**。模板规格未定，故该条目前只验函数语义，不验端到端判定。
+
 - [ ] 引用编号按首次出现去重保序，倒序序列报 error（test_verify_citation_ids_keep_first_occurrence_order）
 - [ ] 引用顺序递增通过，且无 `ref-` 节点时不误报（test_verify_citation_ids_ascending_passes）
 - [ ] 错误码编号稳定且唯一（test_error_codes_are_stable_and_unique）
