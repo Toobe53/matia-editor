@@ -5,6 +5,35 @@
 ## [Unreleased]
 
 ### Added
+- **T-25 / ADR-0018 第 5、6 项：整形特性开关 + script/direction 推断（D-04 已定为「开」）**。
+  新增 `matia-core/shape/features.rs`：`ShapeFeatures`（**定长、有序、`Copy`** 的 tag 集合，
+  容量 `MAX_FEATURES = 12`）、`ShapeTag`（4 字节 OpenType tag；`parse` 拒绝空串/超长/非 ASCII，
+  短 tag 右补空格）、`kernel_default()`（D-04：`kern`+`liga`）、`for_script(Script)`、
+  `effective_for(Script)`（**脚本强制项 ⊕ 用户设置，强制项永远赢** —— 阿语 5 项写 0 也关不掉）、
+  `with`/`with_value`（`false` 是**显式 0**，不是删 tag：空列表下字体默认仍开 kern，两者语义相反）、
+  `ot_features()`（到整形库的**唯一**转换点）。**内部不变量：tag 升序无重复**（写入顺序不影响值，
+  `entries()` 顺序固定），这是 STD-T02 在特性层的前提；**保持 `Copy` 是为了不动 `PageSetup` 的契约**
+  （`layout.rs` 三处 `setup: *setup` 与 `page_overflow.rs` 的 `let mut big = *setup` 都依赖它）。
+  与 `engine-capability-spec` §3.3.5 的 `FeatureBits(u64)` 草案**有意不同**：位图表达不了
+  `ss01`..`ss20` / `cv01`..`cv99` 与模板级任意 tag；验收判据一条没少（差异写在模块文档 §5）。
+  新增 `matia-core/shape/script.rs`：`split_runs`（UAX #24 最小实现：Common 继承相邻强 script、
+  切点在变化字符自身、区间首尾相接覆盖全文）、`Script::{of_char,from_text,direction,shaper_script,iso15924}`、
+  `Direction`、`TextRun`（`start`/`end` 是 **UTF-8 字节**下标，与整形库 `cluster` 同一坐标系）。
+  覆盖 Latin / Han / Arabic / Hebrew，其余落 `Other`（不猜）；**RTL 只按基础方向判定，不做 UBA
+  行内重排**（那属于 `line/`/`render/`，顺序上也在断行之后）。`PageSetup` **追加**字段
+  `shape_features`（`layout.rs`，字段只增不删；`a4_default`/`slide_16x9` 均为 `for_script(Han)`），
+  `contracts.rs::test_contract_page_setup_fields` 同步加断言。**全程无二进制浮点**（`shape/` 在 R1 射程内）。
+  证据：`crates/matia-core/tests/shape_features.rs` 10 条 —— 思源宋体 @10.5pt 的 `A`：
+  **kern=1 → 6153 milli / kern=0 → 7539 milli，差 1386**（与 T-20 spike 逐 milli 相同；且 kern=0
+  与 cmap 路径逐 milli 相等，证明差异只来自 kern）；阿语用推出的 script/direction 整形得到 gid
+  `[22,20,8,16,17,14,17,11,15,4]` 与 HarfBuzz 官方期望**逐字形相同**（负控制：关掉
+  `init/medi/fina/isol` → `[21,19,7,16,17,1,14,17,5,15,3]`，11 字形）；同一文本整形两次**逐字节相同**；
+  中英混排切 3 段（Han/Latin/Han）；`PageSetup` 加字段后**几何逐字段相同 + 成品 PDF 字节相同**
+  （`layout_to_pdf` 两种设置逐字节相等）。样张侧独立复核：`scripts/sample.sh` 的 PDF/SVG/HTML/PNG
+  四项 sha256 与改前**逐字节相同**（PDF `46a7231d5b69f0b2c2486c43d43afca81e4453d1e06d3db7f0a333cecbea9240`）。
+  **口径**：`shape_features` 今天**只是数据**，没有任何排版代码读它 —— D-04 的几何后果要等 T-22
+  接线才出现，届时 `baselines/` 与样张必须重新 bless。公开面 +25 行；`tools/api-surface.txt`
+  **手工插行**（`--gen-api-surface` 按 key 去重，会吞掉 `render/cff.rs postscript_name` 的第二行）。
 - **T-21 / ADR-0018 第 1 项：26.6 定点 ↔ 1/1000pt 定点的唯一整数换算 + `shape/` 纳入 G2b R1**。
   新增 `matia-core/shape/{mod,units}.rs`，公开面只有两个函数（STD-A16 的"全仓一处实现"）：
   `shape::units::hb266_to_milli(i32) -> Length`（`round(v×1000/64)`，i64 中间量 + 半格进位 `±32` + 符号分治）、

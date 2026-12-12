@@ -20,9 +20,15 @@ mod stack;
 use crate::doc::Tree;
 use crate::geom::Length;
 use crate::page::Grid;
+use crate::shape::features::ShapeFeatures;
+use crate::shape::script::Script;
 use skrifa::{FontRef, GlyphId};
 
 /// 页面设置。
+///
+/// **契约类型**：字段只能**追加**，不许删/改语义（`tests/contracts.rs::test_contract_page_setup_fields`
+/// 钉着；`#[non_exhaustive]` 让外部 crate 只能通过预设构造函数拿值）。
+/// 追加字段必须给默认值，且该默认值不许改变既有行为 —— 见 `shape_features` 的文档。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct PageSetup {
@@ -38,6 +44,18 @@ pub struct PageSetup {
     pub heading_size: Length,
     /// 行距千分比（1500 = 1.5 倍）
     pub line_height_permille: i32,
+    /// 整形特性开关（ADR-0018 第 5 项 / T-25）。**字段只增不删**，追加在最后。
+    ///
+    /// 默认值是 D-04 的结论：中文文档默认开 `kern`/`liga`（`ShapeFeatures::default()`）。
+    /// 阿语强制项不在这里表达 —— 它在 `ShapeFeatures::effective_for(script)` 里按 run 叠加，
+    /// 因为同一份文档里中英与阿语 run 共用同一个 `PageSetup`。
+    ///
+    /// **今天没有任何排版代码读这个字段**（`shape/` 还没接进 `line/`，见 T-22），
+    /// 所以它不影响任何几何、也不影响 PDF 字节 —— 这是有意的分工：T-25 只把"特性决策"
+    /// 落成可传递的数据，接线是 T-22 的事。D-04 的几何后果（中英混排变窄）会在 T-22
+    /// 接线时出现，届时 `baselines/` 与样张必须重新 bless（不许"顺手接受"，见 ADR-0018
+    /// 推翻条件表第 3 行）。
+    pub shape_features: ShapeFeatures,
 }
 
 impl Default for PageSetup {
@@ -86,6 +104,8 @@ impl PageSetup {
             body_size: Length::from_milli(10_500),
             heading_size: Length::from_milli(18_000),
             line_height_permille: 1500,
+            // 产品默认文档是中文讲义 → D-04 的 kern/liga（阿语 run 由 effective_for 叠加）
+            shape_features: ShapeFeatures::for_script(Script::Han),
         }
     }
     /// 演示版 16:9 预设（docs/dev/dual-layout.md）
@@ -98,6 +118,9 @@ impl PageSetup {
             body_size: Length::from_milli(24_000),
             heading_size: Length::from_milli(40_000),
             line_height_permille: 1400,
+            // 演示版同样按中文默认：同一份文档切 A4/讲义两种版式时，特性不该跟着变，
+            // 否则"同源多输出"会因为版式不同而排出不同字形（ADR-0011 第 1 层的反面）
+            shape_features: ShapeFeatures::for_script(Script::Han),
         }
     }
 

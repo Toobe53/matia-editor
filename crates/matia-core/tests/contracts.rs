@@ -37,6 +37,28 @@ fn test_contract_page_setup_fields() {
     assert_eq!(d.width.0, 960_000);
     assert_eq!(d.height.0, 540_000);
     assert_eq!(d.body_size.0, 24_000, "演示正文 24pt");
+
+    // T-25 追加字段（ADR-0018 第 5 项 / D-04）：**字段只增不删**，默认值 = 中文默认 kern+liga。
+    // 这条断言的作用是钉住"新字段有默认值且默认值是 D-04 的结论"，不是钉住字段名拼写。
+    assert_eq!(
+        s.shape_features.get("kern"),
+        Some(1),
+        "D-04：中文默认开 kern"
+    );
+    assert_eq!(
+        s.shape_features.get("liga"),
+        Some(1),
+        "D-04：中文默认开 liga"
+    );
+    assert_eq!(
+        s.shape_features.get("ss01"),
+        None,
+        "ss01 会换字形形状，必须由模板显式请求，不许默认开"
+    );
+    assert_eq!(
+        d.shape_features, s.shape_features,
+        "A4 与 16:9 两种版式的默认特性必须相同：版式不该改变字形序列（同源多输出）"
+    );
 }
 
 #[test]
