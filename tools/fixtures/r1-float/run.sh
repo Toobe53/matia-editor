@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# R1（tools/check-code-rules.py 的 R1：line/、page/、shape/ 禁 f32/f64）的负控制 —— A-15 / T-21。
+# R1（tools/check-code-rules.py 的 R1：line/、page/、shape/、edit/ 禁 f32/f64）的负控制
+# —— A-15 / T-21 / T-E9。
 #
 # 为什么要它：R1 是 AGENTS.md「三条硬禁令」之一（ADR-0002 长度一律定点整数），
 # 但此前**没有任何断裂实验**。门禁自己失效时，没人会知道。
@@ -8,12 +9,20 @@
 # 因此本夹具**按扫描表逐目录注入**，而不是只钉 `line/`：
 # 表里加了目录却没人注入，等于那道闸口永远没人测过。
 #
-# 五步，任何一步不符即 exit 1：
+# T-E9 起 `edit/` 也进了 R1 的扫描表（编辑层规格 §1.6：编辑层全程整数坐标），
+# 同时 R6（禁 y 翻转）也扩到 `edit/`。因此本夹具两件事都管：
+#   · R1：§2 的逐目录循环**自动**覆盖 edit/（注入 float 必须红、移除必须绿）；
+#   · R6：§5 对 edit/ 注入 `page_h - y` 探针，证明 R6 真的在扫编辑层。
+# 两张扫描表都从检测器**自己**读（§0.5），避免夹具与门禁各写一份清单而漂移。
+#
+# 步骤，任何一步不符即 exit 1：
 #   0) 自证：夹具里那行确实能被 R1 的检测逻辑看见（复刻 `line.split("//")[0]` + 正则）；
-#   1) 基线：全仓 R1 违规 0；且扫描表里**必须有 shape**（T-21 的回归锁）；
+#   0.5) 读扫描表：R1_SCAN_DIRS / R6_SCAN_ROOTS 必须读得出来；
+#   1) 基线：全仓 R1 违规 0；且扫描表里**必须有 shape（T-21）与 edit（T-E9）**；
 #   2) 对扫描表里每个目录注入 float.rs 到该目录 → **必须红**，且点名 R1 + 该文件；
 #   3) 移除 → 恢复绿，无残留；
-#   4) 探针目录清空后逐个子目录复查（证明 2) 不是"残留探针把门弄红了"）。
+#   4) 探针目录清空后逐个子目录复查（证明 2) 不是"残留探针把门弄红了"）；
+#   5) R6 负控制：edit/ 注入 `page_h - y` → 必须红且点名 R6；移除 → 绿。
 #
 # 用法：bash tools/fixtures/r1-float/run.sh
 set -uo pipefail
@@ -32,6 +41,7 @@ cleanup() {
   # 只删自己注入的探针，绝不 rm -rf 目录（并行者可能在里面干活）
   for d in "${SCAN_DIRS[@]:-}"; do rm -f "crates/matia-core/src/$d/$PROBE_NAME"; done
   rm -f crates/matia-core/src/line/"$PROBE_NAME"
+  rm -f crates/matia-core/src/edit/__r6_probe.rs
   rm -rf "$TMP"
 }
 trap cleanup EXIT INT TERM
@@ -47,6 +57,17 @@ PY
 ))
 [ "${#SCAN_DIRS[@]}" -ge 2 ] || fail "读不出 R1_SCAN_DIRS（检测器里那张表不见了）"
 echo "== 扫描表（从检测器读出）：${SCAN_DIRS[*]} =="
+
+# R6 的扫描根表（T-E9 起也有一张）：同样从检测器自己读
+R6_ROOTS=($(python3 - <<'PY'
+import re
+src = open("tools/check-code-rules.py", encoding="utf-8").read()
+m = re.search(r"^R6_SCAN_ROOTS\s*=\s*\(([^)]*)\)", src, re.M)
+print(" ".join(re.findall(r'"([^"]+)"', m.group(1))) if m else "")
+PY
+))
+[ "${#R6_ROOTS[@]}" -ge 1 ] || fail "读不出 R6_SCAN_ROOTS（检测器里那张表不见了）"
+echo "== R6 扫描根（从检测器读出）：${R6_ROOTS[*]} =="
 
 echo "== 0) 自证：夹具能被 R1 的检测逻辑看见（含老正则的漏检对照）=="
 python3 - "$FIXTURES/float.rs" <<'PY' || exit 1
@@ -71,14 +92,17 @@ if new_hit != 2:
 print("  ✅ 夹具同时钉住「看得见的」与「曾经漏掉的」")
 PY
 
-echo "== 1) 基线：全仓 R1 违规 0；扫描表含 shape =="
+echo "== 1) 基线：全仓 R1 违规 0；扫描表含 shape（T-21）与 edit（T-E9）=="
 "${CHECK[@]}" >"$OUT" 2>&1 || { cat "$OUT"; fail "基线就不绿（先修仓库）"; }
 grep -q '静态规则检查：通过' "$OUT" || { cat "$OUT"; fail "基线不是「通过」"; }
 grep -q '❌ R1' "$OUT" && { cat "$OUT"; fail "基线里已有 R1 违规"; }
 # T-21 回归锁：shape/ 从扫描表里掉了，这一步必须红
 printf '%s\n' "${SCAN_DIRS[@]}" | grep -qx 'shape' \
   || fail "R1 扫描表里没有 shape/（T-21 要求把 HarfBuzz 边界纳入扫描）"
-echo "  ✅ 基线绿，R1 违规 0；扫描表含 shape/"
+# T-E9 回归锁：edit/ 从扫描表里掉了，这一步必须红（与 shape 同款断言）
+printf '%s\n' "${SCAN_DIRS[@]}" | grep -qx 'edit' \
+  || fail "R1 扫描表里没有 edit/（T-E9 要求把编辑层纳入 R1 扫描）"
+echo "  ✅ 基线绿，R1 违规 0；扫描表含 shape/ 与 edit/"
 
 echo "== 2) 逐个扫描目录注入 float.rs → 每个都必须红 =="
 for d in "${SCAN_DIRS[@]}"; do
@@ -119,5 +143,27 @@ red_without=$(grep -c '❌ R1' "$OUT" || true)
 [ "$red_with" -ge 1 ] || fail "shape/ 注入时没有 R1 违规行"
 [ "$red_without" -eq 0 ] || { cat "$OUT"; fail "移除 shape/ 探针后仍有 R1 违规（$red_without 行）"; }
 echo "  ✅ 注入时 R1 违规 $red_with 行 → 移除后 0 行（红由探针决定）"
+
+echo "== 5) R6 负控制（T-E9）：edit/ 里私自做 y 翻转 → 必须红 =="
+printf '%s\n' "${R6_ROOTS[@]}" | grep -Fqx 'crates/matia-core/src/edit/**/*.rs' \
+  || fail "R6 扫描根里没有 edit/（T-E9 要求编辑层禁止 y 翻转）"
+R6_PROBE="crates/matia-core/src/edit/__r6_probe.rs"
+# 孤立文件不会被编译（不在 edit/mod.rs 的 mod 树里），所以它只可能被静态检查看见。
+cat >"$R6_PROBE" <<'RS'
+// T-E9 负控制探针：edit/ 里私自做 y 翻转（编辑层 y 一路向下，不许翻转）
+fn r6_negative_probe(page_h: i32, y: i32) -> i32 {
+    let _ = page_h - y;
+    0
+}
+RS
+"${CHECK[@]}" >"$OUT" 2>&1 && { rm -f "$R6_PROBE"; fail "edit/ 里出现 page_h - y 竟然没报（R6 对 edit/ 失灵）"; }
+grep -q '❌ R6' "$OUT" || { cat "$OUT"; rm -f "$R6_PROBE"; fail "edit/ 红了但不是 R6 报的"; }
+grep -q '__r6_probe.rs' "$OUT" || { cat "$OUT"; rm -f "$R6_PROBE"; fail "R6 报错没点名注入文件"; }
+grep -q 'page_h - y' "$OUT" || { cat "$OUT"; rm -f "$R6_PROBE"; fail "R6 报错没点出 y 翻转原文"; }
+echo "  ✅ $(grep '❌ R6' "$OUT" | grep '__r6_probe.rs' | head -1 | sed 's/^ *//')"
+rm -f "$R6_PROBE"
+"${CHECK[@]}" >"$OUT" 2>&1 || { cat "$OUT"; fail "移除 R6 探针后未恢复绿"; }
+grep -q '❌ R6' "$OUT" && { cat "$OUT"; fail "移除 R6 探针后仍有 R6 违规"; }
+echo "  ✅ 移除后恢复绿（edit/ 无残留探针）"
 echo
-echo "✅ R1 负控制通过（${SCAN_DIRS[*]} 每个目录都验过：能红能绿，且红的是对的那一个）"
+echo "✅ R1/R6 负控制通过（R1：${SCAN_DIRS[*]} 每个目录都验过；R6：edit/ 注入 page_h - y 能红能绿）"

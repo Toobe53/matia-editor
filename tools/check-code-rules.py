@@ -2,12 +2,13 @@
 """静态规则检查（开发规范 §5/§8/§14；ADR-0002/0006）。
 
 检查项（命中即失败）：
-  R1 core 的 line/page/shape 目录出现 f32/f64（ADR-0002；shape/ 由 ADR-0018 纳入）
+  R1 core 的 line/page/shape/edit 目录出现 f32/f64（ADR-0002；shape/ 由 ADR-0018 纳入，
+     edit/ 由 T-E9 纳入）
   R2 core 非测试代码出现 unwrap()/expect()/panic!/println!/dbg!（开发规范 §3/§4）
   R3 core/presenter/cli/i18n 出现 unsafe（P2P：应改用安全抽象；FFI 层除外）
   R4 出现 Box::leak 但同一行没有 LEAK-OK 标记
   R5 未声明 #![deny(unsafe_code)] 的库 crate（ffi 除外）
-  R6 render/ 里私自做 y 翻转（docs/dev/coordinate-contract.md）
+  R6 render/、edit/ 里私自做 y 翻转（docs/dev/coordinate-contract.md；edit/ 由 T-E9 纳入）
   R8 新增 pub fn 未在 tools/api-surface.txt 登记（STD-A04 / STD-A05）
 
 **编号说明（容易踩的坑）**：规范里的 **R7 指死代码门**
@@ -371,7 +372,10 @@ R1_FLOAT = re.compile(r'\bf32\b|\bf64\b|\d(?:f32|f64)\b')
 # 它是 HarfBuzz 26.6 定点进引擎的唯一闸口（STD-A16），漏扫等于把 H2 的铁律
 # 变成"只要把换算写在 shape/ 就没人管"。负控制：tools/fixtures/r1-float/run.sh
 # 对表中**每个**目录各注入一次浮点，任何一次不红即 exit 1（新增目录自动被覆盖）。
-R1_SCAN_DIRS = ("line", "page", "shape")
+# `edit/` 于 T-E9 加入（编辑层规格 §1.6 验收：`grep ... edit/` 必须 0 命中 f32/f64）。
+# 编辑层全程跑整数坐标（L1 毫点 / L3 像素），任何浮点都意味着坐标换算破线，
+# 与 line/page/shape 同罪。回归锁：r1-float/run.sh 断言表里必须有 edit（与 shape 同款）。
+R1_SCAN_DIRS = ("line", "page", "shape", "edit")
 for _r1_dir in R1_SCAN_DIRS:
     for f in glob.glob(f"crates/matia-core/src/{_r1_dir}/**/*.rs", recursive=True):
         for ln, line in enumerate(open(f, encoding="utf-8"), 1):
@@ -420,8 +424,24 @@ for f in glob.glob("crates/**/*.rs", recursive=True):
             if "LEAK-OK" not in ctx:
                 fails.append(f"R4 {f}:{idx + 1} Box::leak 缺 LEAK-OK 标记")
 
-# R6（坐标契约 docs/dev/coordinate-contract.md）：render/ 下禁止自己写 y 翻转
-for f in glob.glob("crates/matia-core/src/render/**/*.rs", recursive=True):
+# R6（坐标契约 docs/dev/coordinate-contract.md）：禁止自己写 y 翻转。
+#
+# T-E9 起扫描根从单个 `render/` 变成一张表（与 R1 同款：加目录必须配负控制，
+# tools/fixtures/r1-float/run.sh 的 §5 往 edit/ 注入 `page_h - y` 探针证明它真扫）。
+# 加 `edit/` 的依据：编辑层跑 L1/L3 坐标（editing-layer-spec §1：y 一路向下，
+# 三层都不许翻转），漏扫等于把"无 y 翻转"这条不变量变成"只要写在 edit/ 就没人管"。
+#
+# **不加** `crates/matia-desktop/src/edit_view.rs`（spec §6.1 T-E9 原本点名要加）：
+# 实测 3 处会误报 —— `p.y - page_rect.min.y`（L3→egui 的唯一比例映射 `CanvasMap`，
+# spec §1.5 明确要求它存在）、`(back.x - screen.x)`、`(max.y - page_rect.max.y)`
+# （后两处是坐标相等比较，不是翻转）。这不是"门放宽"，是文本判据分不清
+# "减去原点"与"高度减 y"；硬扫进来只能加豁免，而豁免会让 R6 在 render/ 也变松。
+# 留待把 R6 改成结构化判据（查是否调用 page_point / to_pdf_space）时再纳入。
+R6_SCAN_ROOTS = (
+    "crates/matia-core/src/render/**/*.rs",
+    "crates/matia-core/src/edit/**/*.rs",
+)
+for f in (path for root in R6_SCAN_ROOTS for path in glob.glob(root, recursive=True)):
     in_allow_fn = False
     for ln, line in enumerate(open(f, encoding="utf-8"), 1):
         if "fn to_pdf_space" in line:
@@ -433,7 +453,9 @@ for f in glob.glob("crates/matia-core/src/render/**/*.rs", recursive=True):
         code = line.split("//")[0]
         # 覆盖 `h - (`, `h - y`, `height - y_down`, `page_height - y`
         if re.search(r'\b(?:y|h|height|page_height|page_h)\s*[-]\s*[\(\w]', code):
-            fails.append(f"R6 {f}:{ln} render/ 内私自做 y 翻转（应调用 layout::page_point / to_pdf_space）")
+            # 带原文（与 R1 同款）：报错要能直接定位到是哪一行，负控制也拿它做"点名"断言
+            fails.append(
+                f"R6 {f}:{ln} 私自做 y 翻转（应调用 layout::page_point / to_pdf_space）：{line.strip()}")
 
 # R5
 for crate in ["matia-core", "matia-presenter", "matia-cli", "matia-i18n"]:
