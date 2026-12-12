@@ -9,6 +9,8 @@
 //! 3. [`lifecycle`]：worker 生命周期状态机（`plugin-spec.md` §9.3）；
 //! 4. [`runtime`]：Tier A/B 可替换的 [`runtime::RuntimePort`] + 两个 Mock 后端
 //!    （真实 pyo3 / wasmi 后端是后续任务，见 T-063 的"未解决风险"）。
+//! 5. [`loader`]：插件包加载（`plugin.toml` + `[ui]` 描述符 → [`loader::PluginBundle`]），
+//!    把 manifest 与 presenter 的 UI 严格校验器接起来（`plugin-ui-extension.md` §1.4/§2）。
 //!
 //! **口径纪律**（AGENTS.md）：这里只有端口与 Mock，**没有真实 Python/wasm 运行时**，
 //! 不许据此说"插件系统已可用"。
@@ -23,17 +25,20 @@
 
 pub mod error;
 pub mod lifecycle;
+pub mod loader;
 pub mod manifest;
 pub mod permission;
 pub mod runtime;
 
 pub use error::{PluginError, PluginErrorCode};
 pub use lifecycle::WorkerState;
+pub use loader::{PluginBundle, UiContributions, MAX_MANIFEST_BYTES, MAX_UI_FILE_BYTES};
 pub use manifest::{
     ApiVersion, CommandDecl, HookName, HookTarget, LimitSpec, Platform, PluginId, PluginManifest,
-    RuntimeKind, RuntimeTier, SemVer, UndoScope, WasmSection, HOST_API_VERSION,
-    PLUGIN_SPEC_VERSION,
+    RuntimeKind, RuntimeTier, SemVer, UiSection, UndoScope, WasmSection, HOST_API_VERSION,
+    MAX_UI_PATH_CHARS, PLUGIN_SPEC_VERSION,
 };
+pub use matia_presenter::ui_desc::UiContribution;
 pub use permission::{HostGrants, Permission, PermissionSet};
 pub use runtime::{
     boot_plugin, call_plugin_hook, shutdown_worker, BootedWorker, HookBudget, HookOutcome,

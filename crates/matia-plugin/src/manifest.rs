@@ -31,6 +31,10 @@ const DEFAULT_MEMORY_MB: u32 = 1024;
 /// worker 内存配额上限（MiB）。
 const MAX_MEMORY_MB: u32 = 4096;
 
+/// `[ui]` 单个描述符路径的字符上限：**256**（`plugin-ui-extension.md` §1.4 的路径限制；
+/// 该小节没给数字，本实现取与 `when` 谓词上限同量级的保守值，拒绝病态长度的清单）。
+pub const MAX_UI_PATH_CHARS: usize = 256;
+
 /// 反向域名形式的插件 id（`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`）。
 ///
 /// 字段私有：**只能经 [`PluginId::parse`] 构造**，所以"存在即合法"。
@@ -428,6 +432,24 @@ pub struct WasmSection {
     pub sha256: String,
 }
 
+/// `[ui]`：插件 UI 贡献的**静态声明文件**（`plugin-ui-extension.md` §1.4）。
+///
+/// 三个字段都是"相对插件包根的只读 JSON 路径"，全部可选；文件在**加载期**由
+/// [`crate::loader::PluginBundle::load`] 一次性读取，交 presenter 的
+/// `ui_desc::parse_ui_contribution` 严格校验；运行期不重读（确定性，STD-T02）。
+///
+/// 路径形状由 [`PluginManifest::validate`] 校验：必须是包内相对路径
+/// （不许绝对路径 / Windows 盘符 / `..` / 反斜杠 / 空段），且 ≤ [`MAX_UI_PATH_CHARS`] 字符。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UiSection {
+    /// `menus = "ui/menus.json"`：菜单 + 工具栏描述符（`matia.ui/1`）
+    pub menus: Option<String>,
+    /// `toolbar = "ui/toolbar.json"`：工具栏描述符（`matia.ui/1`）
+    pub toolbar: Option<String>,
+    /// `themes = "ui/themes.json"`：主题描述符（`matia.theme/1`）
+    pub themes: Option<String>,
+}
+
 /// 撤销作用域（§5.9）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UndoScope {
@@ -470,6 +492,8 @@ pub struct PluginManifest {
     pub hooks: BTreeMap<HookName, HookTarget>,
     /// 命令声明
     pub commands: Vec<CommandDecl>,
+    /// `[ui]` 段：静态 UI 描述符文件（可选；`plugin-ui-extension.md` §1.4）
+    pub ui: Option<UiSection>,
     /// 第三方依赖（Tier B 必须为空）
     pub requirements: Vec<String>,
     /// 带 hash 的依赖锁文件
@@ -557,6 +581,10 @@ impl PluginManifest {
             .into_iter()
             .map(|table| command_decl_from_table(table, &id))
             .collect::<Result<Vec<_>, _>>()?;
+        let ui = match doc.table("ui") {
+            None => None,
+            Some(table) => Some(parse_ui_section(table)?),
+        };
 
         let (mut timeout_ms, mut memory_mb, mut net_allow) =
             (DEFAULT_TIMEOUT_MS, DEFAULT_MEMORY_MB, Vec::new());
@@ -625,6 +653,7 @@ impl PluginManifest {
             permissions,
             hooks,
             commands,
+            ui,
             requirements,
             requirements_lock,
             limits: LimitSpec {
@@ -670,6 +699,9 @@ impl PluginManifest {
         command_table
             .register_all(&self.commands)
             .map_err(|error| manifest_err(format!("[[commands]]: {error}")))?;
+        if let Some(ui) = &self.ui {
+            validate_ui_section(ui)?;
+        }
         if self.limits.timeout_ms == 0 || self.limits.timeout_ms > MAX_HOOK_TIMEOUT_MS {
             return Err(manifest_err(format!(
                 "limits.timeout_ms={} 越界（要求 1..={MAX_HOOK_TIMEOUT_MS}）",
@@ -1153,6 +1185,57 @@ fn is_safe_entry(entry: &str) -> bool {
         && entry
             .split('/')
             .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+}
+
+/// 解析 `[ui]` 表（`plugin-ui-extension.md` §1.4）：三个可选字符串字段，**未知字段
+/// 拒收整份 UI 段**（`MT-7001`，与 §2.1 的严格解析同一条纪律）。
+fn parse_ui_section(table: &RawTable) -> Result<UiSection, PluginError> {
+    const ALLOWED: [&str; 3] = ["menus", "toolbar", "themes"];
+    if let Some((key, _)) = table
+        .entries
+        .iter()
+        .find(|(key, _)| !ALLOWED.contains(&key.as_str()))
+    {
+        return Err(manifest_err(format!(
+            "[ui] 未知字段 `{key}`（只允许 menus / toolbar / themes；\
+             §1.4 未知字段拒收整份 UI 段）"
+        )));
+    }
+    Ok(UiSection {
+        menus: table.opt_str("menus", "[ui]")?.map(str::to_string),
+        toolbar: table.opt_str("toolbar", "[ui]")?.map(str::to_string),
+        themes: table.opt_str("themes", "[ui]")?.map(str::to_string),
+    })
+}
+
+/// `[ui]` 段的三条路径逐条校验（`parse` 末尾与 [`PluginManifest::validate`] 都会走）。
+fn validate_ui_section(ui: &UiSection) -> Result<(), PluginError> {
+    for (key, path) in [
+        ("menus", &ui.menus),
+        ("toolbar", &ui.toolbar),
+        ("themes", &ui.themes),
+    ] {
+        if let Some(path) = path {
+            validate_ui_path(key, path)?;
+        }
+    }
+    Ok(())
+}
+
+/// 单条 `[ui]` 路径：插件包内相对路径，且长度/字符集受控（§1.4 路径限制的第一道闸）。
+fn validate_ui_path(key: &str, path: &str) -> Result<(), PluginError> {
+    let invalid = path.is_empty()
+        || path.chars().count() > MAX_UI_PATH_CHARS
+        || path.chars().any(char::is_control)
+        || !is_safe_entry(path);
+    if invalid {
+        return Err(manifest_err(format!(
+            "[ui] {key} 路径 `{path}` 非法：必须是插件包内相对路径\
+             （不许绝对路径 / `..` / 反斜杠 / 盘符），且非空、\
+             不超过 {MAX_UI_PATH_CHARS} 字符、不含控制字符（§1.4）"
+        )));
+    }
+    Ok(())
 }
 
 /// 64 位十六进制（sha256）。
