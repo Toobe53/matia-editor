@@ -331,7 +331,30 @@ fn test_e2e_pdf_has_unicode_text_layer() {
         .flat_map(|p| p.blocks.iter())
         .map(|b| b.lines.len())
         .sum();
-    assert!(laid_lines > 0, "样张必须至少排出一行");
+    // 内容等式（源输入 → 排版）：把排出的字形按行序拼回正文，必须**逐字**等于
+    // `paragraphs_from_text` 从源文本切出的段落文本（去空白；标题的 `# ` 由解析器剥掉）。
+    // 期望值来自源文本的解析路径，不是排版结果自己。
+    // 只断言"行数 > 0"的话，把正文换成同字数的「啊」照样能过。
+    let expected: Vec<char> = blocks
+        .iter()
+        .flat_map(|(_, t)| t.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let drawn: Vec<char> = res
+        .pages
+        .iter()
+        .flat_map(|p| p.blocks.iter())
+        .flat_map(|b| b.lines.iter())
+        .flat_map(|l| l.glyphs.iter())
+        .map(|g| g.ch)
+        .collect();
+    assert_eq!(
+        drawn,
+        expected,
+        "排出的 {} 个字形（{laid_lines} 行）必须逐字等于源文本的 {} 个非空白字符",
+        drawn.len(),
+        expected.len()
+    );
     // 内容断言：ToUnicode CMap 必须能把码位还原成**源文本里的字**，
     // 不是"有 Tj 就算过"。（取源文本第一个非空白汉字作样点）
     let sample = text

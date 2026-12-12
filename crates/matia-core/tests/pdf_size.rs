@@ -52,35 +52,130 @@ fn sample_text() -> String {
     }
 }
 
-fn render() -> (Vec<u8>, usize, usize) {
+/// `render()` 的产物 + **从 `LayoutResult` 独立复算**的几组计数。
+///
+/// 为什么带计数出来：本文件的断言一律要"内容等式"，期望值必须来自排版结果
+/// （源输入的派生路径），不能从 PDF 字节里数一遍再跟同一份字节比（那样恒真）。
+struct Rendered {
+    /// 成品 PDF 字节
+    pdf: Vec<u8>,
+    /// 字形**实例**数（同一字形出现 200 次算 200）
+    glyphs: usize,
+    /// 唯一 (gid, 字符) 数——ToUnicode 条目数必须等于它
+    uniq: usize,
+    /// 排版页数——PDF 页对象数必须等于它
+    pages: usize,
+    /// 唯一字符集（升序）——ToUnicode 右侧必须**逐字**覆盖它
+    chars: Vec<char>,
+    /// 唯一 (gid, 字号) 组合数——CharProc 份数必须等于它（几何的去重键）
+    geom: usize,
+}
+
+fn render() -> Rendered {
     let bytes = font_bytes();
     let font = FontRef::new(&bytes).expect("字体解析");
     let text = sample_text();
     let blocks = paragraphs_from_text(&text);
     let res = layout_blocks(&blocks, &font, &PageSetup::a4_default());
-    let glyphs: usize = res
-        .pages
-        .iter()
-        .flat_map(|p| p.blocks.iter())
-        .flat_map(|b| b.lines.iter())
-        .map(|l| l.glyphs.len())
-        .sum();
+    let mut glyphs = 0usize;
     // 唯一 (gid, 字符) 数：文本层码位数必须等于它（一个码位一个唯一字形）
     let mut uniq: Vec<(u32, char)> = Vec::new();
+    let mut chars: Vec<char> = Vec::new();
+    // 唯一 (gid, 字号)：字形几何按这个键去重，一份几何只存一次
+    let mut geom: Vec<(u32, i32)> = Vec::new();
     for p in &res.pages {
         for b in &p.blocks {
             for l in &b.lines {
                 for g in &l.glyphs {
+                    glyphs += 1;
                     let k = (g.gid.to_u32(), g.ch);
                     if !uniq.contains(&k) {
                         uniq.push(k);
+                    }
+                    if !chars.contains(&g.ch) {
+                        chars.push(g.ch);
+                    }
+                    let k = (g.gid.to_u32(), g.size.milli());
+                    if !geom.contains(&k) {
+                        geom.push(k);
                     }
                 }
             }
         }
     }
+    chars.sort_unstable();
     let pdf = matia_core::render::pdf::layout_to_pdf(&res, &font);
-    (pdf, glyphs, uniq.len())
+    Rendered {
+        pdf,
+        glyphs,
+        uniq: uniq.len(),
+        pages: res.pages.len(),
+        chars,
+        geom: geom.len(),
+    }
+}
+
+/// PDF 里的页对象数（注意尾随空格：`/Type /Pages` 不能算进来）。
+fn page_count(plain: &str) -> usize {
+    plain.matches("/Type /Page ").count()
+}
+
+/// ToUnicode CMap 里所有 bfchar 表的条目数（每个条目一个 `<码位> <UTF-16>` 对）。
+fn bfchar_entries(plain: &str) -> usize {
+    plain
+        .split("beginbfchar")
+        .skip(1)
+        .map(|blk| {
+            blk.split("endbfchar")
+                .next()
+                .unwrap_or("")
+                .lines()
+                .filter(|l| l.starts_with('<'))
+                .count()
+        })
+        .sum()
+}
+
+/// bfchar 表右侧声明的字符集（升序去重）：ToUnicode 到底把码位还原成了哪些字。
+fn bfchar_chars(plain: &str) -> Vec<char> {
+    let mut out: Vec<char> = Vec::new();
+    for blk in plain.split("beginbfchar").skip(1) {
+        let body = blk.split("endbfchar").next().unwrap_or("");
+        for line in body.lines() {
+            // 每行形如 `<XX> <YYYY>`：跳过左侧码位，取右侧 UTF-16
+            let mut fields = line.split('<').skip(1).filter_map(|f| f.split('>').next());
+            let (Some(_code), Some(units)) = (fields.next(), fields.next()) else {
+                continue;
+            };
+            let mut buf: Vec<u16> = Vec::new();
+            let mut i = 0usize;
+            while i + 4 <= units.len() {
+                if let Ok(u) = u16::from_str_radix(&units[i..i + 4], 16) {
+                    buf.push(u);
+                }
+                i += 4;
+            }
+            if let Some(Ok(ch)) = char::decode_utf16(buf).next() {
+                out.push(ch);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// `/CharProcs << … >>` 里挂的几何对象数（每个 (gid, 字号) 一份，`/cXX N 0 R`）。
+fn charproc_count(plain: &str) -> usize {
+    let mut n = 0usize;
+    let mut rest = plain;
+    while let Some(pos) = rest.find("/CharProcs <<") {
+        let tail = &rest[pos..];
+        let end = tail.find(">>").unwrap_or(tail.len());
+        n += tail[..end].matches(" 0 R").count();
+        rest = &tail[end..];
+    }
+    n
 }
 
 // ---------------------------------------------------------------------------
@@ -358,9 +453,9 @@ mod inflate {
 fn test_pdf_flate_roundtrip_on_real_streams() {
     // 编码器是自研的，所以用真实产物验证 round-trip：每个流解回来必须能再压回去
     // 且 adler32 一致（inflate 内部已校验）；这里另外断言**压缩确实发生**。
-    let (pdf, _, _) = render();
+    let r = render();
     let mut n = 0usize;
-    for (dict, data) in streams(&pdf) {
+    for (dict, data) in streams(&r.pdf) {
         if !dict.contains("/FlateDecode") {
             continue;
         }
@@ -420,18 +515,33 @@ fn streams(pdf: &[u8]) -> Vec<(String, Vec<u8>)> {
 
 #[test]
 fn test_pdf_all_glyph_and_page_streams_are_flate_and_decode() {
-    let (pdf, glyphs, _) = render();
-    let all = streams(&pdf);
+    let r = render();
+    let all = streams(&r.pdf);
+    let plain = String::from_utf8_lossy(&r.pdf).to_string();
+    let pdf_pages = page_count(&plain);
+    let charprocs = charproc_count(&plain);
     let flate: Vec<&(String, Vec<u8>)> = all
         .iter()
         .filter(|(d, _)| d.contains("/FlateDecode"))
         .collect();
-    assert!(
-        flate.len() > 100,
-        "内容流 + CharProc 流都该压缩（实得 {} 条 Flate 流）",
+    // 内容等式：Flate 流数 == 页内容流数 + CharProc 流数。
+    // 产物里只有这两类流该被压（ToUnicode 故意不压），所以这个等式把"每一页的
+    // 内容流"和"每一份字形几何"**逐条**点到了名：漏压一页、漏压一半字形都会不等。
+    // 只比"上百条"的阈值时，这两类漏压各一半也照样过。
+    assert_eq!(
+        flate.len(),
+        pdf_pages + charprocs,
+        "Flate 流 {} 条必须恰好等于 {pdf_pages} 条页内容流 + {charprocs} 条 CharProc 流",
         flate.len()
     );
+    // 页数：PDF 页对象数必须等于**排版**页数（期望值来自 LayoutResult，不是 PDF 字节）
+    assert_eq!(
+        pdf_pages, r.pages,
+        "PDF 页对象 {pdf_pages} 个必须等于排版页数 {}（换页/丢页在这里就会不等）",
+        r.pages
+    );
     let mut non_cmap = 0usize;
+    let mut stream_codes = 0usize;
     for (dict, data) in &all {
         if !dict.contains("/FlateDecode") {
             continue; // /ToUnicode 故意不压缩
@@ -441,25 +551,27 @@ fn test_pdf_all_glyph_and_page_streams_are_flate_and_decode() {
         if raw.starts_with(b"BT") {
             let text = String::from_utf8_lossy(&raw);
             non_cmap += 1;
-            let codes = text.matches('<').count();
-            assert!(codes > 0, "页面内容流里必须还有字形码（文本层没被压掉）");
+            // 每个字形实例一个 `<XX>` 码；逐流累加后与排版字形实例数对齐（见下一条）
+            stream_codes += text.matches('<').count();
         }
     }
-    let pages = String::from_utf8_lossy(&pdf)
-        .matches("/Type /Page ")
-        .count();
-    assert!(pages >= 1, "必须至少一页");
     assert_eq!(
-        non_cmap, pages,
-        "每页恰好一个内容流（实得 {non_cmap} 个 / {pages} 页）"
+        non_cmap, pdf_pages,
+        "每页恰好一个内容流（实得 {non_cmap} 个 / {pdf_pages} 页）"
     );
-    assert!(glyphs > 0, "样张必须排出字形");
+    // 内容等式：文本层字形码总数 == 排版字形实例数。
+    // 这条同时替掉了原来的 `glyphs > 0`：空页/漏页会让总数变少，而不是"大于 0 就算过"。
+    assert_eq!(
+        stream_codes, r.glyphs,
+        "文本层字形码 {stream_codes} 个必须等于排版字形实例数 {}（文本层没被压掉）",
+        r.glyphs
+    );
 }
 
 #[test]
 fn test_pdf_text_layer_covers_every_glyph_instance() {
-    let (pdf, glyphs, uniq) = render();
-    let all = streams(&pdf);
+    let r = render();
+    let all = streams(&r.pdf);
     let mut codes = 0usize;
     for (dict, data) in &all {
         if !dict.contains("/FlateDecode") {
@@ -477,28 +589,27 @@ fn test_pdf_text_layer_covers_every_glyph_instance() {
         }
     }
     assert_eq!(
-        codes, glyphs,
-        "文本层的字形码数 {codes} 必须等于排版字形实例数 {glyphs}（丢一个字就是丢内容）"
+        codes, r.glyphs,
+        "文本层的字形码数 {codes} 必须等于排版字形实例数 {}（丢一个字就是丢内容）",
+        r.glyphs
     );
     // ToUnicode 的 bfchar 条目数 = 唯一 (gid, 字符) 数
-    let plain = String::from_utf8_lossy(&pdf).to_string();
-    let bfchar = plain.matches("beginbfchar").count();
-    assert!(bfchar >= 1, "必须有 bfchar 表：{bfchar}");
-    let entries: usize = plain
-        .split("beginbfchar")
-        .skip(1)
-        .map(|blk| {
-            blk.split("endbfchar")
-                .next()
-                .unwrap_or("")
-                .matches('<')
-                .count()
-                / 2
-        })
-        .sum();
+    let plain = String::from_utf8_lossy(&r.pdf).to_string();
+    let entries = bfchar_entries(&plain);
     assert_eq!(
-        entries, uniq,
-        "ToUnicode 条目数 {entries} 必须等于唯一字形数 {uniq}"
+        entries, r.uniq,
+        "ToUnicode 条目数 {entries} 必须等于唯一字形数 {}",
+        r.uniq
+    );
+    // 内容等式：bfchar 右侧声明的字符集必须**逐字**等于排版的唯一字符集。
+    // 这条替掉了原来的 `bfchar >= 1`（"有张表就算过"）：少一个字 → 复制出来缺字，
+    // 多一个字 → 表里有正文没有的码；两侧都是与对方无关的独立路径算出来的。
+    assert!(!r.chars.is_empty(), "样张必须至少排出一个字");
+    assert_eq!(
+        bfchar_chars(&plain),
+        r.chars,
+        "ToUnicode 还原出的字符集必须等于排版字符集（各 {} 个）",
+        r.chars.len()
     );
 }
 
@@ -508,40 +619,34 @@ fn test_pdf_text_layer_covers_every_glyph_instance() {
 
 #[test]
 fn test_pdf_size_per_page_under_bloat_budget() {
-    let (pdf, _, _) = render();
-    let pages = String::from_utf8_lossy(&pdf)
-        .matches("/Type /Page ")
-        .count()
-        .max(1);
-    let per_page = pdf.len() / pages;
+    let r = render();
+    let pages = page_count(&String::from_utf8_lossy(&r.pdf)).max(1);
+    let per_page = r.pdf.len() / pages;
     // 级 1（去重）+ 级 2（Flate）后的预算；级 3（CFF 子集）才谈 58 KB/页。
     assert!(
         per_page < 300_000,
         "单页 {per_page} 字节 ≥ 300 KB：字形几何又变成逐实例内联了？总 {} 字节 / {pages} 页",
-        pdf.len()
+        r.pdf.len()
     );
 }
 
 #[test]
 fn test_pdf_glyph_geometry_is_deduplicated() {
-    let (pdf, glyphs, _) = render();
-    let plain = String::from_utf8_lossy(&pdf).to_string();
-    // CharProcs 里每个字形一份：`/cXX N 0 R`
-    let mut charprocs = 0usize;
-    for (dict, _) in streams(&pdf) {
-        let _ = dict;
-    }
-    let mut rest = plain.as_str();
-    while let Some(pos) = rest.find("/CharProcs <<") {
-        let tail = &rest[pos..];
-        let end = tail.find(">>").unwrap_or(tail.len());
-        charprocs += tail[..end].matches(" 0 R").count();
-        rest = &tail[end..];
-    }
-    assert!(charprocs > 0, "必须有 CharProcs");
+    let r = render();
+    let plain = String::from_utf8_lossy(&r.pdf).to_string();
+    let charprocs = charproc_count(&plain);
+    // 内容等式：CharProc 份数 == 排版里唯一 (字形, 字号) 组合数。
+    // 去重键就是 (gid, 字号)（见 render/pdf.rs 头注释）：每个组合只存一份几何。
+    // 逐**实例**存的话是 4848 份；这里逐组合比对，多一份就是没去重、少一份就是丢字。
+    assert_eq!(
+        charprocs, r.geom,
+        "CharProc {charprocs} 份必须等于唯一 (字形, 字号) 组合数 {}",
+        r.geom
+    );
     assert!(
-        charprocs * 3 <= glyphs,
-        "字形几何没去重：{charprocs} 份 CharProc 对 {glyphs} 个实例（应 ≤ 1/3）"
+        charprocs * 3 <= r.glyphs,
+        "字形几何没去重：{charprocs} 份 CharProc 对 {} 个实例（应 ≤ 1/3）",
+        r.glyphs
     );
 }
 
