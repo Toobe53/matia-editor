@@ -232,6 +232,9 @@ dependencies = [
 [[package]]
 name = "matia-i18n"
 version = "0.1.0"
+dependencies = [
+ "matia-presenter",
+]
 
 [[package]]
 name = "matia-presenter"

@@ -14,9 +14,6 @@ rule_heading_style   TD-02 标题样式规则，待 verify 命令接规则库
 rule_ref_order       TD-02 引用顺序规则，同上
 
 # --- TD-03 render 旧能力检查：与 Registry Capabilities 重复，计划删除 ---
-plan_pdf             TD-03 待删（能力检查已收敛到 registry::Capabilities）
-validate_plan        TD-03 待删（同上）
-count_glyphs         TD-03 仅测试与调试使用
 
 # --- TD-04 排版辅助：属 M1 shaping/标点挤压计划 ---
 compress_consecutive TD-04 连续标点挤压，待 M1 标点挤压接入

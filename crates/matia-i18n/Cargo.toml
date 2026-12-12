@@ -4,5 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Matia 五语言文案（zh-Hans/en/ja/ko/ar）"
+build = "build.rs"
 
 [dependencies]
+# 零依赖是刻意设计（叶子 crate）。文案表由 build.rs 用 std 解析，不引 TOML 库。
+
+[dev-dependencies]
+# 只在测试里用：A-03 要遍历 matia_presenter::commands 的 230 个 title_key。
+# 是 dev-dependency 而非普通依赖 —— presenter 若依赖 i18n 不会成环，但 i18n 是叶子，
+# 普通依赖会让 presenter 的编译被 i18n 拖进叶子层。
+matia-presenter.workspace = true

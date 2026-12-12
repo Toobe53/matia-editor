@@ -15,3 +15,4 @@
 - [ ] 栈占用不超 64MiB 预算且不清空（test_undo_stack_budget_evicts_oldest）
 - [ ] 连续击键合并为一步（test_undo_merges_consecutive_keystrokes）
 - [ ] 超窗口/跨节点不合并（test_undo_does_not_merge_across_window_or_nodes）
+- [ ] i18n 覆盖 230 命令标题 + 13 错误码 × 5 语言（test_i18n_covers_all_command_title_keys）

@@ -1,0 +1,8 @@
+# R8 夹具基线（只给 tools/fixtures/r8-api-negative.sh 用：--src-dir 指向临时 crate 树）
+#
+# 列格式与 tools/api-surface.txt 相同：crate/文件 <TAB> pub fn 名 <TAB> 契约|非契约
+# 这里故意只登记 registered.rs 的 2 项 + doc_comment_only.rs 的 1 项，**不登记** unregistered.rs
+# —— 红/绿就是靠这个差集。
+matia-probe/registered.rs	r8_probe_registered	非契约
+matia-probe/registered.rs	r8_probe_method	非契约
+matia-probe/doc_comment_only.rs	r8_ghost_anchor	非契约

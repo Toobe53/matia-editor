@@ -7,13 +7,45 @@
   R3 core/presenter/cli/i18n 出现 unsafe（P2P：应改用安全抽象；FFI 层除外）
   R4 出现 Box::leak 但同一行没有 LEAK-OK 标记
   R5 未声明 #![deny(unsafe_code)] 的库 crate（ffi 除外）
+  R6 render/ 里私自做 y 翻转（docs/dev/coordinate-contract.md）
+  R8 新增 pub fn 未在 tools/api-surface.txt 登记（STD-A04 / STD-A05）
+
+**编号说明（容易踩的坑）**：规范里的 **R7 指死代码门**
+（`tools/check-dead-code.py` + `tools/fixtures/r7-negative.sh`，见开发文档 §32 R1），
+它是**另一个 R7 概念**。本脚本的静态规则编号因此**跳过 R7、新增项编 R8**，
+避免"静态规则 R7"与"死代码门 R7"互相指错。
+
+用法：
+  python3 tools/check-code-rules.py                     # 跑 R1–R6 + R8（门禁默认行为）
+  python3 tools/check-code-rules.py --gen-api-surface   # 重新生成 tools/api-surface.txt 基线
+  python3 tools/check-code-rules.py --src-dir D --api-surface F   # 换扫描根/基线（负控制夹具用）
 """
-import os, re, sys, glob
+import argparse, collections, fnmatch, glob, os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(ROOT)
 
-fails = []
+API_SURFACE = os.path.join("tools", "api-surface.txt")
+CONTRACT_DOC = "Matia-产品开发文档-v1.1.md"
+SOURCE_ROOT = "crates"
+
+
+def parse_args(argv):
+    ap = argparse.ArgumentParser(
+        description="Matia 静态规则检查（G2b）：R1–R6 + R8（公开面登记）")
+    ap.add_argument("--gen-api-surface", action="store_true",
+                    help="按当前 crates/ 重新生成 tools/api-surface.txt（R8 基线）")
+    ap.add_argument("--src-dir", default=SOURCE_ROOT,
+                    help=f"扫描根，默认 {SOURCE_ROOT}（负控制夹具用别的目录）")
+    ap.add_argument("--api-surface", default=API_SURFACE,
+                    help=f"公开面登记表，默认 {API_SURFACE}")
+    return ap.parse_known_args(argv)[0]
+
+
+ARGS = parse_args(sys.argv[1:])
+
+
+# ------------------------------------------------------------------ 源码视图工具
 
 def strip_cfg_test(src: str) -> str:
     """把 #[cfg(test)] mod tests { ... } 整块删掉（大括号配对）。"""
@@ -37,6 +69,267 @@ def strip_cfg_test(src: str) -> str:
             k += 1
         i = k
     return ''.join(out)
+
+
+def strip_noise(src: str) -> str:
+    """把 // 与 /* */ 注释、字符串/字符字面量的**内容**替换为空格。
+
+    保留换行（行号不变）与**引号本身**（`extern "C"` 里的 "C" 必须留着，否则
+    `pub unsafe extern "C" fn` 会被匹成非法签名、整批 FFI 函数漏登记）。
+    这样：
+      · 文档注释里写的 "pub fn foo" 不会被当成真的公开函数（防 R8 假红）；
+      · 字符串里的 `{` `}` 不会让 impl 作用域的大括号计数跑偏。
+    """
+    out = list(src)
+    i, n = 0, len(src)
+    in_str = in_char = False
+    while i < n:
+        c = src[i]
+        if in_str:
+            if c == '\\':
+                out[i] = ' '
+                if i + 1 < n and src[i + 1] != '\n':
+                    out[i + 1] = ' '
+                i += 2; continue
+            if c == '"':
+                in_str = False
+                i += 1; continue
+            if c != '\n':
+                out[i] = ' '
+            i += 1; continue
+        if in_char:
+            if c == '\\':
+                out[i] = ' '
+                if i + 1 < n and src[i + 1] != '\n':
+                    out[i + 1] = ' '
+                i += 2; continue
+            if c == "'":
+                in_char = False
+                i += 1; continue
+            if c != '\n':
+                out[i] = ' '
+            i += 1; continue
+        if c == '"':
+            in_str = True; i += 1; continue
+        if c == "'":
+            # 字符字面量 'a' / '\n' 才进 char 模式；生命周期 'a 不进
+            if i + 2 < n and (src[i + 2] == "'" or
+                              (src[i + 1] == '\\' and i + 3 < n and src[i + 3] == "'")):
+                in_char = True
+            i += 1; continue
+        if c == '/' and i + 1 < n and src[i + 1] == '/':
+            j = src.find('\n', i)
+            j = n if j < 0 else j
+            for k in range(i, j):
+                out[k] = ' '
+            i = j; continue
+        if c == '/' and i + 1 < n and src[i + 1] == '*':
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if src.startswith('/*', j):
+                    depth += 1; j += 2; continue
+                if src.startswith('*/', j):
+                    depth -= 1; j += 2; continue
+                j += 1
+            for k in range(i, min(j, n)):
+                if out[k] != '\n':
+                    out[k] = ' '
+            i = j; continue
+        i += 1
+    return ''.join(out)
+
+
+# ------------------------------------------------------------------ R8 公开面登记
+
+# 只认带 pub 的 fn（含 pub(crate) 以外的所有形式：pub const fn / pub async fn /
+# pub unsafe fn / pub extern "C" fn）；pub(crate) fn 不算公开面。
+PUB_FN_RE = re.compile(
+    r'\bpub(?:\s*\([^)]*\))?\s+'
+    r'(?:(?:const|async|unsafe|extern\s+"[^"]*")\s+)*'
+    r'fn\s+([A-Za-z_][A-Za-z0-9_]*)')
+IMPL_HEAD_RE = re.compile(r'^[ \t]*(?:pub(?:\([^)]*\))?\s+)?impl\b(.*)$')
+
+# §26 模块 → 该模块管的文件前缀（crate/相对 src 的路径）。
+# 只影响 api-surface.txt 第 3 列（契约/非契约），**不参与红/绿判定**。
+CONTRACT_MODULE_PREFIX = {
+    "geom": ["matia-core/geom.rs"],
+    "doc": ["matia-core/doc/"],
+    "line": ["matia-core/line/"],
+    "layout": ["matia-core/layout.rs"],
+    "outline": ["matia-core/outline.rs"],
+    "font": ["matia-core/font/"],
+    "render": ["matia-core/render/"],
+    "presenter": ["matia-presenter/"],
+    "ffi": ["matia-ffi/"],
+}
+
+# §26 写 `advance_pt`、代码里叫 `advance`（docs/dev/api-narrowing-plan.md §1.4 已登记该不一致）
+CONTRACT_ALIASES = {"advance": "advance_pt"}
+
+
+def surface_key(path: str):
+    """crates/matia-core/src/render/pdf.rs → matia-core/render/pdf.rs；不在 src/ 下返回 None。"""
+    p = path.replace(os.sep, "/")
+    idx = p.rfind("/src/")
+    if idx < 0:
+        return None
+    crate = p[:idx].split("/")[-1]
+    return f"{crate}/{p[idx + len('/src/'):]}"
+
+
+def impl_scopes(body: str) -> dict:
+    """行号 → 该行所在的顶层 impl 类型名（近似，仅供第 3 列判定契约类型）。"""
+    out, depth, cur = {}, 0, None
+    for idx, line in enumerate(body.splitlines(), 1):
+        if depth == 0:
+            m = IMPL_HEAD_RE.match(line)
+            if m:
+                rest = m.group(1)
+                if " for " in rest:
+                    rest = rest.split(" for ", 1)[1]
+                ids = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", rest)
+                if ids:
+                    cur = ids[-1]
+        out[idx] = cur
+        depth += line.count("{") - line.count("}")
+        if cur and depth <= 0:
+            cur = None
+    return out
+
+
+def scan_pub_fns(src_dir: str = SOURCE_ROOT):
+    """扫描 src_dir 下所有 .rs（跳过 #[cfg(test)] 块），返回 (计数, 首个声明位置)。"""
+    found = collections.Counter()
+    where = {}
+    for f in sorted(glob.glob(os.path.join(src_dir, "**", "*.rs"), recursive=True)):
+        key = surface_key(f)
+        if key is None:
+            continue
+        raw = open(f, encoding="utf-8").read()
+        body = strip_cfg_test(strip_noise(raw))
+        scopes = impl_scopes(body)
+        for m in PUB_FN_RE.finditer(body):
+            ln = body.count("\n", 0, m.start()) + 1
+            k = (key, m.group(1))
+            found[k] += 1
+            where.setdefault(k, (f, ln, scopes.get(ln)))
+    return found, where
+
+
+def load_contract():
+    """解析开发文档 §26 模块契约表 → {模块: {反引号里的承诺标识符}}；解析不了返回 None。"""
+    try:
+        text = open(CONTRACT_DOC, encoding="utf-8").read()
+    except OSError:
+        return None
+    m = re.search(r"^##\s*26\..*?$(.*?)^##\s*27\.", text, re.S | re.M)
+    if not m:
+        return None
+    rows = {}
+    for line in m.group(1).splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 2 or "对外承诺" in cells[1]:
+            continue
+        if set(cells[0]) <= set("- "):
+            continue
+        mods = [x for x in re.split(r"[/、,]", cells[0].replace("`", "")) if x]
+        toks = set(re.findall(r"`([^`]+)`", cells[1]))
+        for mod in mods:
+            rows.setdefault(mod.strip(), set()).update(toks)
+    return rows or None
+
+
+def is_contract(key: str, name: str, impl_type, contract) -> bool:
+    """是否 §26 表内。判据（宽 → 窄，见 docs/dev/api-narrowing-plan.md §1.2）：
+    ① 名字与 §26 行内反引号标识符逐字相同（含 from_* / break_paragraph* / undo_* / matia_* 这类通配）；
+    ② 名字是 §26 承诺类型的关联函数（"类型是承诺的，类型的主要方法就是承诺的"）；
+    ③ 已登记的名字别名（advance ↔ advance_pt）。
+    """
+    if not contract:
+        return False
+    mods = [m for m, prefixes in CONTRACT_MODULE_PREFIX.items()
+            if m in contract and any(key.startswith(p) for p in prefixes)]
+    if not mods:
+        return False
+    toks = set()
+    for m in mods:
+        toks |= contract[m]
+    cand = {name}
+    if name in CONTRACT_ALIASES:
+        cand.add(CONTRACT_ALIASES[name])
+    if cand & toks:
+        return True
+    for t in toks:
+        if "*" in t and any(fnmatch.fnmatchcase(c, t) for c in cand):
+            return True
+    if impl_type and impl_type in toks:
+        return True
+    return False
+
+
+SURFACE_HEADER = """\
+# tools/api-surface.txt —— 公开面登记表（G2b R8 的基线，门禁读它判"新增"）
+#
+# 列格式（TAB 分隔，固定 3 列；# 开头为注释）：
+#   crate/文件 <TAB> pub fn 名 <TAB> 契约|非契约
+#
+# 第 1 列：<crate>/<相对 src 的路径>，如 matia-core/render/pdf.rs
+# 第 2 列：pub fn 的函数名（pub(crate) fn 不进表；#[cfg(test)] 块不进表）
+# 第 3 列：是否在开发文档 §26 模块契约表内。**仅提示，不参与红/绿判定**；
+#          由脚本从 §26 反引号承诺项 + 承诺类型推导，改契约请改 §26（唯一事实源）。
+#
+# 生成：python3 tools/check-code-rules.py --gen-api-surface
+# 规则：本表之外的 pub fn 出现（即"新增"）→ R8 红，提示登记 + CHANGELOG（STD-A04/A05）。
+# 流程：改代码 → 跑 --gen-api-surface → `git diff tools/api-surface.txt` 就是公开面变更证据
+#       → CHANGELOG.md 的 Changed/Added 写一段 → 一起提交。
+# 注意：从本表消失（降级 pub(crate)/删除）不算红，只打提示——因为 §32 R1 的收窄
+#       工作（docs/dev/api-narrowing-plan.md S2–S8）正在把 pub fn 一批批降级。
+#
+# 条目数：{count}
+# 按 crate：{per_crate}
+"""
+
+
+def gen_api_surface(out_path: str = None) -> int:
+    out_path = out_path or ARGS.api_surface
+    contract = load_contract()
+    if contract is None:
+        print(f"❌ 读不到 §26 契约表（{CONTRACT_DOC}），拒绝生成第 3 列")
+        return 1
+    found, where = scan_pub_fns(ARGS.src_dir)
+    if not found:
+        print(f"❌ 在 {ARGS.src_dir} 下没有扫到任何 pub fn，检查 --src-dir")
+        return 1
+    per_crate = collections.Counter()
+    rows, n_contract = [], 0
+    for key, name in sorted(found):
+        crate = key.split("/", 1)[0]
+        per_crate[crate] += 1
+        impl_type = where[(key, name)][2]
+        flag = "契约" if is_contract(key, name, impl_type, contract) else "非契约"
+        n_contract += flag == "契约"
+        rows.append(f"{key}\t{name}\t{flag}")
+    total = len(rows)
+    header = SURFACE_HEADER.format(
+        count=f"{total}（其中契约 {n_contract}，非契约 {total - n_contract}）",
+        per_crate=" / ".join(f"{c} {n}" for c, n in sorted(per_crate.items())))
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as fh:
+        fh.write(header)
+        fh.write("\n".join(rows) + "\n")
+    print(f"✅ 已写入 {out_path}：{total} 个 pub fn（契约 {n_contract} / 非契约 {total - n_contract}）")
+    for c, n in sorted(per_crate.items()):
+        print(f"   {c:<18} {n}")
+    return 0
+
+
+if ARGS.gen_api_surface:
+    sys.exit(gen_api_surface())
+
+fails = []
+infos = []
 
 # R1
 for f in glob.glob("crates/matia-core/src/line/**/*.rs", recursive=True) + \
@@ -102,7 +395,56 @@ for crate in ["matia-core", "matia-presenter", "matia-cli", "matia-i18n"]:
     if "#![deny(unsafe_code)]" not in src:
         fails.append(f"R5 {f} 缺少 #![deny(unsafe_code)]")
 
+# R8：新增 pub fn 必须登记公开面
+#   —— 规范里的 R7 是死代码门（tools/check-dead-code.py），本脚本编号跳过 R7 用 R8。
+#   判据：当前 crates/*/src/**/*.rs 的 pub fn 多重集 − tools/api-surface.txt 的多重集。
+#        差集非空（=新增）即红；反向差集（=删除/降级）只提示，因为 §32 R1 收窄工作在途。
+surface_path = ARGS.api_surface
+pub_found, pub_where = scan_pub_fns(ARGS.src_dir)
+registered = collections.Counter()
+if os.path.exists(surface_path):
+    for ln, line in enumerate(open(surface_path, encoding="utf-8"), 1):
+        s = line.rstrip("\n")
+        if not s.strip() or s.lstrip().startswith("#"):
+            continue
+        cols = s.split("\t")
+        if len(cols) < 2 or not cols[0].strip() or not cols[1].strip():
+            fails.append(f"R8 {surface_path}:{ln} 行格式错"
+                         f"（应为 crate/文件<TAB>pub fn 名<TAB>契约|非契约）")
+            continue
+        registered[(cols[0].strip(), cols[1].strip())] += 1
+else:
+    fails.append(f"R8 缺少公开面基线 {surface_path}"
+                 f"（先跑 python3 tools/check-code-rules.py --gen-api-surface 并提交）")
+
+added = pub_found - registered
+stale = registered - pub_found
+if not pub_found:
+    fails.append(f"R8 在 {ARGS.src_dir} 下没有扫到任何 pub fn"
+                 f"（扫描根写错？空扫描会让 R8 永远绿）")
+for key, name in sorted(added):
+    f, ln, _ = pub_where[(key, name)]
+    fails.append(
+        f"R8 {f}:{ln} 新增 pub fn {name}（{key}）未在 {surface_path} 登记："
+        f"公开面变更需登记（跑 --gen-api-surface，把 {surface_path} 的 diff 一起提交）"
+        f" + 写进 CHANGELOG.md（STD-A04/A05）")
+if stale:
+    shown = sorted(stale)[:3]
+    infos.append(
+        f"R8 公开面：{len(stale)} 项已登记但代码里没有（降级/改名/删除）——"
+        f"不算违规；收窄完成后跑 --gen-api-surface 刷新基线。例："
+        + "、".join(f"{k}:{n}" for k, n in shown)
+        + ("…" if len(stale) > len(shown) else ""))
+
+per_crate = collections.Counter(k.split("/", 1)[0] for k, _ in registered)
+stat = (f"R8 公开面：{sum(pub_found.values())} 个 pub fn，已登记 {sum(registered.values())}，"
+        f"新增 {sum(added.values())}，陈旧 {sum(stale.values())}（"
+        + " / ".join(f"{c} {n}" for c, n in sorted(per_crate.items())) + "）")
+
 print(f"静态规则检查：{'通过' if not fails else str(len(fails)) + ' 项违规'}")
+print("  " + stat)
 for x in fails:
     print("  ❌", x)
+for x in infos:
+    print("  ℹ", x)
 sys.exit(1 if fails else 0)

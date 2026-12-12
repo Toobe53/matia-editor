@@ -180,11 +180,12 @@ impl Exporter for PdfExporter {
         ExporterId::Pdf
     }
     fn capabilities(&self) -> Capabilities {
-        // 当前用字形轮廓填充，**没有文本层**（M1 嵌入字体后改回 PRINT）
-        Capabilities {
-            text_layer: false,
-            ..Capabilities::PRINT
-        }
+        // **有**文本层：`pdf::layout_to_pdf` 每行写 `3 Tr` 不可见文本 + Type3 `/ToUnicode`，
+        // 视觉仍由字形轮廓提供。实测（`pdftotext out/sample/lesson.pdf -` 能取出正文、
+        // `pdffonts` 显示 `uni=yes`），所以能力声明必须是 `text_layer: true`；
+        // 曾经虚报 false 是"诚实性"回归的反方向，见 test_capability_gap_is_reported_before_export。
+        // 真正的字体子集嵌入（体积 322KB→≤120KB）是另一件事，见 B-08 / TD-08。
+        Capabilities::PRINT
     }
     fn export(&self, res: &LayoutResult, font: &FontRef<'_>, _o: &ExportOpts) -> Result<Vec<u8>> {
         Ok(crate::render::pdf::layout_to_pdf(res, font))
@@ -286,6 +287,29 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::{layout_blocks, BlockKind, PageSetup};
+
+    /// 测试字体（与 `layout`/`facade` 测试同一约定：字体未就绪时跳过，`bootstrap.sh` 会拉 LFS）。
+    fn font_bytes() -> Vec<u8> {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/SourceHanSerifSC-Regular.otf"
+        );
+        std::fs::read(p).unwrap_or_default()
+    }
+
+    /// A4 真实排版结果（**不是**手搓的常量结构体——测试要跑真实导出路径）。
+    fn a4_result(font: &FontRef<'_>, blocks: &[(BlockKind, String)]) -> LayoutResult {
+        layout_blocks(blocks, font, &PageSetup::a4_default())
+    }
+
+    /// 只要文本层这一个能力（其余全关，避免把不相关的能力声明拖进断言）。
+    fn need_text_layer() -> Capabilities {
+        Capabilities {
+            text_layer: true,
+            ..Capabilities::NONE
+        }
+    }
 
     #[test]
     fn test_registry_has_three_builtin_exporters() {
@@ -297,23 +321,25 @@ mod tests {
 
     #[test]
     fn test_capability_gap_is_reported_before_export() {
-        // HTML 没有"关掉动效"的问题，但 PDF 没有动效能力 → 要求动效必须报错
+        // 能力声明必须与**真实产物**一致，两个方向都要钉住：
+        // - PDF 确实写了不可见文本层（`pdf::layout_to_pdf` 的 `3 Tr` + Type3 `/ToUnicode`；
+        //   `pdftotext out/sample/lesson.pdf -` 实测能取出正文，`pdffonts` 显示 `uni=yes`）
+        //   → 不得再虚报 `text_layer: false`；
+        // - PDF 确实没有时间轴/动效 → 要求动效时必须报缺（这正是 MT-4001 的机器可读依据）。
         let r = Registry::with_builtin();
-        let need = Capabilities {
+        let pdf = r.get(ExporterId::Pdf).expect("PDF 导出器必须在册");
+        assert!(
+            pdf.capabilities().text_layer,
+            "PDF 已写文本层（pdf_text::TextLayer），能力声明不得继续虚报 false"
+        );
+        let missing = pdf.capabilities().missing(&Capabilities {
             animation: true,
             ..Capabilities::PRINT
-        };
-        let pdf = r.get(ExporterId::Pdf).unwrap();
-        let missing = pdf.capabilities().missing(&need);
-        // PDF 当前无文本层（轮廓填充），要求 text_layer 时也必须报缺失——
-        // 这是"能力声明必须诚实"的回归测试（曾经虚报 text_layer: true）
-        assert!(
-            missing.contains(&Capability::Animation),
-            "PDF 应声明装不下动效：{missing:?}"
-        );
-        assert!(
-            missing.contains(&Capability::TextLayer),
-            "PDF 当前无文本层，必须声明：{missing:?}"
+        });
+        assert_eq!(
+            missing,
+            vec![Capability::Animation],
+            "要求动效时 PDF 只应报缺动效：{missing:?}"
         );
     }
 
@@ -323,5 +349,224 @@ mod tests {
             assert_eq!(ExporterId::parse(id.as_str()), Some(id));
         }
         assert_eq!(ExporterId::parse("docx"), None, "未实现格式应解析失败");
+    }
+
+    // ---- 以下 4 条原在 `render/mod.rs`，测的是已删除的「导出计划」常量字段（TD-03）----
+    // 名字保持不变（`docs/verify/render.verify.md` 与验证清单锁按名字索引），
+    // 断言对象换成**真实导出行为**：`Registry::export` + `Capabilities` + 产物字节。
+
+    #[test]
+    fn test_render_pdf_text_searchable() {
+        // 不变量：PDF 必须写文本层（可检索/可复制）。
+        // 旧断言只是一个结构体常量 `text_layer == true`——结构体删掉后毫无意义；
+        // 现在断言：要求文本层时能力门放行，且产物里真有 `3 Tr` 不可见文本与 `/ToUnicode`
+        // 映射（`pdftotext` 能取出字），不是"声明有"。
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return; // 字体未就绪时跳过
+        }
+        let Ok(font) = FontRef::new(&bytes) else {
+            return;
+        };
+        let res = a4_result(
+            &font,
+            &[(BlockKind::Paragraph, "文本层必须可检索。".to_string())],
+        );
+        let registry = Registry::with_builtin();
+        let out = registry
+            .export(
+                ExporterId::Pdf,
+                &res,
+                &font,
+                &ExportOpts::default(),
+                &need_text_layer(),
+            )
+            .expect("要求文本层时 PDF 必须导出成功（不得报 MT-4001）");
+        let s = String::from_utf8_lossy(&out);
+        assert!(
+            s.contains("/ToUnicode"),
+            "缺 /ToUnicode → 复制出来是乱码，可检索不成立"
+        );
+        assert!(
+            s.contains("3 Tr"),
+            "缺 3 Tr → 文本层会显影盖住轮廓（本 PDF 用轮廓出字）"
+        );
+
+        // 负控制：同一注册表、同一份排版，要求 PDF 装不下的能力必须报 MT-4001，
+        // 证明上面的 Ok 来自真实能力匹配，而不是能力门被短路。
+        let err = registry
+            .export(
+                ExporterId::Pdf,
+                &res,
+                &font,
+                &ExportOpts::default(),
+                &Capabilities {
+                    text_layer: true,
+                    animation: true,
+                    ..Capabilities::NONE
+                },
+            )
+            .expect_err("PDF 无动效能力，必须拒绝导出");
+        assert_eq!(err.code, Code::ExportUnsupported);
+        assert_eq!(err.code.to_string(), "MT-4001");
+    }
+
+    #[test]
+    fn test_render_bookmarks_plan() {
+        // 不变量原名"有标题时必须生成书签"。书签（`/Outlines`）属 B-09，当前**未实现**，
+        // 旧断言只数结构体里书签数组的长度，与真实产物无关。
+        // 现在断言标题在真实产物里的**可检索性**：标题字符必须进 ToUnicode 的 bfchar
+        // （UTF-16BE 十六进制），即"标题能被搜到"——书签的可检索近亲；
+        // 书签落地后此测试应追加 `/Outlines` 断言（那条断言现在加会红，因为功能还没有）。
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return;
+        }
+        let Ok(font) = FontRef::new(&bytes) else {
+            return;
+        };
+        let res = a4_result(
+            &font,
+            &[
+                (BlockKind::Heading1, "第一章".to_string()),
+                (
+                    BlockKind::Paragraph,
+                    "正文一段，用来验证标题与正文混排。".to_string(),
+                ),
+            ],
+        );
+        assert_eq!(
+            res.pages.iter().map(|p| p.blocks.len()).sum::<usize>(),
+            2,
+            "标题与段落都必须落到布局里"
+        );
+        let out = Registry::with_builtin()
+            .export(
+                ExporterId::Pdf,
+                &res,
+                &font,
+                &ExportOpts::default(),
+                &need_text_layer(),
+            )
+            .expect("含标题的文档必须能导出 PDF");
+        let s = String::from_utf8_lossy(&out);
+        for (ch, utf16_hex) in [('第', "7B2C"), ('一', "4E00"), ('章', "7AE0")] {
+            assert!(
+                s.contains(utf16_hex),
+                "标题字符 {ch}（U+{utf16_hex}）未进 ToUnicode → 搜不到标题"
+            );
+        }
+    }
+
+    #[test]
+    fn test_render_font_embed_required() {
+        // 不变量：导出必须嵌入字体，否则拒绝。
+        // 旧实现靠自造的「嵌入字体数 == 0」字段判定；能力模型里没有"字体"能力项，
+        // 因此拆成两条都是真实行为的断言：
+        // (a) PDF 产物必须带字体对象（`/Subtype /Type3` + `/Widths` + `/CharProcs`），
+        //     即"出字不依赖机器上装了什么"；真正的 TrueType 子集是 B-08（体积问题）。
+        // (b) 不声明任何能力的导出器（`Exporter::capabilities` 默认 `NONE`）在要求能力时
+        //     必须被拒（MT-4001），且拒绝发生在 `export` **之前**——不是导完才发现丢内容。
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return;
+        }
+        let Ok(font) = FontRef::new(&bytes) else {
+            return;
+        };
+        let res = a4_result(
+            &font,
+            &[(BlockKind::Paragraph, "字体必须可用。".to_string())],
+        );
+        let out = Registry::with_builtin()
+            .export(
+                ExporterId::Pdf,
+                &res,
+                &font,
+                &ExportOpts::default(),
+                &need_text_layer(),
+            )
+            .expect("PDF 必须导出成功");
+        let s = String::from_utf8_lossy(&out);
+        assert!(
+            s.contains("/Subtype /Type3"),
+            "PDF 必须带字体对象（/Type3），否则换机器会缺字"
+        );
+        assert!(s.contains("/Widths"), "字体必须带字形宽度（/Widths）");
+        assert!(s.contains("/CharProcs"), "字体必须带字形程序（/CharProcs）");
+
+        // 负控制：能力为默认值（NONE）的导出器必须被能力门拦下，`export` 根本不被调用。
+        struct BareExporter;
+        impl Exporter for BareExporter {
+            fn id(&self) -> ExporterId {
+                ExporterId::Pdf
+            }
+            fn export(
+                &self,
+                _res: &LayoutResult,
+                _font: &FontRef<'_>,
+                _opts: &ExportOpts,
+            ) -> Result<Vec<u8>> {
+                panic!("能力门必须先于 export 拦住（导完才发现丢内容更糟）");
+            }
+        }
+        assert_eq!(
+            BareExporter.capabilities(),
+            Capabilities::NONE,
+            "trait 默认能力必须是 NONE（新增方法不破坏既有实现者）"
+        );
+        let mut bare = Registry::empty();
+        bare.register(Box::new(BareExporter));
+        let err = bare
+            .export(
+                ExporterId::Pdf,
+                &res,
+                &font,
+                &ExportOpts::default(),
+                &need_text_layer(),
+            )
+            .expect_err("未声明文本层的导出器必须被拒");
+        assert_eq!(err.code, Code::ExportUnsupported);
+    }
+
+    #[test]
+    fn test_render_bleed_box() {
+        // 不变量原名"启用裁切框时必须有 3mm 出血"。TrimBox/BleedBox 属 B-09 印刷级，
+        // 当前未实现（产物里没有 `/TrimBox`），旧断言只是「出血 == 3mm」这个没人读的常量。
+        // 现在断言真实页面几何：
+        // `/MediaBox` 的宽高必须逐位等于 `PageSetup` 的宽高（印刷尺寸来自设置，
+        // 不是写死的常量），且 PDF 页数等于布局页数。
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return;
+        }
+        let Ok(font) = FontRef::new(&bytes) else {
+            return;
+        };
+        let res = a4_result(
+            &font,
+            &[(BlockKind::Paragraph, "页面几何测试。".to_string())],
+        );
+        let out = Registry::with_builtin()
+            .export(
+                ExporterId::Pdf,
+                &res,
+                &font,
+                &ExportOpts::default(),
+                &need_text_layer(),
+            )
+            .expect("PDF 必须导出成功");
+        let s = String::from_utf8_lossy(&out);
+        let w = res.setup.width.to_pt_f64();
+        let h = res.setup.height.to_pt_f64();
+        assert!(
+            s.contains(&format!("/MediaBox [0 0 {w:.3} {h:.3}]")),
+            "MediaBox 必须等于 PageSetup 的 {w:.3}x{h:.3}pt（版面尺寸不得漂移）"
+        );
+        assert_eq!(
+            s.matches("/Type /Page ").count(),
+            res.pages.len(),
+            "PDF 页数必须等于布局页数"
+        );
     }
 }

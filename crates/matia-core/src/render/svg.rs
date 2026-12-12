@@ -2,7 +2,7 @@
 //! 页面 → SVG（字形为路径，含 `data-block` 以便动效层定位）。
 #![deny(missing_docs)]
 
-use crate::layout::{LayoutResult, Page};
+use crate::layout::LayoutResult;
 use crate::outline::to_svg_path;
 use skrifa::FontRef;
 
@@ -112,12 +112,4 @@ fn page_body(res: &LayoutResult, page_idx: usize, font: &FontRef<'_>) -> String 
     }
     let _ = h;
     out
-}
-
-/// 把 `Page` 里的字形数统计出来（冒烟用）。
-pub fn count_glyphs(page: &Page) -> usize {
-    page.blocks
-        .iter()
-        .map(|b| b.lines.iter().map(|l| l.glyphs.len()).sum::<usize>())
-        .sum()
 }

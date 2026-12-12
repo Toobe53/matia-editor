@@ -1,0 +1,134 @@
+# tools/api-surface.txt —— 公开面登记表（G2b R8 的基线，门禁读它判"新增"）
+#
+# 列格式（TAB 分隔，固定 3 列；# 开头为注释）：
+#   crate/文件 <TAB> pub fn 名 <TAB> 契约|非契约
+#
+# 第 1 列：<crate>/<相对 src 的路径>，如 matia-core/render/pdf.rs
+# 第 2 列：pub fn 的函数名（pub(crate) fn 不进表；#[cfg(test)] 块不进表）
+# 第 3 列：是否在开发文档 §26 模块契约表内。**仅提示，不参与红/绿判定**；
+#          由脚本从 §26 反引号承诺项 + 承诺类型推导，改契约请改 §26（唯一事实源）。
+#
+# 生成：python3 tools/check-code-rules.py --gen-api-surface
+# 规则：本表之外的 pub fn 出现（即"新增"）→ R8 红，提示登记 + CHANGELOG（STD-A04/A05）。
+# 流程：改代码 → 跑 --gen-api-surface → `git diff tools/api-surface.txt` 就是公开面变更证据
+#       → CHANGELOG.md 的 Changed/Added 写一段 → 一起提交。
+# 注意：从本表消失（降级 pub(crate)/删除）不算红，只打提示——因为 §32 R1 的收窄
+#       工作（docs/dev/api-narrowing-plan.md S2–S8）正在把 pub fn 一批批降级。
+#
+# 条目数：115（其中契约 42，非契约 73）
+# 按 crate：matia-cli 3 / matia-core 87 / matia-ffi 7 / matia-i18n 2 / matia-presenter 16
+matia-cli/pdfwrite.rs	one_page_pdf	非契约
+matia-cli/pdfwrite.rs	sanitize_ascii	非契约
+matia-cli/zipread.rs	read_entry	非契约
+matia-core/budget.rs	check	非契约
+matia-core/doc/mod.rs	from_canonical	契约
+matia-core/doc/mod.rs	is_readable	契约
+matia-core/doc/mod.rs	to_canonical	契约
+matia-core/error.rs	category_key	非契约
+matia-core/error.rs	new	非契约
+matia-core/error.rs	number	非契约
+matia-core/font/mod.rs	classify	非契约
+matia-core/font/mod.rs	shape	非契约
+matia-core/font/mod.rs	split_runs	非契约
+matia-core/font/mod.rs	used_chars	非契约
+matia-core/geom.rs	abs	契约
+matia-core/geom.rs	from_em_per_mille	契约
+matia-core/geom.rs	from_milli	契约
+matia-core/geom.rs	from_mm	契约
+matia-core/geom.rs	from_pt	契约
+matia-core/geom.rs	milli	契约
+matia-core/geom.rs	to_pt_f64	契约
+matia-core/geom.rs	within_ratio	契约
+matia-core/layout.rs	a4_default	契约
+matia-core/layout.rs	content_height	契约
+matia-core/layout.rs	content_width	契约
+matia-core/layout.rs	first_baseline	非契约
+matia-core/layout.rs	layout	非契约
+matia-core/layout.rs	layout_blocks	契约
+matia-core/layout.rs	layout_blocks_at	非契约
+matia-core/layout.rs	layout_slides	契约
+matia-core/layout.rs	line_height	契约
+matia-core/layout.rs	line_pitch	非契约
+matia-core/layout.rs	page_point	契约
+matia-core/layout.rs	paragraphs_from_text	非契约
+matia-core/layout.rs	slide_16x9	契约
+matia-core/layout.rs	validate	契约
+matia-core/line/kp.rs	adjust	非契约
+matia-core/line/kp.rs	break_items	非契约
+matia-core/line/kp.rs	break_items_converged	非契约
+matia-core/line/kp.rs	emergency_breaks	非契约
+matia-core/line/kp.rs	line_metrics	非契约
+matia-core/line/kp.rs	line_start	非契约
+matia-core/line/mod.rs	between_gap	非契约
+matia-core/line/mod.rs	break_paragraph	契约
+matia-core/line/mod.rs	break_paragraph_with_tolerance	契约
+matia-core/line/mod.rs	compress_consecutive	非契约
+matia-core/line/mod.rs	is_han	非契约
+matia-core/line/mod.rs	is_head_forbidden	非契约
+matia-core/line/mod.rs	is_latin_or_digit	非契约
+matia-core/line/mod.rs	is_tail_forbidden	非契约
+matia-core/line/mod.rs	tokenize_items	非契约
+matia-core/outline.rs	advance	契约
+matia-core/outline.rs	glyph_for	契约
+matia-core/outline.rs	glyph_path	契约
+matia-core/outline.rs	to_pdf_ops	非契约
+matia-core/outline.rs	to_svg_path	非契约
+matia-core/outline.rs	vertical_metrics	非契约
+matia-core/page/mod.rs	balance_columns	非契约
+matia-core/page/mod.rs	baseline	非契约
+matia-core/page/mod.rs	float_area_ok	非契约
+matia-core/page/mod.rs	is_on_grid	非契约
+matia-core/page/mod.rs	lines_for	非契约
+matia-core/page/mod.rs	new	非契约
+matia-core/page/mod.rs	paginate	非契约
+matia-core/page/mod.rs	para_split_allowed	非契约
+matia-core/page/mod.rs	snap_up	非契约
+matia-core/page/mod.rs	table_split_allowed	非契约
+matia-core/render/html.rs	to_single_html	非契约
+matia-core/render/pdf.rs	layout_to_pdf	非契约
+matia-core/render/pdf_text.rs	char_procs	非契约
+matia-core/render/pdf_text.rs	glyphs	非契约
+matia-core/render/pdf_text.rs	intern	非契约
+matia-core/render/pdf_text.rs	is_empty	非契约
+matia-core/render/pdf_text.rs	new	非契约
+matia-core/render/pdf_text.rs	to_unicode_cmap	非契约
+matia-core/render/pdf_text.rs	widths_array	非契约
+matia-core/render/registry.rs	as_str	非契约
+matia-core/render/registry.rs	empty	契约
+matia-core/render/registry.rs	export	契约
+matia-core/render/registry.rs	get	契约
+matia-core/render/registry.rs	ids	契约
+matia-core/render/registry.rs	missing	契约
+matia-core/render/registry.rs	new	非契约
+matia-core/render/registry.rs	parse	非契约
+matia-core/render/registry.rs	register	契约
+matia-core/render/registry.rs	with_builtin	契约
+matia-core/render/svg.rs	all_pages_to_svg	非契约
+matia-core/render/svg.rs	page_to_svg	非契约
+matia-core/verify/mod.rs	rule_heading_style	非契约
+matia-core/verify/mod.rs	rule_ref_order	非契约
+matia-ffi/lib.rs	matia_acquire_frame	契约
+matia-ffi/lib.rs	matia_free	契约
+matia-ffi/lib.rs	matia_layout	契约
+matia-ffi/lib.rs	matia_open	契约
+matia-ffi/lib.rs	matia_present	契约
+matia-ffi/lib.rs	matia_release_frame	契约
+matia-ffi/lib.rs	matia_version	契约
+matia-i18n/lib.rs	is_rtl	非契约
+matia-i18n/lib.rs	t	非契约
+matia-presenter/commands.rs	registry	非契约
+matia-presenter/undo.rs	ai_bytes	非契约
+matia-presenter/undo.rs	ai_len	非契约
+matia-presenter/undo.rs	apply_patch	非契约
+matia-presenter/undo.rs	apply_txn	契约
+matia-presenter/undo.rs	bytes	非契约
+matia-presenter/undo.rs	from_diff	非契约
+matia-presenter/undo.rs	human_bytes	非契约
+matia-presenter/undo.rs	human_len	非契约
+matia-presenter/undo.rs	new	非契约
+matia-presenter/undo.rs	peek_ai	非契约
+matia-presenter/undo.rs	peek_human	非契约
+matia-presenter/undo.rs	push	非契约
+matia-presenter/undo.rs	redo_human	非契约
+matia-presenter/undo.rs	undo_ai	契约
+matia-presenter/undo.rs	undo_human	契约
