@@ -1,5 +1,6 @@
 # page 必须验证清单
 
+- [ ] **跨页块不留空片段 / 孤行 / 寡行**：首片段与末片段各不少于 2 行（test_fragments_have_no_widow_or_orphan）
 - [ ] 寡行阈值 0/1/2 三档行为正确（test_widow_levels）
 - [ ] 孤行阈值 0/1/2 三档行为正确（test_orphan_levels）
 - [ ] 跨页表格断点前后各 ≥ 2 行（test_table_span_min_rows）

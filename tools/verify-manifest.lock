@@ -43,6 +43,7 @@ test_ffi_version_not_empty	docs/verify/ffi.verify.md
 test_float_area_limit	docs/verify/page.verify.md
 test_font_missing_is_error	docs/verify/font.verify.md
 test_font_subset_covers_used_glyphs	docs/verify/font.verify.md
+test_fragments_have_no_widow_or_orphan	docs/verify/page.verify.md
 test_gate_g6_typeset_invariants	docs/verify/typeset.verify.md
 test_geom_em_per_mille	docs/verify/geom.verify.md
 test_geom_pt_mm_conversion	docs/verify/geom.verify.md
