@@ -40,6 +40,13 @@ matia-core/edit/doc_map.rs	caret_at	非契约
 matia-core/edit/doc_map.rs	key	非契约
 matia-core/edit/doc_map.rs	len	非契约
 matia-core/edit/doc_map.rs	node_ranges	非契约
+matia-core/edit/hit.rs	hit_test	非契约
+matia-core/edit/hit.rs	hit_test_doc	非契约
+matia-core/edit/hit.rs	hit_test_mapped	非契约
+matia-core/edit/mod.rs	from_raster	非契约
+matia-core/edit/mod.rs	layout_to_px	非契约
+matia-core/edit/mod.rs	px_to_layout	非契约
+matia-core/edit/mod.rs	zoom_permille	非契约
 matia-core/error.rs	category_key	非契约
 matia-core/error.rs	new	非契约
 matia-core/error.rs	number	非契约
