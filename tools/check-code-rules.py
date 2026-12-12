@@ -328,6 +328,32 @@ def gen_api_surface(out_path: str = None) -> int:
 if ARGS.gen_api_surface:
     sys.exit(gen_api_surface())
 
+# ---------------------------------------------------------------- R9
+def check_bash32_vars() -> list[str]:
+    """R9：`$VAR` 紧跟非 ASCII 时，macOS bash 3.2 会把中文并入变量名 → unbound。
+
+    `bash -n` 看不出来，跑起来才炸，且常崩在错误处理器里（用户拿不到可操作的提示）。
+    修法：写 `${VAR}`。
+    """
+    out = []
+    for f in glob.glob("**/*.sh", recursive=True):
+        if f.startswith("target/") or "archive/" in f:
+            continue
+        try:
+            text = open(f, encoding="utf-8", errors="ignore").read()
+        except OSError:
+            continue
+        for ln, line in enumerate(text.splitlines(), 1):
+            if line.lstrip().startswith("#"):
+                continue
+            for m in re.finditer(r"\$([A-Za-z_][A-Za-z0-9_]*)(?=[^\x00-\x7F])", line):
+                out.append(
+                    f"R9 {f}:{ln} `{m.group(0)}` 后紧跟非 ASCII，必须写 ${{{m.group(1)}}}"
+                    "（bash 3.2 会把中文并进变量名）"
+                )
+    return out
+
+
 fails = []
 infos = []
 
@@ -440,6 +466,8 @@ per_crate = collections.Counter(k.split("/", 1)[0] for k, _ in registered)
 stat = (f"R8 公开面：{sum(pub_found.values())} 个 pub fn，已登记 {sum(registered.values())}，"
         f"新增 {sum(added.values())}，陈旧 {sum(stale.values())}（"
         + " / ".join(f"{c} {n}" for c, n in sorted(per_crate.items())) + "）")
+
+fails.extend(check_bash32_vars())
 
 print(f"静态规则检查：{'通过' if not fails else str(len(fails)) + ' 项违规'}")
 print("  " + stat)
