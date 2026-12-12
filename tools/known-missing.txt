@@ -18,6 +18,3 @@ test_figure_list_matches_figures_and_pages	TD-17	图目录未实现
 test_numbering_is_contiguous_per_chapter	TD-18	自动编号未实现（M1 第 5 项）
 test_crossref_has_no_dangling_targets	TD-18	交叉引用寻址方式未定
 test_crossref_text_tracks_renumbering	TD-18	依赖移动章的编辑 API
-test_pdf_outlines_count_matches_headings	TD-19	PDF 书签未实现（M1 第 6 项）
-test_pdf_outlines_nesting_matches_heading_levels	TD-19	同上
-test_pdf_outlines_dest_and_title_match_heading	TD-19	同上
