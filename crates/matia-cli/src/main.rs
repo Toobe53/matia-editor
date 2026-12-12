@@ -342,6 +342,7 @@ fn cmd_typeset(args: &[String]) -> ExitCode {
     let mut font_path = None;
     let mut outdir = "out".to_string();
     let mut size_pt = 10.5f64;
+    let mut deck = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -360,6 +361,10 @@ fn cmd_typeset(args: &[String]) -> ExitCode {
                     .unwrap_or(size_pt);
                 i += 2;
             }
+            "--deck" => {
+                deck = true;
+                i += 1;
+            }
             other => {
                 input.get_or_insert_with(|| other.to_string());
                 i += 1;
@@ -367,7 +372,9 @@ fn cmd_typeset(args: &[String]) -> ExitCode {
         }
     }
     let (Some(input), Some(font_path)) = (input, font_path) else {
-        eprintln!("用法：matia typeset <text.txt> --font <otf> [--outdir out] [--size 10.5]");
+        eprintln!(
+            "用法：matia typeset <text.txt> --font <otf> [--outdir out] [--size 10.5] [--deck]"
+        );
         return ExitCode::from(2);
     };
     let text = match std::fs::read_to_string(&input) {
@@ -392,10 +399,21 @@ fn cmd_typeset(args: &[String]) -> ExitCode {
         }
     };
 
-    let mut setup = matia_core::layout::PageSetup::a4_default();
-    setup.body_size = matia_core::geom::Length::from_milli((size_pt * 1000.0) as i32);
+    // 演示版：16:9 一块一屏；讲义版：A4 连续排
+    let mut setup = if deck {
+        matia_core::layout::PageSetup::slide_16x9()
+    } else {
+        matia_core::layout::PageSetup::a4_default()
+    };
+    if !deck {
+        setup.body_size = matia_core::geom::Length::from_milli((size_pt * 1000.0) as i32);
+    }
     let blocks = matia_core::layout::paragraphs_from_text(&text);
-    let res = matia_core::layout::layout_blocks(&blocks, &font, &setup);
+    let res = if deck {
+        matia_core::layout::layout_slides(&blocks, &font, &setup)
+    } else {
+        matia_core::layout::layout_blocks(&blocks, &font, &setup)
+    };
 
     std::fs::create_dir_all(&outdir).ok();
     let stem = std::path::Path::new(&input)
@@ -403,22 +421,38 @@ fn cmd_typeset(args: &[String]) -> ExitCode {
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "doc".into());
 
-    let pdf = matia_core::render::pdf::layout_to_pdf(&res, &font);
-    let html = matia_core::render::html::to_single_html(
-        &stem,
-        &res,
-        &font,
-        &matia_core::render::html::Timeline::default(),
-    );
-    let svg = matia_core::render::svg::all_pages_to_svg(&res, &font);
+    // 统一走导出器注册表（开发文档 §22：唯一扩展点）
+    let registry = matia_core::render::registry::Registry::with_builtin();
+    let opts = matia_core::render::registry::ExportOpts {
+        title: stem.clone(),
+    };
+    let need = matia_core::render::registry::Capabilities {
+        tables: false,
+        columns: false,
+        math: false,
+        floats: false,
+        text_layer: false,
+        animation: false,
+    };
+    let export = |id| -> Vec<u8> {
+        registry
+            .export(id, &res, &font, &opts, &need)
+            .unwrap_or_else(|e| {
+                eprintln!("导出 {} 失败：{e}", id.as_str());
+                Vec::new()
+            })
+    };
+    let pdf = export(matia_core::render::registry::ExporterId::Pdf);
+    let html = export(matia_core::render::registry::ExporterId::Html);
+    let svg = export(matia_core::render::registry::ExporterId::Svg);
 
     let p_pdf = format!("{outdir}/{stem}.pdf");
     let p_html = format!("{outdir}/{stem}.html");
     let p_svg = format!("{outdir}/{stem}.svg");
     let outs: [(&String, &[u8]); 3] = [
         (&p_pdf, pdf.as_slice()),
-        (&p_html, html.as_bytes()),
-        (&p_svg, svg.as_bytes()),
+        (&p_html, html.as_slice()),
+        (&p_svg, svg.as_slice()),
     ];
     for (path, data) in outs {
         if let Err(e) = std::fs::write(path, data) {

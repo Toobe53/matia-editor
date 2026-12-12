@@ -5,6 +5,11 @@
 ## [Unreleased]
 
 ### Added
+- **统一错误模型** `error.rs`：MT-1xxx…5xxx 编号，只增不改，`detail` 不含文档内容
+- **性能预算** `budget.rs`：5 项绝对上限（100 页 3s / 单页 30ms / 单段 1ms / 增量 16ms / 导出 10s）
+- **导出器注册表** `render::registry`：`Exporter` trait + `Capabilities`，能力缺口在导出前报错
+- **演示版排版** `layout_slides`：一块一屏，`matia typeset --deck` 出 960×540pt 6 页
+- 开发文档升 **v1.3**：§26 模块契约表 / §27 扩展点 / §28 错误码 / §29 性能预算 / §30 版本矩阵 / §31 增量重排 / §32 接口稳定性
 - **四类输出契约**（`docs/dev/output-matrix.md`）：演示 `.mdeck` / 文档 / 表格数据 `.xlsx`+`.csv` / 交互层
 - **ADR-0016**：`.mdeck` 是单向发布包（source.json 哈希绑定），不是第二种可编辑源
 - **坐标契约**（`docs/dev/coordinate-contract.md`）+ `layout::page_point()`，G2b 新增 R6 规则

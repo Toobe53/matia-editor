@@ -112,18 +112,27 @@ pub struct Block {
     pub top: Length,
 }
 
-/// 演示版分区：**一块一屏**（`docs/dev/dual-layout.md` §3）。
+/// 演示版排版：**一块一屏**（`docs/dev/dual-layout.md` §3）。
 ///
-/// 骨架版只返回块序列（每块独占一屏）；真实排版在 M1 接 `layout_blocks` + slide 分页。
-pub fn layout_blocks_slides(blocks: &[(BlockKind, String)]) -> Vec<Block> {
-    blocks
-        .iter()
-        .map(|(k, _t)| Block {
-            kind: *k,
-            lines: Vec::new(),
-            top: Length::ZERO,
-        })
-        .collect()
+/// 每个块独立排入一屏；块高于版心时按行拆分到连续多屏（唯一例外）。
+pub fn layout_slides(
+    blocks: &[(BlockKind, String)],
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+) -> LayoutResult {
+    let mut pages = Vec::with_capacity(blocks.len());
+    let mut glyph_count = 0usize;
+    for b in blocks {
+        // 逐块单独排版：一个块 = 一个 Page（超高块会自然分成多页）
+        let one = layout_blocks(std::slice::from_ref(b), font, setup);
+        glyph_count += one.glyph_count;
+        pages.extend(one.pages);
+    }
+    LayoutResult {
+        setup: *setup,
+        pages,
+        glyph_count,
+    }
 }
 
 /// **坐标契约（docs/dev/coordinate-contract.md）**
@@ -414,22 +423,50 @@ mod tests {
         );
     }
 
+    fn font_bytes() -> Vec<u8> {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/SourceHanSerifSC-Regular.otf"
+        );
+        std::fs::read(p).unwrap_or_default()
+    }
+
     #[test]
     fn test_slide_one_block_per_page() {
-        let text = "# 标题\n\n第一段内容。\n\n第二段内容。";
-        let blocks = paragraphs_from_text(text);
-        let res_layout = layout_blocks_slides(&blocks);
-        assert_eq!(res_layout.len(), blocks.len(), "演示版应一块一屏");
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return; // 字体未就绪时跳过（bootstrap.sh 会拉）
+        }
+        let font = skrifa::FontRef::new(&bytes).expect("字体");
+        let blocks = paragraphs_from_text("# 标题\n\n第一段内容。\n\n第二段内容。");
+        let deck = layout_slides(&blocks, &font, &PageSetup::slide_16x9());
+        assert_eq!(deck.pages.len(), blocks.len(), "演示版应一块一屏");
+        for p in &deck.pages {
+            assert_eq!(p.blocks.len(), 1, "每页恰好一个块");
+        }
     }
 
     #[test]
     fn test_dual_layout_block_sequence_identical() {
-        let text = "# 标题\n\n第一段内容。\n\n第二段内容。";
-        let blocks = paragraphs_from_text(text);
-        let handout = layout_blocks_slides(&blocks);
-        assert_eq!(handout.len(), 3);
-        // 两版块序列一致（内容相同，只是页面参数不同）
-        assert_eq!(handout[0].kind, BlockKind::Heading1);
-        assert_eq!(handout[1].kind, BlockKind::Paragraph);
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return;
+        }
+        let font = skrifa::FontRef::new(&bytes).expect("字体");
+        let blocks = paragraphs_from_text("# 标题\n\n第一段内容。\n\n第二段内容。");
+        let deck = layout_slides(&blocks, &font, &PageSetup::slide_16x9());
+        let handout = layout_blocks(&blocks, &font, &PageSetup::a4_default());
+        // 块序列一致：三块三类，顺序相同（行断点允许不同）
+        let deck_kinds: Vec<_> = deck
+            .pages
+            .iter()
+            .flat_map(|p| p.blocks.iter().map(|b| b.kind))
+            .collect();
+        let hand_kinds: Vec<_> = handout
+            .pages
+            .iter()
+            .flat_map(|p| p.blocks.iter().map(|b| b.kind))
+            .collect();
+        assert_eq!(deck_kinds, hand_kinds, "两版块类型序列必须一致");
     }
 }

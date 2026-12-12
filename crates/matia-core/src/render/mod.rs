@@ -6,6 +6,8 @@
 pub mod html;
 /// 多页 PDF 写出（字形轮廓）。
 pub mod pdf;
+/// 导出器注册表（唯一扩展点）。
+pub mod registry;
 pub mod svg;
 
 use crate::geom::Length;

@@ -9,6 +9,7 @@
 
 | 版本 | 变更 | 依据 |
 |---|---|---|
+| v1.3 | 增补 §26–§32（模块契约 / 扩展点 / 错误码 / 性能预算 / 版本矩阵 / 增量重排 / 接口稳定性） |
 | v1.2 | 增补 §21–§25（交付切片 / 导出器接口 / 布局两 pass / 契约测试 / 范围冻结）；来源 `docs/dev/architecture-review-2026-12.md` |
 | v1.1 | 架构审计后修正 18 条（〔ED18〕–〔ED35〕）：崩溃策略、面板输入、多窗口模型、三端一致性判据、差分测试范围、开源流程、覆盖率门形态、基线环境、性能门形态、排期缓冲、NAPI 所有权、移动端渲染、回归用例强制、真稿保密、符号归档、格式语料库、签名策略 | `Matia-架构审计记录.md` |
 | v1.0 | 首版（17 条决策 + 18 章） | — |
@@ -1245,7 +1246,137 @@ pass 2  block stacking : Vec<Box> → Page          （分页、孤行寡行、�
 
 ---
 
-## 26. 附录：模板
+## 26. 模块契约表（每个模块"对外承诺什么"）
+
+> 规则：**对外只承诺下表列出的东西**。其余一律 `pub(crate)`。
+> 任何新增公开函数视为**接口变更**，需走 §32 的接口稳定性流程。
+
+| 模块 | 对外承诺（类型 + 函数） | 不变量（不可违反） | 错误码段 | 禁止 |
+|---|---|---|---|---|
+| `geom` | `Length`（1/1000pt）、加减乘、`from_*` | 单位恒为 1/1000pt；无浮点 | — | 提供 `f64` 构造（除 `to_pt_f64` 只读） |
+| `doc` | `Tree`、`Node`、`to_canonical`/`from_canonical`、`is_readable` | 可读范围 = 当前-2；序列化幂等 | MT-1001…1004 | 静默丢字段 |
+| `line` | `tokenize`、`break_paragraph*`、`Break` | 断点落在合法位置；末行 parfillskip 豁免 | MT-2001 | f32/f64 |
+| `layout` | `PageSetup`、`layout_blocks`、`layout_slides`、`page_point` | 字形数守恒；坐标只经 `page_point` | MT-2002/2003 | 自己算设备坐标 |
+| `outline`/`font` | `glyph_path`、`advance_pt`、`glyph_for` | 同一字形两次取路径结果相同 | MT-3001…3003 | 引入 HarfBuzz 系 |
+| `render` | `Registry`、`Exporter`、`Capabilities` | 新格式只经注册表接入 | MT-4001/4002 | 直接暴露具体导出函数给 CLI |
+| `presenter` | 命令表、`undo_*`、`apply_txn` | 撤销后状态与文档一致 | — | 依赖 UI 类型 |
+| `ffi` | `matia_*` C ABI、`FrameView` | 句柄隔离；帧必须 release | — | 泄漏状态到全局 |
+
+---
+
+## 27. 扩展点规则（唯一接入点）
+
+**目标**：加一种东西时，**只改一个地方**。
+
+| 要加的东西 | 唯一接入点 | 允许改的文件 | 验收判据 |
+|---|---|---|---|
+| 一种导出格式 | `render::registry::Registry::with_builtin()` | `render/<新格式>.rs` + registry 一行 | 不改 `render/` 之外任何文件 |
+| 一种文档节点 | `doc::NodeKind` + `layout` 的组盒表 | `doc/mod.rs`、`layout.rs` | 节点 match 不散落（≤2 处） |
+| 一种语言 | `matia-i18n` 的 key 表 | `crates/matia-i18n/src` | 五语言 key 数一致 |
+| 一个平台壳 | `shells/<平台>` | 新目录 | core 零改动 |
+| 一条质量规则 | `tools/check-code-rules.py` | 该脚本 | G2b 输出含规则号 |
+
+**反例（当前状态需修正）**：节点类型 match 散落在 9 处（`doc`/`layout`/`presenter`/`cli`）。
+M4（两 pass）拆分时一并收敛到 **1 个转换表**。
+
+---
+
+## 28. 错误码规范
+
+**格式**：`MT-<类别><三位序号>`，如 `MT-1003`。实现见 `crates/matia-core/src/error.rs`。
+
+| 段 | 类别 | 已分配 | 典型场景 |
+|---|---|---|---|
+| 1xxx | 文档读写 | 1001 读不到 / 1002 格式错 / 1003 版本不支持 / 1004 容器损坏 | 打开文件失败 |
+| 2xxx | 排版 | 2001 无断点 / 2002 版心太矮 / 2003 块超页 | 窄栏排不下长词 |
+| 3xxx | 字体 | 3001 读不到 / 3002 缺表 / 3003 缺字形 | 换字体后缺字 |
+| 4xxx | 导出 | 4001 格式装不下 / 4002 写出失败 | 导出 PDF 时要求动效 |
+| 5xxx | 内部 | 5001 不变量破坏 | 属于 bug，必须提 issue |
+
+**三条规则**：
+
+1. 编号**只增不改**，`test_error_codes_are_stable_and_unique` 钉死已分配编号；
+2. `detail` 字段**不得含用户文档内容**（只放路径/字段名/数值）；
+3. 用户可见文案由 UI 按编号取（i18n key = `error.MT-1003`），core 不写中文。
+
+---
+
+## 29. 性能预算（超了算 bug）
+
+实现：`crates/matia-core/src/budget.rs`。**绝对阈值不随机器调整**（换机器不换阈值）。
+
+| 预算项 | 上限 | 测法 |
+|---|---|---|
+| `b1-100p-total` | 3,000 ms | 100 页 B1 全量排版 |
+| `page-layout` | 30 ms | 单页 |
+| `paragraph-break` | 1 ms | 单段断行 |
+| `incremental-relayout` | 16 ms | 改一字后按块重排（= 1 帧） |
+| `export-pdf` | 10,000 ms | 100 页导出 |
+
+**规则**：新增功能若使任一预算超限，**按 bug 处理**，不得改阈值了事（改阈值需改 PRD §23.1 并出 ADR）。
+
+---
+
+## 30. 版本矩阵与废弃策略
+
+| 对象 | 当前版本 | 可读/兼容范围 | 谁来管 | 升级路径 |
+|---|---|---|---|---|
+| `.mta` 文档 | `format_version = 3` | **3, 2, 1**（当前-2） | `doc::SUPPORTED_FORMAT` | v1→v2→v3 自动迁移，升级前写 `.mta.bak` |
+| `.mdeck` 发布包 | `deck_format_version`（未定，ADR-0016） | 当前-1 | `render` | 由 `.mta` 重建，不做就地升级 |
+| 模板 `.mtat` | 待定（M2） | 当前-1 | presenter | 同上 |
+| 公开 API（core） | 0.x 不承诺；1.0 起语义化 | **废弃后保留 2 个 minor** | `CHANGELOG.md` | 弃用标注 `#[deprecated(since=...)]` + 迁移说明 |
+
+**废弃流程（三步，缺一不可）**：
+1. 在 `CHANGELOG` 的 `Deprecated` 段写"何时删、替代品是什么"；
+2. 代码打 `#[deprecated]`，编译期可见；
+3. **两个 minor 之后**才可删除。
+
+---
+
+## 31. 增量重排（按块）
+
+**决策**：改一个字 → 只重排被改的**块**，其余复用上次结果。
+
+```rust
+/// 块级缓存键：块内容哈希 + 影响排版的全部参数
+pub struct BlockKey { content_hash: u64, setup_hash: u64, font_hash: u64 }
+
+pub struct LayoutCache { /* 块键 → 已排好的 Block */ }
+impl LayoutCache {
+    /// 只重排失效块；返回是否有变化
+    pub fn relayout(&mut self, blocks: &[(BlockKind, String)], ...) -> bool;
+}
+```
+
+**失效规则**（必须同时满足才复用）：
+
+1. 块文本未变；
+2. `PageSetup`（宽高/字号/行距/边距）未变；
+3. 字体文件哈希未变。
+
+**已知边界**：块复用后，后续块的**分页位置**可能整体位移——所以"只重排一块"仍要重做 pass 2 的堆叠（O(块数)，远小于重排全部文本）。这正是 §23 拆两 pass 的第二个理由。
+
+**验收**：`test_incremental_matches_full`——随机改 20 处，增量结果与全量重排**字节相同**。
+
+---
+
+## 32. 接口稳定性契约
+
+| 规则 | 说明 |
+|---|---|
+| R1 | 模块对外只见 `trait` 与值类型；自由函数降为 `pub(crate)`，除 §26 表中列出的 |
+| R2 | trait 方法**只增不改**；新增必须给默认实现（else 破坏实现者） |
+| R3 | 公开类型的字段**只增不删**；删=破坏性变更，走 §30 三步 |
+| R4 | 错误码只增不改语义 |
+| R5 | 任何公开 API 变更必须在 `CHANGELOG` 的 `Changed`/`Removed` 段落出现 |
+
+**当前待办**：core 有 49 个 `pub fn`、0 个 trait（体检结果）。
+按 R1，`layout`/`doc`/`render` 三个模块需在 M1 结束前收窄为 trait 门面（`LayoutEngine`、`DocumentCodec`、`Exporter`）。
+`Exporter` 已完成（§22）；其余两个排入 M1 后半段。
+
+---
+
+## 33. 附录：模板
 
 ### A. ADR 模板（`docs/adr/NNNN-title.md`）
 
