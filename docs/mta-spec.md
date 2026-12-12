@@ -34,7 +34,7 @@
 ```
 
 - `format_version`：整数，当前 **3**；引擎至少能读 `当前 - 2`（即 1、2、3）
-- `features_required`：读者不支持其中任一特性时**必须拒绝打开**，不得静默降级
+- `features_required`：读者不支持其中任一特性时**必须拒绝打开**，不得静默降级。读取器（编辑器 / 壳层）在打开时必须执行本检查；CLI 的 `verify --strict` 提供同一判据供脚本使用
 - `encrypted: true` → 整个 zip 用 AES-256-GCM，密钥由口令经 Argon2id 派生
 
 ## 3. content.json（语义树）

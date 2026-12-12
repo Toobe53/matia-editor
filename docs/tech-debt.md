@@ -94,6 +94,19 @@
 这条规范从未实现。B1 的 manifest 恰好声明了 `table/figure/math/toc/crossref/multicolumn` 六项，
 现在这个组合正是规范明令禁止的静默降级。
 
+**已修（2026-12-12）**：`doc::SUPPORTED_FEATURES` + `doc::check_features()` → `MT-1005`；
+`matia build` 拒绝导出、`matia verify --strict` 提供脚本可用的同一判据。
+
+**⚠ `SUPPORTED_FEATURES` 是空集，这是刻意的。往里加一项的硬规则：**
+
+1. 先有一条测试，证明该特性**真的被排进页面**（不是"节点被读到"）——
+   例如加 `table` 之前，必须有一条断言「某个 `Table` 节点的单元格文本出现在 PDF 的文本层里」。
+2. 该测试登记进 `docs/verify/` 并 `--bless`，否则 G5/G5b 不认。
+3. 只有测试绿了才允许改 `SUPPORTED_FEATURES`；**不许先加白名单再补测试**
+   （那正是 TD-12 的成因：`features_required` 从来没被读过，于是"声明支持"零成本）。
+
+没有这三步就走 `Capabilities` 那条老路：声明了但没有，比不声明更坏。
+
 **修法（20 行，优先于 A-10）**：读 `manifest.features_required`，引擎不支持就返回 `MT-1003`
 （"文档需要本版本不支持的 X 特性"）。让"打开就报错"取代"打开后少 66% 内容"。
 
