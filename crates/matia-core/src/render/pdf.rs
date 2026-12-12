@@ -29,6 +29,16 @@
 //! 3. **位移量用前一个字的宽度**：渲染器画完一个字后按**这个字**的 `/Widths` 前进，
 //!    用当前字的宽度算出来的位移会让整行错位（中文全是 1000 时看不出来，一进拉丁字母就崩）。
 //!
+//! ## 印刷级页面框与书签（B-09 / TD-19，T-005）
+//!
+//! - 每个页对象写 `/TrimBox`（成品裁切框）。今天成品尺寸 == 页面尺寸，所以值与
+//!   `/MediaBox` 逐值相同，但**语义是两件事**，不能省：印厂按 `/TrimBox` 裁切。
+//! - 有标题时写 `/Outlines` 书签树（深度 == `Heading1/2/3` 层级，`/Dest` 指向标题
+//!   首次出现页），并在 `/Catalog` 挂 `/PageMode /UseOutlines`。
+//! - `/BleedBox`（3mm 出血）**今天不写**：`ExportOpts` 只有 `title`，没有出血开关，
+//!   本任务不新造公开 API。产品开关落地时在两条路径的页对象各加一条 `/BleedBox`
+//!   （记账：T-005 交付报告）。
+//!
 //! 风格：核心非测试代码禁用 `unwrap` / `expect` / 宏式崩溃 / 标准输出打印（开发规范 §3/§4，G2b R2），
 //! `render/` 内除 `to_pdf_space` 外禁止自己写 y 翻转（G2b R6）。
 #![allow(clippy::doc_markdown)] // 文档里大量 `CharProc`/`TJ`/`gid` 属于 PDF 术语，不逐一双反引号
@@ -439,9 +449,13 @@ fn layout_to_pdf_type0(res: &LayoutResult, font: &FontRef<'_>) -> Option<Vec<u8>
 
     let mut page_nos: Vec<usize> = Vec::with_capacity(n);
     for content_no in &content_nos {
+        // `/TrimBox` = 成品裁切框（印刷级，B-09）。今天的成品尺寸就是页面尺寸，
+        // 所以与 `/MediaBox` 同值；用同一处 `{w:.3}/{h:.3}` 格式化，避免两处漂移。
+        // `/BleedBox` 待 `ExportOpts` 出血开关（本文件不新造公开 API），见文件头。
         let no = objs.obj(
             format!(
                 "<< /Type /Page /Parent {pages_no} 0 R /MediaBox [0 0 {w:.3} {h:.3}] \
+/TrimBox [0 0 {w:.3} {h:.3}] \
 /Resources << /Font << /F0 {type0_no} 0 R >> >> /Contents {content_no} 0 R >>"
             )
             .into_bytes(),
@@ -453,10 +467,8 @@ fn layout_to_pdf_type0(res: &LayoutResult, font: &FontRef<'_>) -> Option<Vec<u8>
         pages_no,
         format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")).into_bytes(),
     );
-    objs.set(
-        catalog_no,
-        format!("<< /Type /Catalog /Pages {pages_no} 0 R >>").into_bytes(),
-    );
+    let outlines = write_outlines(&mut objs, &outline_entries(res), &page_nos);
+    objs.set(catalog_no, catalog_body(pages_no, outlines));
     Some(objs.finish(catalog_no))
 }
 
@@ -747,9 +759,11 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
     // 页对象
     let mut page_nos: Vec<usize> = Vec::with_capacity(n);
     for content_no in &content_nos {
+        // `/TrimBox` 与 Type0 路径同一语义：成品裁切框（印刷级，B-09）。
         let no = objs.obj(
             format!(
                 "<< /Type /Page /Parent {pages_no} 0 R /MediaBox [0 0 {w:.3} {h:.3}] \
+/TrimBox [0 0 {w:.3} {h:.3}] \
 /Resources << /Font << {font_res}>> >> /Contents {content_no} 0 R >>"
             )
             .into_bytes(),
@@ -761,12 +775,243 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
         pages_no,
         format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")).into_bytes(),
     );
-    objs.set(
-        catalog_no,
-        format!("<< /Type /Catalog /Pages {pages_no} 0 R >>").into_bytes(),
-    );
+    let outlines = write_outlines(&mut objs, &outline_entries(res), &page_nos);
+    objs.set(catalog_no, catalog_body(pages_no, outlines));
 
     objs.finish(catalog_no)
+}
+
+// ---------------------------------------------------------------------------
+// 印刷级：页面裁切框 + 书签树（B-09 / TD-19）
+// ---------------------------------------------------------------------------
+//
+// `/TrimBox` 在两条路径的页对象里都写了（生产路径 Type0 与兜底 Type3 结构不同，
+// 页面框语义相同）。`/BleedBox`（3mm 出血）**今天不写**：`ExportOpts`（render/registry.rs）
+// 只有 `title`，没有出血开关；任务边界是"不新造公开 API"。产品开关落地时在两处页对象
+// 各加 `/BleedBox [-b -b w+2b h+2b]`，并给 `ExportOpts` 加字段（那是另一个 owner 区）。
+
+/// 一个待写入 `/Outlines` 的书签条目。
+struct OutlineEntry {
+    /// 标题层级 1..=3（来自 `BlockKind::heading_level`）。
+    level: u8,
+    /// 标题**首次**出现页在 `res.pages` 里的下标（`/Dest` 指向这一页）。
+    page: usize,
+    /// 从字形 `ch` 序列重建的标题文本。
+    title: String,
+    /// 上一个字形所属簇的起点；同一簇（连字/多字形簇）只取第一个字形的 `ch`。
+    ///
+    /// `LayoutResult` 的 `Block` 只带字形、**不带块文本**，所以书签标题只能从字形反推
+    /// （规则与编辑层一致：`GlyphBox::cluster_start` 相同的字形属于同一簇）。已知限制：
+    /// - 一个簇覆盖多个码点（拉丁连字 `fi`）时只能拿到首码点；
+    /// - 空白在 KP 里是胶、不产生字形，所以标题里的空格会丢（TD-19 记录的落地限制）。
+    last_cluster: Option<u32>,
+}
+
+/// 按文档顺序收集书签条目；同一标题块被拆到多页时合并成一条（页取首次出现处）。
+fn outline_entries(res: &LayoutResult) -> Vec<OutlineEntry> {
+    let mut entries: Vec<OutlineEntry> = Vec::new();
+    // `BlockId` → entries 下标。跨页片段的 `Block::id` 不变，所以书签只出一条。
+    let mut slot_of: BTreeMap<u32, usize> = BTreeMap::new();
+    for (page_idx, page) in res.pages.iter().enumerate() {
+        for block in &page.blocks {
+            // 非标题块（Paragraph）不是书签：这是"条目数 == Heading 数"的唯一来源。
+            let Some(level) = block.kind.heading_level() else {
+                continue;
+            };
+            let slot = match slot_of.get(&block.id.0) {
+                Some(&s) => s,
+                None => {
+                    entries.push(OutlineEntry {
+                        level,
+                        page: page_idx,
+                        title: String::new(),
+                        last_cluster: None,
+                    });
+                    let s = entries.len().saturating_sub(1);
+                    slot_of.insert(block.id.0, s);
+                    s
+                }
+            };
+            let Some(entry) = entries.get_mut(slot) else {
+                continue;
+            };
+            for line in &block.lines {
+                for g in &line.glyphs {
+                    if entry.last_cluster == Some(g.cluster_start) {
+                        continue; // 同一簇只取一次
+                    }
+                    entry.last_cluster = Some(g.cluster_start);
+                    entry.title.push(g.ch);
+                }
+            }
+        }
+    }
+    entries
+}
+
+/// 标题文本 → PDF 字符串（`/Title` 用）。
+///
+/// 规则（PDF 32000-1 §7.9.2）：
+/// - 纯 ASCII → 字面串 `(...)`，只转义 `\` `(` `)`；
+/// - 含非 ASCII（中文必然）→ UTF-16BE 十六进制串，**必须**以 BOM `FEFF` 开头。
+///   不这么做阅读器会按 PDFDocEncoding 解码，中文书签变乱码。
+fn pdf_text_string(s: &str) -> String {
+    if s.is_ascii() {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('(');
+        for c in s.chars() {
+            match c {
+                '(' => out.push_str("\\("),
+                ')' => out.push_str("\\)"),
+                '\\' => out.push_str("\\\\"),
+                _ => out.push(c),
+            }
+        }
+        out.push(')');
+        return out;
+    }
+    let mut out = String::from("<FEFF");
+    for unit in s.encode_utf16() {
+        let _ = write!(out, "{unit:04X}");
+    }
+    out.push('>');
+    out
+}
+
+/// 写 `/Outlines` 书签树，返回根对象号；没有标题时返回 `None`（**不写空壳字典**）。
+///
+/// 树形状只由**文档顺序**决定：
+/// - 深度 == 标题层级（`Heading1/2/3` → 1/2/3）；
+/// - 父 = 文档顺序里最近的、层级更小的标题；层级跳级（1→3，中间没有 2）时挂到
+///   那个更小的上级下（PDF 不要求层级连续，阅读器照样能展开）；
+/// - `/Dest [<该标题首次出现页对象> 0 R /Fit]`，页对象号来自调用方的 `page_nos`。
+///
+/// `/Count` 按 PDF 32000-1 表 152/153（书签全展开时）：根 = **所有层级**的可见条目
+/// 总数；每个条目 = 它下面所有层级的可见后代数（无后代不写）。
+fn write_outlines(
+    objs: &mut ObjTable,
+    entries: &[OutlineEntry],
+    page_nos: &[usize],
+) -> Option<usize> {
+    if entries.is_empty() {
+        return None;
+    }
+    // 先占号再填正文：条目字典互相引用（父/子/前后），必须先把号都拿到。
+    let root_no = objs.reserve();
+    let item_nos: Vec<usize> = entries.iter().map(|_| objs.reserve()).collect();
+
+    // 1) 父子关系：栈里只保留当前路径；跳级时父就是最近一个层级更小的标题。
+    let mut parent: Vec<Option<usize>> = vec![None; entries.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        while let Some(&top) = stack.last() {
+            let Some(t) = entries.get(top) else {
+                break;
+            };
+            if t.level < e.level {
+                break;
+            }
+            stack.pop();
+        }
+        parent[i] = stack.last().copied();
+        stack.push(i);
+    }
+
+    // 2) 子列表 + 同级前驱/后继
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); entries.len()];
+    let mut top: Vec<usize> = Vec::new();
+    for (i, p) in parent.iter().enumerate() {
+        match *p {
+            Some(p) => {
+                if let Some(list) = children.get_mut(p) {
+                    list.push(i);
+                }
+            }
+            None => top.push(i),
+        }
+    }
+    let mut prev: Vec<Option<usize>> = vec![None; entries.len()];
+    let mut next: Vec<Option<usize>> = vec![None; entries.len()];
+    {
+        let mut link = |siblings: &[usize]| {
+            for pair in siblings.windows(2) {
+                next[pair[0]] = Some(pair[1]);
+                prev[pair[1]] = Some(pair[0]);
+            }
+        };
+        link(&top);
+        for list in &children {
+            link(list);
+        }
+    }
+
+    /// 某条目下所有层级的可见后代数（全展开时 = 全部后代）。
+    fn descendants(i: usize, children: &[Vec<usize>]) -> usize {
+        let Some(list) = children.get(i) else {
+            return 0;
+        };
+        list.iter().map(|&c| 1 + descendants(c, children)).sum()
+    }
+
+    // 3) 每个条目一个对象。`/Parent` 必须指向根或父条目（不能缺）。
+    for (i, e) in entries.iter().enumerate() {
+        let page_no = page_nos.get(e.page).copied().unwrap_or(0);
+        let parent_ref = parent[i]
+            .and_then(|p| item_nos.get(p).copied())
+            .unwrap_or(root_no);
+        let mut body = format!(
+            "<< /Title {} /Parent {parent_ref} 0 R /Dest [{page_no} 0 R /Fit]",
+            pdf_text_string(&e.title)
+        );
+        if let Some(list) = children.get(i) {
+            if let (Some(&first), Some(&last)) = (list.first(), list.last()) {
+                if let (Some(&fno), Some(&lno)) = (item_nos.get(first), item_nos.get(last)) {
+                    let _ = write!(
+                        body,
+                        " /First {fno} 0 R /Last {lno} 0 R /Count {}",
+                        descendants(i, &children)
+                    );
+                }
+            }
+        }
+        if let Some(no) = next[i].and_then(|n| item_nos.get(n).copied()) {
+            let _ = write!(body, " /Next {no} 0 R");
+        }
+        if let Some(no) = prev[i].and_then(|p| item_nos.get(p).copied()) {
+            let _ = write!(body, " /Prev {no} 0 R");
+        }
+        body.push_str(" >>");
+        if let Some(&no) = item_nos.get(i) {
+            objs.set(no, body.into_bytes());
+        }
+    }
+
+    // 4) 根字典。`/Count` = 所有层级的可见条目总数（PDF 32000-1 表 152）。
+    let mut root = String::from("<< /Type /Outlines");
+    if let (Some(&first), Some(&last)) = (top.first(), top.last()) {
+        if let (Some(&fno), Some(&lno)) = (item_nos.get(first), item_nos.get(last)) {
+            let _ = write!(
+                root,
+                " /First {fno} 0 R /Last {lno} 0 R /Count {}",
+                entries.len()
+            );
+        }
+    }
+    root.push_str(" >>");
+    objs.set(root_no, root.into_bytes());
+    Some(root_no)
+}
+
+/// 组装 `/Catalog` 正文：有书签时挂 `/Outlines` + `/PageMode /UseOutlines`；
+/// 没有标题时**不写**（空壳字典会让"有没有目录"变成猜不出来的事）。
+fn catalog_body(pages_no: usize, outlines: Option<usize>) -> Vec<u8> {
+    match outlines {
+        Some(no) => format!(
+            "<< /Type /Catalog /Pages {pages_no} 0 R /Outlines {no} 0 R /PageMode /UseOutlines >>"
+        )
+        .into_bytes(),
+        None => format!("<< /Type /Catalog /Pages {pages_no} 0 R >>").into_bytes(),
+    }
 }
 
 /// 极简 PDF 对象表：`reserve`/`set` 让对象号与 `xref` 偏移在写盘时一次算清，
