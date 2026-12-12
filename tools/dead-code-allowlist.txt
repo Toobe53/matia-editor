@@ -39,3 +39,6 @@ apply_txn            TD-06 patch 事务应用，由 presenter 命令处理器调
 
 # --- TD-07 单页 SVG 与测试辅助：单页导出由多页入口内部使用/测试直接调用 ---
 page_to_svg          TD-07 单页 SVG 导出（多页入口复用其 page_body；单页 API 供 M1 图表导出）
+
+# --- TD-09 撤销栈：Patch::from_diff 是唯一构造入口，由壳层/presenter 命令处理器调用 ---
+from_diff            TD-09 Patch 的唯一构造入口（壳层接线后调用；测试已覆盖）

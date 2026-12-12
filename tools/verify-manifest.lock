@@ -105,7 +105,12 @@ test_shape_deterministic	docs/verify/font.verify.md
 test_slide_one_block_per_page	docs/verify/line.verify.md
 test_slide_preset_sizes	docs/verify/line.verify.md
 test_table_span_min_rows	docs/verify/page.verify.md
+test_undo_does_not_merge_across_window_or_nodes	docs/verify/verify.verify.md
+test_undo_memory_is_bounded_per_patch	docs/verify/verify.verify.md
+test_undo_merges_consecutive_keystrokes	docs/verify/verify.verify.md
+test_undo_patch_roundtrip_is_exact	docs/verify/verify.verify.md
 test_undo_stack_ai_separate	docs/verify/presenter.verify.md
+test_undo_stack_budget_evicts_oldest	docs/verify/verify.verify.md
 test_verify_rule_heading_style	docs/verify/verify.verify.md
 test_verify_rule_ref_order	docs/verify/verify.verify.md
 test_widow_levels	docs/verify/page.verify.md

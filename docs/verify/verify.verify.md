@@ -9,3 +9,9 @@
 - [ ] 预算边界判定（test_budget_verdict_boundary）
 ## 性能实测（开发文档 §29：预算必须有测点）
 - [ ] `matia bench` 实测不超 page-layout 与 b1-100p-total 预算（run: matia bench --font <otf>）
+## 撤销栈（TD-09）
+- [ ] 单步 patch 与文档规模无关且 < 1MB（test_undo_memory_is_bounded_per_patch）
+- [ ] 撤销/重做逐节点精确还原（test_undo_patch_roundtrip_is_exact）
+- [ ] 栈占用不超 64MiB 预算且不清空（test_undo_stack_budget_evicts_oldest）
+- [ ] 连续击键合并为一步（test_undo_merges_consecutive_keystrokes）
+- [ ] 超窗口/跨节点不合并（test_undo_does_not_merge_across_window_or_nodes）

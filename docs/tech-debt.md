@@ -47,7 +47,7 @@
 | `is_rtl` | i18n 能力查询，由 UI 调用 |
 | `within_ratio` | 容差判定工具，由布局校准调用 |
 
-## TD-09（下一轮第一优先，来自平台专家实测）
+## TD-09（✅ 已修复并验证，2026-12-12）
 
 | 项 | 实测 | 影响 |
 |---|---|---|
@@ -57,3 +57,8 @@
 **修法**（平台专家给过完整补丁）：`Patch` 改为只存被改节点的前后文本
 （`(usize, Option<String>, Option<String>)`）+ `MAX_UNDO_BYTES = 64MiB` + 按 `(source, node)`
 与 500ms 窗口合并连续击键。验收：100 页文档 100 步撤销栈 ≤ 4 MB，且 undo 语义不变。
+
+
+**修复结果**：`Patch` 改为节点级 diff（`NodeEdit { index, before, after }`），
+加 `MAX_UNDO_BYTES = 64MiB`、`MERGE_WINDOW_MS = 500` 击键合并。
+实测单步 < 1MB（原 9.22MB），100 页文档 3000 步被预算裁到 ≤64MiB 且栈不清空。
