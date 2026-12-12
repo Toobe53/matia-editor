@@ -1,9 +1,10 @@
 # 编辑层规格（D-07 方案 A：引擎像素缓冲 + 自研 `hit_test`）
 
-> **状态**：规格 + 主体落地。**2026-12-13 已完成：T-E1（`99f2bb2`）、T-E3（`5007284`）、
-> T-E2（`b698828`）、T-E4（`8d430ed`）、T-E5（`bf097fd`）、T-E6（`61293b5`）**；
-> T-E6 报告里的未覆盖项（选区高亮、双击/三击/Shift+点击、Backspace/Delete、Up/Down 视觉行、
-> 滚动跟随）**已补齐（`398965a`）**。剩 T-E7（增量重排）、T-E9（可选门禁）。
+> **状态**：规格 + **全部主体任务完成**。**2026-12-13 已完成：T-E1（`99f2bb2`）、T-E3（`5007284`）、
+> T-E2（`b698828`）、T-E4（`8d430ed`）、T-E5（`bf097fd`）、T-E6（`61293b5`）、编辑手感补齐
+> （`398965a`）、T-E7（`a13659d`）**；只剩 T-E9（可选门禁，把 edit/ 纳入 R1/R6 类扫描）。
+> T-E7 已知残留：全量入口仍拷字体（需改 `layout_blocks` 公开签名，留 T-24）、`repaint_page`
+> 局部重绘未做、剪贴板系统层只做了事件层接线（真实窗口待人工确认）。
 > **上位决定**：`Matia-开工决策台账.md:150`（D-07 = 方案 A）、验收判据在同文件 `:157`–`:161` 四条。
 > **本文件同时关闭两份"不可派活"的规格缺口**：`product-boundary.md:641`（**S-02** `hit_test` 契约）、
 > `product-boundary.md:643`（**S-04** 增量重排 dirty 契约）。派工前读 §6 的所有权表。
@@ -1175,7 +1176,7 @@ cargo test -p matia-core test_incremental_relayout_under_budget -- --nocapture
   等 T-E7 落地后换 `LayoutCache::relayout`——**一行切换**，不许两套调用并存。
 - **估时**：6 人日。
 
-#### T-E7　增量重排（`LayoutCache` + 检查点 + shaping 缓存接线）
+#### T-E7　增量重排（`LayoutCache` + 检查点 + shaping 缓存接线）（✅ 已落地 `a13659d`；T-E9 可选）
 
 - **改**：新建 `edit/layout_cache.rs`、`shape/cache.rs`；`layout/stack.rs` 抽出
   `pub(crate) fn place_blocks(built: &[BuiltBlock], from: PageCursor, ..) -> (Vec<Page>, PageCursor)`；

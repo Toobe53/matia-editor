@@ -31,3 +31,16 @@
 - [ ] 全局 seq 跨来源撤销：H→A→B→H 交错，`undo_last_any` 依次返回 H3→B2→H0 并维护 `last_seq`，空桶返回 None（O2）（test_undo_global_order_across_sources）
 - [ ] 合并必须精确同来源：不同 AI 模型不得合并，同模型仍可（负控制）（test_undo_merge_requires_exact_source）
 - [ ] `redo_any` 按 patch 来源回原桶：插件 patch 不得被塞进人类栈（test_redo_routes_patch_back_to_own_bucket）
+
+## 文档 API（T-066，`98dbca5`）
+- [ ] Tier B 批量形态拒绝：`walk()` 整树 → MT-7034；小范围 `children` 可通过并扣预算（test_plugin_api_tier_b_bulk_is_denied）
+- [ ] 公开面拿不到文档内存（H4）：NodeView 无借用字段，Tree/Node 引用只在 impl 内，公开签名静态扫描为 0（test_plugin_api_never_exposes_tree）
+- [ ] `after_layout` 只回注解：调用前后 `LayoutResult` 逐字段相等，注解内容逐一相等（test_layout_hook_cannot_change_geometry）
+- [ ] 权限默认拒绝：缺 `doc.write` → MT-7003；只读钩子写 → 7017（test_plugin_api_permission_denied_is_mt_7003）
+- [ ] 写入 = 一个 `PatchSource::Plugin` Patch，T-065 桶可撤销，撤销后 canonical 逐字节回改前（test_plugin_api_write_is_plugin_patch_and_undoable）
+- [ ] Tier B 节点上限边界：128 过 / 129 拒（MT-7034），Tier A 可读 129（test_plugin_api_tier_b_node_limit_boundary_is_128）
+- [ ] 预算按钩子累计：100+100 第二次拒绝、detail 含已搬入节点数（test_plugin_api_tier_b_budget_accumulates_across_calls）
+- [ ] 27 个 `doc.*` 方法逐个可用（读/遍历/写/事务内容等式）（test_plugin_api_27_doc_methods_round_trip）
+- [ ] 选区 get/set 往返；无 `ui.selection` 权限拒绝（test_plugin_api_selection_round_trip）
+- [ ] 上限常量被钉住：128 / 8 MiB / 错误码字符串格式（test_plugin_api_limits_are_pinned）
+- [ ] 复制/移动深拷贝保留 v4 块级属性（canonical 逐字节相等）（test_plugin_api_move_and_duplicate_preserve_block_props）

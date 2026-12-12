@@ -71,3 +71,16 @@
 - [ ] Editor 级 ↑/↓ 保列（字节位置与矩形 x 同源）（test_arrow_up_down_keep_column）
 - [ ] 拖选只重画叠层，不触发重光栅化（tex_key 与墨像素数不变）（test_drag_select_does_not_rerasterize）
 - [ ] 键盘移动后当前页跟随 caret（Ctrl/Cmd+End → 末页）（test_keyboard_follows_caret_page）
+
+## 增量重排（T-E7，`a13659d`）
+- [ ] 改块 3 一字：`rebuilt_blocks == 1`；非脏块五元组逐字段相同；脏块至少 1 个字形位置变化；结果 == 全量（test_incremental_only_dirty_block_relayouts）
+- [ ] 200 组随机编辑（跨块/跨页/清空块）增量结果与全量逐字段相等；增量/升级分布 (184,16) 被钉住（test_incremental_equals_full_relayout）
+- [ ] 清空块 → `escalated == true` 且结果 == 全量（不静默丢内容）（test_incremental_escalates_on_block_disappear）
+- [ ] b1 全书改 1 字：增量 ≤16ms（阈值未放宽）、`rebuilt_blocks == 1`、pass-2 重放 ≤ 每页块数×2（test_incremental_relayout_under_budget）
+- [ ] 引擎级：`relayout_dirty` 后 `last_reflow().rebuilt_blocks == 1` 且结果 == 全量（test_relayout_dirty_uses_incremental_cache）
+
+## 剪贴板（T-E6 补齐，`a13659d`）
+- [ ] Ctrl+C 把选区文本写入剪贴板、文档不变、无脏块（test_copy_selection_writes_clipboard）
+- [ ] Ctrl+X 复制 + 删除、一步撤销回原树、脏块 `[0]`（test_cut_removes_and_copies）
+- [ ] Ctrl+V 在 caret 处插入、一步撤销；有选区时替换（test_paste_inserts_text_at_caret）
+- [ ] 文本编辑产出脏块（供增量重排）（test_text_edit_yields_dirty_blocks）

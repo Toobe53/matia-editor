@@ -25,8 +25,10 @@ test_contract_format_version_range	docs/verify/doc.verify.md
 test_contract_page_point	docs/verify/doc.verify.md
 test_contract_page_setup_fields	docs/verify/doc.verify.md
 test_control_whitespace_free_layout_unchanged	docs/verify/line.verify.md
+test_copy_selection_writes_clipboard	docs/verify/edit.verify.md
 test_crossref_has_no_dangling_targets	docs/verify/verify.verify.md
 test_crossref_text_tracks_renumbering	docs/verify/verify.verify.md
+test_cut_removes_and_copies	docs/verify/edit.verify.md
 test_delete_selection_inverse	docs/verify/edit.verify.md
 test_delete_selection_removes_text	docs/verify/edit.verify.md
 test_doc_features_empty_requirement_always_ok	docs/verify/doc.verify.md
@@ -102,6 +104,10 @@ test_i18n_key_sets_equal	docs/verify/i18n.verify.md
 test_i18n_lookup	docs/verify/i18n.verify.md
 test_ime_commit_roundtrip	docs/verify/edit.verify.md
 test_ime_does_not_double_count_text_event	docs/verify/edit.verify.md
+test_incremental_equals_full_relayout	docs/verify/edit.verify.md
+test_incremental_escalates_on_block_disappear	docs/verify/edit.verify.md
+test_incremental_only_dirty_block_relayouts	docs/verify/edit.verify.md
+test_incremental_relayout_under_budget	docs/verify/edit.verify.md
 test_keyboard_follows_caret_page	docs/verify/edit.verify.md
 test_keyboard_moves_caret_and_shift_extends	docs/verify/edit.verify.md
 test_kinsoku_whitespace_edge_cases	docs/verify/line.verify.md
@@ -111,6 +117,7 @@ test_kp_overfull_returns_empty	docs/verify/line.verify.md
 test_kp_simple_two_lines	docs/verify/line.verify.md
 test_layout_baselines_on_grid	docs/verify/page.verify.md
 test_layout_first_baseline_includes_leading	docs/verify/line.verify.md
+test_layout_hook_cannot_change_geometry	docs/verify/plugin.verify.md
 test_layout_justify_fills_measure	docs/verify/line.verify.md
 test_layout_kinsoku_no_leading_punct	docs/verify/line.verify.md
 test_layout_line_height_not_less_than_ink	docs/verify/line.verify.md
@@ -143,6 +150,7 @@ test_outline_vertical_metrics_follow_hhea	docs/verify/font.verify.md
 test_page_occupancy_fits_measure	docs/verify/typeset.verify.md
 test_page_point_follows_contract	docs/verify/line.verify.md
 test_paginate_deterministic	docs/verify/page.verify.md
+test_paste_inserts_text_at_caret	docs/verify/edit.verify.md
 test_patch_txn_rollback	docs/verify/presenter.verify.md
 test_pdf_escapes_parens_and_backslash	docs/verify/cli.verify.md
 test_pdf_is_ascii_only	docs/verify/cli.verify.md
@@ -151,6 +159,16 @@ test_pdf_outlines_dest_and_title_match_heading	docs/verify/render.verify.md
 test_pdf_outlines_nesting_matches_heading_levels	docs/verify/render.verify.md
 test_pdf_output_is_deterministic	docs/verify/cli.verify.md
 test_pdf_page_has_trimbox	docs/verify/render.verify.md
+test_plugin_api_27_doc_methods_round_trip	docs/verify/plugin.verify.md
+test_plugin_api_limits_are_pinned	docs/verify/plugin.verify.md
+test_plugin_api_move_and_duplicate_preserve_block_props	docs/verify/plugin.verify.md
+test_plugin_api_never_exposes_tree	docs/verify/plugin.verify.md
+test_plugin_api_permission_denied_is_mt_7003	docs/verify/plugin.verify.md
+test_plugin_api_selection_round_trip	docs/verify/plugin.verify.md
+test_plugin_api_tier_b_budget_accumulates_across_calls	docs/verify/plugin.verify.md
+test_plugin_api_tier_b_bulk_is_denied	docs/verify/plugin.verify.md
+test_plugin_api_tier_b_node_limit_boundary_is_128	docs/verify/plugin.verify.md
+test_plugin_api_write_is_plugin_patch_and_undoable	docs/verify/plugin.verify.md
 test_plugin_command_id_prefixed	docs/verify/plugin.verify.md
 test_plugin_command_title_fallback	docs/verify/plugin.verify.md
 test_plugin_commands_never_enter_builtin_registry	docs/verify/plugin.verify.md
@@ -189,6 +207,7 @@ test_px_to_layout_inverts_page_point	docs/verify/edit.verify.md
 test_px_to_layout_roundtrip_bounded_at_each_zoom	docs/verify/edit.verify.md
 test_redo_routes_patch_back_to_own_bucket	docs/verify/plugin.verify.md
 test_registry_has_three_builtin_exporters	docs/verify/render.verify.md
+test_relayout_dirty_uses_incremental_cache	docs/verify/edit.verify.md
 test_render_bleed_box	docs/verify/render.verify.md
 test_render_bookmarks_plan	docs/verify/render.verify.md
 test_render_font_embed_required	docs/verify/render.verify.md
@@ -214,6 +233,7 @@ test_slide_preset_sizes	docs/verify/line.verify.md
 test_split_at_two_lines_is_allowed_control	docs/verify/page.verify.md
 test_stack_blocks_forwards_to_stack_items	docs/verify/typeset.verify.md
 test_table_span_min_rows	docs/verify/page.verify.md
+test_text_edit_yields_dirty_blocks	docs/verify/edit.verify.md
 test_three_line_block_over_two_page_capacity_terminates	docs/verify/page.verify.md
 test_toc_entries_match_headings_in_order	docs/verify/page.verify.md
 test_toc_page_matches_heading_page	docs/verify/page.verify.md

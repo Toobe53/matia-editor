@@ -4,9 +4,11 @@
 > 文档 API 的逐条签名、钩子时机与文档状态、运行时隔离方案、ABI 版本策略、
 > "支持所有库"的边界、命令与 UI 扩展点、鸿蒙怎么办。
 >
-> **口径（读之前先认这个）**：2026-12-13 起 `crates/matia-plugin` **已存在——但只有
-> T-063 骨架**（manifest 解析/权限模型/生命周期状态机 + **Mock** 运行时端口；
-> `grep -rn 'pyo3\|wasmi' crates/matia-plugin` = **0**，真实 Tier A/B 后端未接）。
+> **口径（读之前先认这个）**：2026-12-13 起 `crates/matia-plugin` **已存在**：T-063 骨架（manifest/
+> 权限/生命周期 + **Mock** 运行时端口）+ T-064 命令表（presenter）+ T-065 撤销分桶 +
+> T-066 文档 API 端口（`presenter/plugin_api.rs`）**已落地**；但 `grep -rn 'pyo3\|wasmi'
+> crates/matia-plugin` = **0**，**真实 Tier A/B 后端未接**，示例插件（T-067）与对拍/预算
+> 测试（T-069/T-070）未做。
 > 所以本文里每一个 API 仍是**规格要求**，不是"已经能用"。文中的状态标记只有三种：
 >
 > | 标记 | 含义 |

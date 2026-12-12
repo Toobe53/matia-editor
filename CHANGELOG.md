@@ -5,6 +5,37 @@
 ## [Unreleased]
 
 ### Added
+- **T-E7 增量重排 + 剪贴板接线（2026-12-13）**。
+  `edit/layout_cache.rs`：会话级 `LayoutCache`（保住 pass 1 的 `BuiltBlock` + 检查点续跑 +
+  `DirtySet` 脏块标记，块消失/结构编辑自动升级全量）；`shape/cache.rs`：`ShapeKey`
+  shaping 缓存（32 MiB、按字形数 LRU、无清空接口）。desktop：`ShellEngine` 持有缓存、
+  `relayout_dirty` 走增量；**剪贴板 Ctrl/Cmd+C/X/V** 接线（复制=选区文本、剪切=复制+删除、
+  粘贴=caret 处插入；与文本编辑共用同一 `Patch`/undo 通道）。证据：`tests/incremental_relayout.rs`
+  4 条（**200 组随机编辑增量 == 全量逐字段**、rebuilt_blocks==1、升级路径、b1 全书改 1 字
+  **≤16ms 阈值未放宽**）+ desktop 4 条剪贴板/脏块测试 + engine 级
+  `test_relayout_dirty_uses_incremental_cache`。实测（b1 816 块/74 页改 1 字）：
+  **debug 1 ms / release <1 ms**（改前全量 debug ~1.5 s / release 86 ms）；pass-2 重放 1 块。
+  样张三形态 sha 逐字节不变。已知未做：全量入口仍拷字体（需改 `layout_blocks` 公开签名，留 T-24）、
+  `repaint_page` 局部重绘未做（无头 E2E 预算未测）。
+- **T-066 插件文档 API：NodeView + 27 个 `doc.*` + Tier B 三档 + `LayoutHooks`（2026-12-13）**。
+  新增 `presenter/plugin_api.rs`（约 2000 行）：只读 `NodeView`（无借用字段，H4 由静态测试守）、
+  `GrantSet` 默认拒绝（MT-7003）、`DocumentApi` 端口 + 宿主实现（Tree/Node 引用只在 impl 内）、
+  **27 个 `doc.*` 全部实现**（只读 12 / 遍历 3 / 写入 9 / 事务 3），写入一次 = 一个
+  `Patch(PatchSource::Plugin(id))`（可进 T-065 插件撤销桶，撤销后 canonical 逐字节回改前）；
+  Tier B 三档：`walk`/`select`/`text(deep=true)` 直接 MT-7034、`children`/`siblings`/`insert_many`
+  累计 > `TIER_B_NODE_LIMIT=128` 即拒；`LayoutHooks::after_layout` 只回注解、签名上无法改几何。
+  证据：presenter 11 条集成测试（Tier B 拒绝、H4 静态扫描、hook 不改几何、权限、撤销、
+  128/129 边界、预算累计、27 方法往返、选区往返、常量钉值、块级属性保留）。
+  已知偏离：Tier B 的 `select/walk` 比规格更严（整方法拒，等 T-068 宿主侧选择器）；
+  属性通道按 §3.13 返回 MT-7012 降级；结构编辑+位置 diff 的撤销不收敛属 §3.14 既有缺口。
+- **S-03/S-07 测量装置（2026-12-13）**。
+  新增 `bench/perf-corpus/gen.py`（20 页高密度语料，实测 **1584 字形/页 ≥ D-20 下限 1500**，
+  种子可复现）、`tools/measure-perf.py`（输出 layout/export-pdf ms/页 + 字形密度 + 机器信息，
+  密度 <1500 直接 exit≠0）、`tools/pixel-regress.sh`（S-03 口径：100dpi 灰度 + 裁到版心 +
+  调现有 `pixel-diff.py`，同图 PASS 20/20、整页右移 3px FAIL 20/20）、负控制
+  `tools/fixtures/perf-measure-negative.sh`（高密度绿/注入低密度必红/逐字节复原必绿/坏参数必红）
+  与口径文档 `docs/dev/perf-measurement.md`。实测：layout(typeset 含三导出) 27.64 ms/页、
+  export-pdf(build 含排版) 19.84 ms/页；**未接入 `make gates`**（不改 Makefile，接入属 T-032/T-056）。
 - **编辑手感补齐：选区高亮 / 双击三击 / 退格删除 / Up-Down 保列 / 滚动跟随（T-E6 未覆盖项，2026-12-13）**。
   core：`selection_rects`（按页分组、逐行求交，矩形面积和 == 簇盒面积和，跨页 page 集合 {0,1}）、
   `CaretMove`/`move_caret`（10 个变体；↑/↓ 保列，§3.7）；desktop：双击选词、三击选段、
