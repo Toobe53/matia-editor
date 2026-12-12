@@ -256,8 +256,16 @@ fn test_e2e_three_outputs_same_glyph_coordinates() {
             }
         }
     }
-    let pdf_charprocs = pdf.matches(" 0 R").count();
-    // 内容判据：CharProc 数 == 唯一字形数（不是"有几个就行"）
+    // 内容判据：CharProc 条数（按 (gid, 字号) 去重）必须落在 [唯一字形数, 实例数] 之间 ——
+    // 少于唯一字形数 = 有字形没画；等于实例数 = 根本没去重（TD-21 白做）。
+    let mut pdf_charprocs = 0usize;
+    let mut rest = pdf.as_str();
+    while let Some(pos) = rest.find("/CharProcs <<") {
+        let tail = &rest[pos..];
+        let end = tail.find(">>").unwrap_or(tail.len());
+        pdf_charprocs += tail[..end].matches(" 0 R").count();
+        rest = &tail[end..];
+    }
 
     // 期望值来自**同一份 layout**（不来自源文本——源文本与版面可能差标题/符号）：
     // 唯一 (gid, size) 对的个数就是 CharProc 的应有条数
@@ -273,6 +281,12 @@ fn test_e2e_three_outputs_same_glyph_coordinates() {
     assert!(
         uni.len() <= want.len(),
         "去重后的字形数 {} 不得多于实例数 {}",
+        uni.len(),
+        want.len()
+    );
+    assert!(
+        pdf_charprocs >= uni.len() && pdf_charprocs <= want.len(),
+        "CharProc 条数 {pdf_charprocs} 必须落在 [唯一字形数 {}, 实例数 {}] 之间",
         uni.len(),
         want.len()
     );

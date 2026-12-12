@@ -59,8 +59,17 @@ fn res_gids() -> Vec<u32> {
 fn test_e2e_three_outputs_share_one_layout() {
     let (pdf, svg, html, glyphs) = pipeline();
     // PDF 侧不再"一个实例一条路径"（TD-21：字形几何按 (gid, 字号) 去重进 CharProc，
-    // 内容流被 Flate 压缩），所以跨格式比的是**字形实例数**：SVG/HTML 仍逐实例一条 path。
-    let pdf_charprocs = pdf.matches("/CharProcs").count();
+    // 内容流被 Flate 压缩），所以这里比的是**去重后的字形程序条数**：
+    // 解析每个字体字典的 `/CharProcs << ... >>`，数里面的 `/cXX N 0 R`。
+    let mut pdf_charprocs = 0usize;
+    let mut rest = pdf.as_str();
+    while let Some(pos) = rest.find("/CharProcs <<") {
+        let tail = &rest[pos..];
+        let end = tail.find(">>").unwrap_or(tail.len());
+        let dict = &tail[..end];
+        pdf_charprocs += dict.matches(" 0 R").count();
+        rest = &tail[end..];
+    }
     let svg_paths = svg.matches("<path").count();
     let html_paths = html.matches("<path").count();
 
@@ -81,6 +90,10 @@ fn test_e2e_three_outputs_share_one_layout() {
         .filter(|c| !c.is_whitespace())
         .filter(|c| matia_core::outline::glyph_for(&font, *c).is_some())
         .count();
+    assert_eq!(
+        glyphs, expected,
+        "排版字形数必须等于源文本字形数（期望值来自源文本，不来自引擎）"
+    );
     // 内容判据：逐字形 gid 序列相等（不是数量相等；"把正文换成同长度的『啊』"数量断言照样能过）
     let src_gids: Vec<u32> = matia_core::layout::paragraphs_from_text(&text)
         .iter()
@@ -131,9 +144,42 @@ fn test_e2e_three_outputs_share_one_layout() {
         g.dedup();
         g.len()
     };
+    // 期望值来自**同一份 layout**：CharProc 的去重键是 (gid, 字号)，所以条数必须等于
+    // 「唯一 (gid, 字号) 对数」。只用唯一 gid 数不够——同一个字在标题 18pt 与正文 10.5pt
+    // 下是两个不同的字形程序（轮廓在各自字号下量化到 1/64pt）。
+    let mut pairs: Vec<(u32, i32)> = Vec::new();
+    {
+        let font_bytes =
+            std::fs::read(asset("assets/fonts/SourceHanSerifSC-Regular.otf")).expect("字体");
+        let font = skrifa::FontRef::new(&font_bytes).expect("字体解析");
+        let text = std::fs::read_to_string(asset("docs/sample/lesson.txt")).expect("样张");
+        let res = matia_core::layout::layout_blocks(
+            &matia_core::layout::paragraphs_from_text(&text),
+            &font,
+            &matia_core::layout::PageSetup::a4_default(),
+        );
+        for page in &res.pages {
+            for b in &page.blocks {
+                for l in &b.lines {
+                    for g in &l.glyphs {
+                        let k = (g.gid.to_u32(), g.size.milli());
+                        if !pairs.contains(&k) {
+                            pairs.push(k);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        pdf_charprocs <= unique_glyphs * 4,
+        "CharProc 条数 {pdf_charprocs} 远超唯一字形数 {unique_glyphs}：去重没生效"
+    );
     assert_eq!(
-        pdf_charprocs, unique_glyphs,
-        "CharProc 数必须等于唯一字形数"
+        pdf_charprocs,
+        pairs.len(),
+        "CharProc 条数必须等于唯一 (gid, 字号) 对数（{}）",
+        pairs.len()
     );
     assert_eq!(
         svg_paths, glyphs,
