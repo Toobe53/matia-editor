@@ -39,6 +39,116 @@ pub(crate) struct KindMetrics {
     pub(crate) pitch: Length,
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 脚注（T-016）：pass 1 先把"注文怎么排"和"引用落在正文哪一行的哪个 x"算好，
+// pass 2 只做纵向分页与页底落位（**不碰字体**，与 §23 的分工一致）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 一条脚注引用在正文块内的落点（T-016）。
+///
+/// pass 1 在正文行里为引用预留一个**定宽槽**（`Item::Penalty`，不可断），
+/// 排完行后记下"第几行、行内 x"；pass 2 落页时在此处生成上标小字。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RefSite {
+    /// 该引用所在的正文行（**块内行号**，0 起）
+    pub(crate) line: usize,
+    /// 引用槽在行内的 x（版心内坐标，1/1000pt）
+    pub(crate) x: Length,
+    /// 注文序号（= [`NoteSection::notes`] 下标；按文档顺序 1:1）
+    pub(crate) note: usize,
+}
+
+/// 一条注文的排版结果（T-016）：注文是一个**左对齐**段落，可多行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NoteLayout {
+    /// 行（字形 x 从 0 起；编号与版心左缘偏移在落页时补）
+    pub(crate) lines: Vec<Line>,
+}
+
+/// 上标引用的几何参数（T-060 裁决：字号 0.6× 正文字号、基线抬升 0.35× 正文字号）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RefStyle {
+    /// 上标字号 = 正文字号 × 0.6
+    pub(crate) size: Length,
+    /// 基线抬升 = 正文字号 × 0.35（向上为正；落页时从正文行基线减掉）
+    pub(crate) raise: Length,
+    /// 正文行里为引用预留的槽宽 = 数字位宽 × 步进
+    pub(crate) reserve: Length,
+    /// 上标数字字形表（`0..=9`）：`(gid, 步进)`
+    pub(crate) digits: [(GlyphId, Length); 10],
+}
+
+impl RefStyle {
+    /// 空参数（没有脚注的文档：所有字段为 0）。
+    fn empty() -> Self {
+        Self {
+            size: Length::ZERO,
+            raise: Length::ZERO,
+            reserve: Length::ZERO,
+            digits: [(GlyphId::new(0), Length::ZERO); 10],
+        }
+    }
+}
+
+/// 一整篇文档的脚注排版数据（T-016）。
+///
+/// 由 pass 1 产出、pass 2 只读：pass 2 需要"每条注占多高"来做反向约束，
+/// 需要"9pt 数字字形"来把每页编号写进注文行；两样都在这里。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NoteSection {
+    /// 注文（按文档顺序；下标 = 注文序号）
+    pub(crate) notes: Vec<NoteLayout>,
+    /// 每条注的占高（= 行数 × 注文行距；**不含**注文之间的额外间距，v1 注文之间就是行距）
+    pub(crate) heights: Vec<Length>,
+    /// 注文的行度量（9pt / 1.3×）
+    pub(crate) metrics: KindMetrics,
+    /// 编号位数预留宽（= 总注数位数 × 9pt 数字步进）
+    pub(crate) label_reserve: Length,
+    /// 编号右缘到注文起点之间的空隙（半个数字宽）
+    pub(crate) label_gap: Length,
+    /// 注文起点相对版心左缘的偏移（= `label_reserve + label_gap`）
+    pub(crate) text_offset: Length,
+    /// 9pt 数字字形表（注文编号用）
+    pub(crate) note_digits: [(GlyphId, Length); 10],
+    /// 上标引用参数
+    pub(crate) ref_style: RefStyle,
+}
+
+impl Default for NoteSection {
+    fn default() -> Self {
+        let zero = KindMetrics {
+            size: Length::ZERO,
+            ascent: Length::ZERO,
+            descent: Length::ZERO,
+            pitch: Length::ZERO,
+        };
+        let digits = [(GlyphId::new(0), Length::ZERO); 10];
+        Self {
+            notes: Vec::new(),
+            heights: Vec::new(),
+            metrics: zero,
+            label_reserve: Length::ZERO,
+            label_gap: Length::ZERO,
+            text_offset: Length::ZERO,
+            note_digits: digits,
+            ref_style: RefStyle::empty(),
+        }
+    }
+}
+
+/// pass 1 输入流里的一条行内脚注引用（T-016）。
+///
+/// `byte` 是块文本（`paragraphs_indexed` 第 3 项）里的字节位置：引用槽插在
+/// "该字节之前的第一个字形"的位置上（与 TOC 的"排完贴标签"同一思路，
+/// 槽宽由 [`RefStyle::reserve`] 预留，所以断行/两端对齐都把它当固定宽处理）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TextFootnote {
+    /// 块文本里的字节位置（0..=text.len()）
+    pub(crate) byte: usize,
+    /// 注文序号（按 `FootnoteRef` 的文档顺序）
+    pub(crate) note: usize,
+}
+
 /// pass 1 的产物：一个"盒子"（§23 的 Box）。
 ///
 /// 行内布局（每个字形的 x、行实现宽度、badness）已定且**与页无关**，
@@ -224,6 +334,13 @@ pub(crate) struct BuiltBlocks {
     pub(crate) items: Vec<BuiltItem>,
     /// 基线网格（T3）：全文档所有页共用一份；由字体度量导出，pass 2 不再算
     pub(crate) grid: Grid,
+    /// 每个盒子里的脚注引用落点（T-016；与 `items` 等长）。
+    ///
+    /// 放在 `BuiltBlocks` 而不是 `BuiltBlock` 字段上：`BuiltBlock` 的字面量构造点
+    /// 还有 `table.rs`（本任务的 owner 区之外），加字段会跨 owner 破坏编译。
+    pub(crate) block_refs: Vec<Vec<RefSite>>,
+    /// 全文档脚注排版数据（T-016；无脚注文档为空 → pass 2 零行为）
+    pub(crate) notes: NoteSection,
 }
 
 /// pass 1 的输入流（`engine-capability-spec.md` §6.1）。
@@ -244,6 +361,8 @@ pub(crate) enum Flow {
         kind: BlockKind,
         /// 文本
         text: String,
+        /// 行内脚注引用（T-016；无脚注文档为空 → 逐字节零行为）
+        footnotes: Vec<TextFootnote>,
     },
     /// 定高盒：**不产行**，只占 `height`（Rule / PageBreak / 图 / 公式占位）
     Fixed {
@@ -335,6 +454,7 @@ pub(crate) fn build_blocks(
     //（`id_offset` 是 `layout_slides` 逐块调用时保持全局 id 连续的偏移）。
     // 之后一切走 `build_flows`：新通路与旧入口的产物由构造保证逐字段相同
     //（`tests/two_pass_identity.rs` 与 `build.rs` 的单元测试钉着）。
+    // 旧入口没有语义树，自然没有脚注（T-016 的引用/注文只来自节点）。
     let flows: Vec<Flow> = blocks
         .iter()
         .enumerate()
@@ -342,9 +462,10 @@ pub(crate) fn build_blocks(
             id: BlockId(id_offset + i as u32),
             kind: *kind,
             text: text.clone(),
+            footnotes: Vec::new(),
         })
         .collect();
-    build_flows(&flows, styles, font, setup)
+    build_flows(&flows, styles, font, setup, &[])
 }
 
 /// pass 1 的**新入口**：流 → 盒子序列 + 基线网格（spec §6.1 的 `build_flows`）。
@@ -359,6 +480,7 @@ pub(crate) fn build_flows(
     styles: &[BlockStyle],
     font: &FontRef<'_>,
     setup: &PageSetup,
+    note_texts: &[String],
 ) -> BuiltBlocks {
     // 旧入口：整形器一次构造（拷一份字体字节），不带 shaping 缓存。
     let shape_font = ShapeFont::new(
@@ -367,7 +489,7 @@ pub(crate) fn build_flows(
     )
     .ok();
     let shaper: Option<&dyn Shaper> = shape_font.as_ref().map(|s| s as &dyn Shaper);
-    build_flows_inner(flows, styles, font, setup, shaper, None)
+    build_flows_inner(flows, styles, font, setup, note_texts, shaper, None)
 }
 
 /// pass 1 的**会话级缓存入口**（T-E7/T-24）：整形器与 shaping 缓存由调用方持有。
@@ -380,10 +502,19 @@ pub(crate) fn build_flows_shaped(
     styles: &[BlockStyle],
     font: &FontRef<'_>,
     setup: &PageSetup,
+    note_texts: &[String],
     shaper: Option<&dyn Shaper>,
     shape_cache: &mut crate::shape::cache::ShapeCache,
 ) -> BuiltBlocks {
-    build_flows_inner(flows, styles, font, setup, shaper, Some(shape_cache))
+    build_flows_inner(
+        flows,
+        styles,
+        font,
+        setup,
+        note_texts,
+        shaper,
+        Some(shape_cache),
+    )
 }
 
 /// [`build_flows`] / [`build_flows_shaped`] 的共同实现。
@@ -395,6 +526,7 @@ fn build_flows_inner(
     styles: &[BlockStyle],
     font: &FontRef<'_>,
     setup: &PageSetup,
+    note_texts: &[String],
     shaper: Option<&dyn Shaper>,
     mut shape_cache: Option<&mut crate::shape::cache::ShapeCache>,
 ) -> BuiltBlocks {
@@ -427,14 +559,41 @@ fn build_flows_inner(
     let origin = first_baseline(Length::ZERO, body.pitch, body.ascent, body.descent);
     let grid = Grid::new(grid_pitch(&pitches), origin);
 
+    // T-016：脚注数据（注文布局 + 上标数字字形 + 引用槽宽）。
+    // **注文行距不进 `pitches`**：注区是页底的独立区域，不参与正文基线网格；
+    // 否则含脚注文档的正文基线会被 9pt 行距的 gcd 拉细（同一段正文排法变了）。
+    let ref_total: usize = flows
+        .iter()
+        .map(|flow| match flow {
+            Flow::Text { footnotes, .. } => footnotes.len(),
+            _ => 0,
+        })
+        .sum();
+    let notes = build_note_section(
+        note_texts,
+        ref_total,
+        font,
+        setup,
+        &mut memo,
+        shaper,
+        shape_cache.as_deref_mut(),
+    );
+
     let mut out: Vec<BuiltItem> = Vec::with_capacity(flows.len());
+    // 与 `out` 等长：每个盒子的脚注引用落点（无引用 = 空 Vec）。
+    let mut out_refs: Vec<Vec<RefSite>> = Vec::with_capacity(flows.len());
     for (seq, flow) in flows.iter().enumerate() {
         match flow {
-            Flow::Text { id, kind, text } => {
+            Flow::Text {
+                id,
+                kind,
+                text,
+                footnotes,
+            } => {
                 let Some(&(metrics, st)) = resolved.get(seq) else {
                     continue; // 防御：resolved 与 flows 由同一循环生成，等长
                 };
-                if let Some(mut b) = build_one(
+                let built = build_one_with_width(
                     *id,
                     *kind,
                     text,
@@ -443,10 +602,16 @@ fn build_flows_inner(
                     metrics,
                     shaper,
                     shape_cache.as_deref_mut(),
-                ) {
+                    setup.content_width(),
+                    true,
+                    footnotes,
+                    notes.ref_style.reserve,
+                );
+                if let Some((mut b, refs)) = built {
                     b.space_before = st.space_before;
                     b.space_after = st.space_after;
                     out.push(BuiltItem::Lines(b));
+                    out_refs.push(refs);
                 }
             }
             // Fixed/Float 今天走不到（没有构造点）；接线由 T-014/T-017 做。
@@ -456,12 +621,15 @@ fn build_flows_inner(
                 kind,
                 height,
                 payload,
-            } => out.push(BuiltItem::Fixed(FixedBox {
-                id: *id,
-                kind: *kind,
-                height: *height,
-                payload: payload.clone(),
-            })),
+            } => {
+                out.push(BuiltItem::Fixed(FixedBox {
+                    id: *id,
+                    kind: *kind,
+                    height: *height,
+                    payload: payload.clone(),
+                }));
+                out_refs.push(Vec::new());
+            }
             // T-015：表盒 → **行盒**（一行 = 一个表行）。行块策略让 pass 2 复用
             // 逐行放置/贴网格/分页回滚，只在切点判据与续页表头上加表格语义。
             // 行高由 `table.rs` 按正文行距算好，与这里的 `metrics.pitch` 同源。
@@ -470,6 +638,7 @@ fn build_flows_inner(
                     continue; // 防御：resolved 与 flows 由同一循环生成，等长
                 };
                 out.push(BuiltItem::Lines(table::to_built_block(t, metrics)));
+                out_refs.push(Vec::new());
             }
             // T-019：目录生成块 → 行盒（一条目一行）。与表格同款行块策略：
             // 产物是普通行，pass 2/渲染器不需要知道"这是目录"。
@@ -483,12 +652,22 @@ fn build_flows_inner(
                     b.space_before = st.space_before;
                     b.space_after = st.space_after;
                     out.push(BuiltItem::Lines(b));
+                    out_refs.push(Vec::new());
                 }
             }
-            Flow::Float(f) => out.push(BuiltItem::Float(f.clone())),
+            Flow::Float(f) => {
+                out.push(BuiltItem::Float(f.clone()));
+                out_refs.push(Vec::new());
+            }
         }
     }
-    BuiltBlocks { items: out, grid }
+    debug_assert_eq!(out.len(), out_refs.len(), "每个盒子必须有一条引用落点记录");
+    BuiltBlocks {
+        items: out,
+        grid,
+        block_refs: out_refs,
+        notes,
+    }
 }
 
 /// **单块重建入口**（T-E7 的 `LayoutCache` 用）：只重跑一个块的 pass 1。
@@ -564,7 +743,11 @@ fn build_one(
         shaper,
         shape_cache,
         setup.content_width(),
+        true,
+        &[],
+        Length::ZERO,
     )
+    .map(|(block, _refs)| block)
 }
 
 /// [`build_one`] 的显式断行带宽版本（T-019 的目录块用）。
@@ -572,7 +755,15 @@ fn build_one(
 /// 目录条目按标题级别缩进、右侧还要给页码标签留位，所以标题的断行带宽
 /// **小于**版心宽（`content_width − indent − label_reserve`）。除此之外本函数
 /// 与 [`build_one`] 逐行相同：tokenize → KP 断行 → 行内定位。
-#[allow(clippy::too_many_arguments)] // 与 build_one 同参 + 断行带宽（TOC 专用）
+///
+/// # 脚注（T-016）
+///
+/// `footnotes` 非空时在项流里插入**定宽不可断槽**（`Item::Penalty`，宽 = `ref_reserve`），
+/// 排完行后把"第几行、行内 x"记进 [`RefSite`]。槽宽是常数（总引用数的位数 × 上标数字步进），
+/// 与每页实际编号位数无关 —— 这样"每页重编号"两 pass 之间断行/分页不会震荡。
+///
+/// `justify == false` 时所有行都不两端对齐（注文左对齐，T-060 §1）。
+#[allow(clippy::too_many_arguments)] // 与 build_one 同参 + 断行带宽/对齐/脚注（三组互不相关）
 fn build_one_with_width(
     id: BlockId,
     kind: BlockKind,
@@ -583,7 +774,10 @@ fn build_one_with_width(
     shaper: Option<&dyn Shaper>,
     shape_cache: Option<&mut crate::shape::cache::ShapeCache>,
     measure_width: Length,
-) -> Option<BuiltBlock> {
+    justify: bool,
+    footnotes: &[TextFootnote],
+    ref_reserve: Length,
+) -> Option<(BuiltBlock, Vec<RefSite>)> {
     let size = metrics.size;
     let em = size;
 
@@ -626,6 +820,8 @@ fn build_one_with_width(
     if tokens.is_empty() {
         return None; // 全是缺字/空白：不产出空块（PRD §7.1）
     }
+    // T-016：把脚注引用槽插进项流（定宽、不可断）。`slots` 记 (项下标, 引用序号)。
+    let (items, slots) = insert_ref_slots(&items, &tokens, footnotes, ref_reserve);
 
     // 2) 断行（真实度量）。收敛判据：非末行必须填到版心 0.5% 内，
     //    否则换更宽的宽容度重排（ADR-0012）。
@@ -663,17 +859,19 @@ fn build_one_with_width(
     let mut break_to_line = BreakToLine::new();
     let mut from_item = 0usize;
     let mut from_token = 0usize;
+    // T-016：引用落点（行号 + 行内 x）。按引用序号（== 文档顺序）排序后返回。
+    let mut refs: Vec<Option<RefSite>> = vec![None; footnotes.len()];
     for (bi, b) in breaks.iter().enumerate() {
         // 断在胶上时胶被丢弃（TeX 行为），行首从胶后一项算起
         let line_from = kp::line_start(&items, from_item);
         from_item = b.item;
-        // 末行有 \parfillskip：不伸不缩（T1：末行不拉伸）
-        let ratio = if bi + 1 == breaks.len() {
+        // 末行有 \parfillskip：不伸不缩（T1：末行不拉伸）；注文左对齐（`justify == false`）
+        let ratio = if !justify || bi + 1 == breaks.len() {
             None
         } else {
             Some(b.ratio_permille)
         };
-        let (line_width, line_glyphs, next_token) = place_line(
+        let (line_width, line_glyphs, next_token, slot_xs) = place_line(
             &items,
             &tokens,
             line_from,
@@ -681,8 +879,21 @@ fn build_one_with_width(
             from_token,
             measure_width,
             ratio,
+            &slots,
         );
         from_token = next_token;
+        // 引用落点：本行里的槽 → (行号, 行内 x)
+        let line_no = lines.len();
+        for (ordinal, x) in slot_xs {
+            if let Some(site) = refs.get_mut(ordinal) {
+                let note = footnotes.get(ordinal).map(|f| f.note).unwrap_or(ordinal);
+                *site = Some(RefSite {
+                    line: line_no,
+                    x,
+                    note,
+                });
+            }
+        }
         if line_glyphs.is_empty() {
             // 两个断点之间没有字形：不产出空行。
             // 旧实现在这里只是 `continue`——"行号 == 断点号"就此被打破而**没人记账**，
@@ -713,18 +924,32 @@ fn build_one_with_width(
         "断点↔行号映射与行数不一致：pass 2 的 total 取自这张表"
     );
 
-    Some(BuiltBlock {
-        id,
-        kind,
-        lines,
-        break_to_line,
-        metrics,
-        // 段距由调用方按样式填入（`build_one` 只关心文本几何）
-        space_before: Length::ZERO,
-        space_after: Length::ZERO,
-        // 文本块：不是表格（零行为变化的结构性字段）
-        table: None,
-    })
+    // 引用落点按序号收敛（`Option` 只是防御：槽一定在某一行上，否则是记账 bug）。
+    let ref_sites: Vec<RefSite> = refs
+        .into_iter()
+        .map(|site| {
+            site.unwrap_or(RefSite {
+                line: 0,
+                x: Length::ZERO,
+                note: 0,
+            })
+        })
+        .collect();
+    Some((
+        BuiltBlock {
+            id,
+            kind,
+            lines,
+            break_to_line,
+            metrics,
+            // 段距由调用方按样式填入（`build_one` 只关心文本几何）
+            space_before: Length::ZERO,
+            space_after: Length::ZERO,
+            // 文本块：不是表格（零行为变化的结构性字段）
+            table: None,
+        },
+        ref_sites,
+    ))
 }
 
 /// 页码标签预留宽度（位数上限，T-019）。
@@ -790,7 +1015,7 @@ fn build_toc_block(
         } else {
             content_width
         };
-        let Some(sub) = build_one_with_width(
+        let Some((sub, _refs)) = build_one_with_width(
             flow.id,
             BlockKind::Paragraph,
             &entry.title,
@@ -800,6 +1025,9 @@ fn build_toc_block(
             shaper,
             shape_cache.as_deref_mut(),
             avail,
+            true,
+            &[],
+            Length::ZERO,
         ) else {
             continue; // 该条目标题排不出字形：跳过，不产空行
         };
@@ -888,6 +1116,200 @@ fn append_page_label(
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 脚注（T-016）的 pass 1 实现
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// `0..=9` 的字形表：`(gid, 步进)`。缺字位退化成 `gid = 0` + 半 em（不 panic，H1）。
+fn digit_table(font: &FontRef<'_>, size: Length) -> [(GlyphId, Length); 10] {
+    let mut out = [(GlyphId::new(0), Length::ZERO); 10];
+    for (digit, entry) in out.iter_mut().enumerate() {
+        let ch = char::from(b'0' + digit as u8);
+        let gid = crate::outline::glyph_for(font, ch);
+        let advance = gid
+            .map(|g| crate::outline::advance(font, g, size))
+            .unwrap_or_else(|| Length::from_em_per_mille(size, 500));
+        *entry = (gid.unwrap_or(GlyphId::new(0)), advance);
+    }
+    out
+}
+
+/// 十进制位数（`0` 算 1 位）。
+fn decimal_digits(mut n: usize) -> i32 {
+    let mut digits = 1;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+/// 把脚注引用槽插进项流（T-016）。
+///
+/// 槽 = `Item::Penalty { width: reserve, cost: INF_PENALTY }`：宽度计入行宽/两端对齐，
+/// 但**不可断**（代价 INF 让 KP 拒绝在此断行）。`slots` 返回 `(新项下标, 引用序号)`，
+/// 供 [`place_line`] 回填"第几行、行内 x"。
+///
+/// 插入位置 = "该字节之前的第一个 `Box`"之前；字节落在段末之后时插在段末的
+/// 强制断点项之前（仍属于末行）。
+fn insert_ref_slots(
+    items: &[Item],
+    tokens: &[Token],
+    footnotes: &[TextFootnote],
+    reserve: Length,
+) -> (Vec<Item>, Vec<(usize, usize)>) {
+    if footnotes.is_empty() || reserve.milli() <= 0 {
+        return (items.to_vec(), Vec::new());
+    }
+    // 引用按字节位置稳定排序（同一位置保持文档顺序）
+    let mut ordered: Vec<(usize, usize)> = footnotes
+        .iter()
+        .enumerate()
+        .map(|(ordinal, f)| (f.byte, ordinal))
+        .collect();
+    ordered.sort_by_key(|&(byte, ordinal)| (byte, ordinal));
+    // 每个引用插到哪个原项之前
+    let mut insert_before: Vec<(usize, usize)> = Vec::with_capacity(ordered.len());
+    let mut next = 0usize;
+    let mut token_index = 0usize;
+    for (item_index, item) in items.iter().enumerate() {
+        if matches!(item, Item::Box { .. }) {
+            let start = tokens
+                .get(token_index)
+                .map(|t| t.cluster_start)
+                .unwrap_or(usize::MAX);
+            token_index += 1;
+            while next < ordered.len() && ordered[next].0 <= start {
+                insert_before.push((item_index, ordered[next].1));
+                next += 1;
+            }
+        }
+    }
+    // 段末之后的引用：插在"段末零宽胶 + 强制断点"两项之前
+    let end = items.len().saturating_sub(2);
+    while next < ordered.len() {
+        insert_before.push((end, ordered[next].1));
+        next += 1;
+    }
+    let mut out: Vec<Item> = Vec::with_capacity(items.len() + insert_before.len());
+    let mut slots: Vec<(usize, usize)> = Vec::with_capacity(insert_before.len());
+    let mut cursor = 0usize;
+    for (item_index, item) in items.iter().enumerate() {
+        while cursor < insert_before.len() && insert_before[cursor].0 == item_index {
+            slots.push((out.len(), insert_before[cursor].1));
+            out.push(Item::Penalty {
+                width: reserve,
+                cost: kp::INF_PENALTY,
+                flagged: false,
+            });
+            cursor += 1;
+        }
+        out.push(*item);
+    }
+    while cursor < insert_before.len() {
+        slots.push((out.len(), insert_before[cursor].1));
+        out.push(Item::Penalty {
+            width: reserve,
+            cost: kp::INF_PENALTY,
+            flagged: false,
+        });
+        cursor += 1;
+    }
+    (out, slots)
+}
+
+/// pass 1 的脚注数据构建（T-016）：注文布局 + 上标数字表 + 槽宽。
+///
+/// 参数全部来自 [T-060](docs/dev/content-format-rules.md) §1（D-20 裁决）：
+/// 注文 9pt / 行距 1.3× / 左对齐；上标 0.6× 正文字号、抬升 0.35× 正文字号。
+fn build_note_section(
+    note_texts: &[String],
+    ref_total: usize,
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+    memo: &mut Vec<(Length, i32, KindMetrics)>,
+    shaper: Option<&dyn Shaper>,
+    mut shape_cache: Option<&mut crate::shape::cache::ShapeCache>,
+) -> NoteSection {
+    if note_texts.is_empty() && ref_total == 0 {
+        return NoteSection::default();
+    }
+    // 注文字号 9pt、行距 1.3×（D-20 第 13 条）。
+    let note_size = Length::from_milli(9_000);
+    let metrics = metrics_memo(memo, font, note_size, 1300);
+    let note_digits = digit_table(font, note_size);
+    let digit_adv = note_digits[0].1;
+    // 编号位数按**总注数**预留：每页编号 1..k 的位数 ≤ 总注数位数（每页重编号不超过总量）。
+    let label_reserve = Length::from_milli(
+        digit_adv
+            .milli()
+            .saturating_mul(decimal_digits(note_texts.len())),
+    );
+    let label_gap = Length::from_milli(digit_adv.milli() / 2);
+    let text_offset = label_reserve + label_gap;
+    let content_width = setup.content_width();
+    let available = {
+        let w = content_width - text_offset;
+        if w.milli() > 0 {
+            w
+        } else {
+            content_width
+        }
+    };
+    // 上标引用参数（D-20 第 13 条 + content-format-rules §1 的上标行）。
+    let ref_size = Length::from_em_per_mille(setup.body_size, 600);
+    let ref_digits = digit_table(font, ref_size);
+    let ref_reserve = Length::from_milli(
+        ref_digits[0]
+            .1
+            .milli()
+            .saturating_mul(decimal_digits(ref_total.max(1))),
+    );
+    let ref_style = RefStyle {
+        size: ref_size,
+        raise: Length::from_em_per_mille(setup.body_size, 350),
+        reserve: ref_reserve,
+        digits: ref_digits,
+    };
+    let mut notes = Vec::with_capacity(note_texts.len());
+    let mut heights = Vec::with_capacity(note_texts.len());
+    for text in note_texts {
+        let layout = build_one_with_width(
+            BlockId(0),
+            BlockKind::Paragraph,
+            text,
+            font,
+            setup,
+            metrics,
+            shaper,
+            shape_cache.as_deref_mut(),
+            available,
+            false, // 注文左对齐（不两端对齐）
+            &[],
+            Length::ZERO,
+        )
+        .map(|(block, _refs)| NoteLayout { lines: block.lines })
+        .unwrap_or(NoteLayout { lines: Vec::new() });
+        let height = Length::from_milli(
+            i32::try_from(layout.lines.len())
+                .unwrap_or(i32::MAX)
+                .saturating_mul(metrics.pitch.milli()),
+        );
+        notes.push(layout);
+        heights.push(height);
+    }
+    NoteSection {
+        notes,
+        heights,
+        metrics,
+        label_reserve,
+        label_gap,
+        text_offset,
+        note_digits,
+        ref_style,
+    }
+}
+
 /// 网格步长：文档里**所有用到**的行距的最大公约数。
 ///
 /// 这样每种字号都**正好**占整数个网格行（A4 无覆盖时：15750 与 27000 → 2250，
@@ -921,6 +1343,8 @@ enum Unit {
         stretch: Length,
         /// 可缩量
         shrink: Length,
+        /// 这是脚注引用槽（T-016）时：引用序号；用于回填落点 x
+        slot: Option<usize>,
     },
 }
 
@@ -955,6 +1379,7 @@ enum Unit {
 /// `⌊S_k·d/S⌋ − ⌊S_{k−1}·d/S⌋`（`S_k` = 前 k 个胶的可伸量累计，`d` = 本行缺口）。
 /// 逐胶取整每个胶最多丢 1 毫点，40 个胶就是 40 毫点，末字右边缘永远差一截；
 /// 累计取整把这个和**望远镜式**收掉：Σ 余量恰好 == d（末字右边缘 == 版心宽，精确相等）。
+#[allow(clippy::too_many_arguments)] // 行内定位的全部输入（项流/记法/区间/带宽/伸缩比/引用槽）
 fn place_line(
     items: &[Item],
     tokens: &[Token],
@@ -963,12 +1388,15 @@ fn place_line(
     from_token: usize,
     measure_width: Length,
     ratio: Option<i32>,
-) -> (Length, Vec<GlyphBox>, usize) {
+    slots: &[(usize, usize)],
+) -> (Length, Vec<GlyphBox>, usize, Vec<(usize, Length)>) {
     // 1) 单元流：Box → 字形（与 token 同序），Glue/Penalty → 间隙
     let mut units: Vec<Unit> = Vec::new();
     let mut ti = from_token;
     if let Some(slice) = items.get(from_item..to_item) {
-        for it in slice {
+        for (offset, it) in slice.iter().enumerate() {
+            // 本项在**全 items** 里的下标（引用槽的表按全下标记）
+            let item_index = from_item + offset;
             match *it {
                 Item::Box { .. } => {
                     units.push(Unit::Glyph(ti));
@@ -982,14 +1410,22 @@ fn place_line(
                     width,
                     stretch,
                     shrink,
+                    slot: None,
                 }),
                 Item::Penalty { width, .. } => {
                     // 禁则惩罚点会带一段固定宽（中西文间距）；它不可伸不可缩
-                    if width.milli() != 0 {
+                    // T-016：脚注引用槽也是 Penalty（INF 不可断），但它的宽度要占位，
+                    // 且要记住"这一项是哪个引用序号"以便回填落点 x。
+                    let slot = slots
+                        .binary_search_by_key(&item_index, |&(index, _)| index)
+                        .ok()
+                        .map(|position| slots[position].1);
+                    if width.milli() != 0 || slot.is_some() {
                         units.push(Unit::Gap {
                             width,
                             stretch: Length::ZERO,
                             shrink: Length::ZERO,
+                            slot,
                         });
                     }
                 }
@@ -997,11 +1433,12 @@ fn place_line(
         }
     }
     // 2) 行尾间隙丢弃（TeX：断点处的胶不占位；行尾空白因此不留空位）
-    while matches!(units.last(), Some(Unit::Gap { .. })) {
+    //    T-016：脚注引用槽**不能**被当行尾胶丢掉（段末引用必须仍然落版）。
+    while matches!(units.last(), Some(Unit::Gap { slot: None, .. })) {
         units.pop();
     }
     if units.is_empty() {
-        return (Length::ZERO, Vec::new(), ti);
+        return (Length::ZERO, Vec::new(), ti, Vec::new());
     }
 
     // 3) 自然宽 / 可伸 / 可缩
@@ -1019,6 +1456,7 @@ fn place_line(
                 width,
                 stretch,
                 shrink,
+                ..
             } => {
                 natural += width;
                 stretch_total += stretch;
@@ -1061,6 +1499,8 @@ fn place_line(
     let mut acc_extra = 0i64;
     let mut x = Length::ZERO;
     let mut out: Vec<GlyphBox> = Vec::with_capacity(units.len());
+    // T-016：引用槽的落点 = 槽宽**之前**的笔位
+    let mut slot_xs: Vec<(usize, Length)> = Vec::new();
     for u in &units {
         match *u {
             Unit::Glyph(t) => {
@@ -1086,7 +1526,15 @@ fn place_line(
                     x += tok.adv;
                 }
             }
-            Unit::Gap { width, stretch, .. } => {
+            Unit::Gap {
+                width,
+                stretch,
+                slot,
+                ..
+            } => {
+                if let Some(ordinal) = slot {
+                    slot_xs.push((ordinal, x));
+                }
                 let mut w = width.milli() as i64;
                 if total != 0 && s_total > 0 && stretch.milli() > 0 {
                     acc_weight += stretch.milli() as i64;
@@ -1098,7 +1546,7 @@ fn place_line(
             }
         }
     }
-    (x, out, ti)
+    (x, out, ti, slot_xs)
 }
 
 #[cfg(test)]
@@ -1207,9 +1655,10 @@ mod tests {
                 id: BlockId(i as u32),
                 kind: *kind,
                 text: text.clone(),
+                footnotes: Vec::new(),
             })
             .collect();
-        let via_new = build_flows(&flows, &[], &font, &setup);
+        let via_new = build_flows(&flows, &[], &font, &setup, &[]);
         assert_eq!(
             via_old, via_new,
             "build_blocks 必须精确转调 build_flows（items + grid 逐字段相同）"
@@ -1346,7 +1795,7 @@ mod tests {
                 width: Length::ZERO,
             },
         ];
-        let (width, glyphs, next) = place_line(
+        let (width, glyphs, next, slot_xs) = place_line(
             &items,
             &tokens,
             0,
@@ -1354,7 +1803,9 @@ mod tests {
             0,
             Length::from_milli(1_000),
             None,
+            &[],
         );
+        assert!(slot_xs.is_empty(), "没有引用槽时不许产出落点");
 
         assert_eq!(next, 2, "两个 Box 必须消费两个 token");
         assert_eq!(glyphs.len(), 2, "一个字形成一个字形盒");
@@ -1385,7 +1836,7 @@ mod tests {
             t.x_offset = Length::ZERO;
             t.y_offset = Length::ZERO;
         }
-        let (width2, glyphs2, _) = place_line(
+        let (width2, glyphs2, _, _) = place_line(
             &items,
             &flat,
             0,
@@ -1393,6 +1844,7 @@ mod tests {
             0,
             Length::from_milli(1_000),
             None,
+            &[],
         );
         assert_eq!(width2, width, "offset 清零不许改变行宽");
         assert_eq!(
@@ -1417,7 +1869,7 @@ mod tests {
                 width: Length::ZERO,
             },
         ];
-        let (width3, glyphs3, _) = place_line(
+        let (width3, glyphs3, _, _) = place_line(
             &stretch_items,
             &tokens,
             0,
@@ -1425,6 +1877,7 @@ mod tests {
             0,
             Length::from_milli(2_000),
             Some(1_000),
+            &[],
         );
         assert_eq!(
             width3,

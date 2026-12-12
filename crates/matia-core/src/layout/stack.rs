@@ -27,12 +27,14 @@ use crate::error::{Code, MatiaError, Result};
 use crate::geom::Length;
 use crate::page::{self, Grid};
 
-use super::build::{BreakToLine, BuiltBlock, KindMetrics};
+use super::build::{BreakToLine, BuiltBlock, KindMetrics, NoteSection, RefSite};
 use super::table::TABLE_MIN_SIDE;
 use super::{
-    first_baseline, Block, BlockId, BlockKind, BuiltItem, FixedBox, FixedPayload, Footprint, Line,
-    Page, PageCursor, PageItem, PageMark, PageSetup, RetreatBudget, TableBox, TableSlice,
+    first_baseline, Block, BlockId, BlockKind, BuiltItem, FixedBox, FixedPayload, Footprint,
+    GlyphBox, Line, Page, PageCursor, PageItem, PageMark, PageSetup, RetreatBudget, TableBox,
+    TableSlice, FOOTNOTE_AREA_ID,
 };
+use skrifa::GlyphId;
 
 // TD-01a：孤寡行阈值。模板规格未定，先写死 2/2——**不改 `PageSetup`**
 //（那是契约文件，`test_contract_page_setup_fields` 钉着字段集）。
@@ -53,10 +55,13 @@ pub(crate) fn stack_blocks(
     setup: &PageSetup,
     grid: Grid,
 ) -> Result<(Vec<Page>, usize)> {
+    let refs: Vec<Vec<RefSite>> = blocks.iter().map(|_| Vec::new()).collect();
     stack_items(
         blocks.into_iter().map(BuiltItem::Lines).collect(),
+        refs,
         setup,
         grid,
+        &NoteSection::default(),
     )
 }
 
@@ -71,10 +76,12 @@ pub(crate) fn stack_blocks(
 /// [`plan_placements`] 的两道闸）。
 pub(crate) fn stack_items(
     items: Vec<BuiltItem>,
+    block_refs: Vec<Vec<RefSite>>,
     setup: &PageSetup,
     grid: Grid,
+    notes: &NoteSection,
 ) -> Result<(Vec<Page>, usize)> {
-    let (plan, _checkpoints) = plan_placements(&items, setup, grid)?;
+    let (plan, _checkpoints) = plan_placements(&items, &block_refs, setup, grid, notes)?;
     // 不变量的闸门：计划里的行数必须等于 pass 1 产出的行数（一行不丢、一行不多）。
     debug_assert_eq!(
         plan.len(),
@@ -88,7 +95,8 @@ pub(crate) fn stack_items(
             .sum::<usize>(),
         "pass 2 必须为每一行恰好安排一个位置"
     );
-    Ok(materialize(items, plan, grid))
+    let materialized = materialize(items, block_refs, plan, grid, setup.content_height(), notes);
+    Ok((materialized.pages, materialized.glyph_count))
 }
 
 /// 一行在页上的位置计划（阶段 A 产物）。
@@ -154,10 +162,12 @@ pub(crate) struct Placement {
 /// 旧实现的最多 65536 轮。
 pub(crate) fn plan_placements(
     items: &[BuiltItem],
+    block_refs: &[Vec<RefSite>],
     setup: &PageSetup,
     grid: Grid,
+    notes: &NoteSection,
 ) -> Result<(Vec<Placement>, Vec<PlanCheckpoint>)> {
-    plan_placements_from(items, setup, grid, None, 0)
+    plan_placements_from(items, block_refs, setup, grid, notes, None, 0)
 }
 
 /// 块边界上的 pass 2 规划快照（T-E7 的检查点续跑，规格 §5.2/§5.4）。
@@ -198,12 +208,16 @@ impl PlanCheckpoint {
 ///   基偏移，所以可以直接与全量检查点逐个比较）。
 pub(crate) fn plan_placements_from(
     items: &[BuiltItem],
+    block_refs: &[Vec<RefSite>],
     setup: &PageSetup,
     grid: Grid,
+    notes: &NoteSection,
     start: Option<PlanCheckpoint>,
     first: usize,
 ) -> Result<(Vec<Placement>, Vec<PlanCheckpoint>)> {
     let content_height = setup.content_height();
+    // T-016：只有真带注文的文档才跑注区约束（无脚注文档这条判据恒假 → 零行为）。
+    let track_notes = !notes.heights.is_empty();
     let mut plan: Vec<Placement> = Vec::new();
     // 分页状态全部收进一个结构（旧实现是 `cursor_y` / `page_has_block` / `frag_lines` /
     // `fragment` 四个散落变量）。逻辑逐行等价，产物逐字节不变（I2）。
@@ -214,7 +228,12 @@ pub(crate) fn plan_placements_from(
     let base = start.map_or(0, |checkpoint| checkpoint.plan_len);
     let mut checkpoints: Vec<PlanCheckpoint> = Vec::with_capacity(items.len() + 2);
 
-    for item in items.iter().skip(first) {
+    // T-016 页级注文记账：本页引用到的注文序号（按引用出现顺序）。
+    // 跨块保留（一页可以有多个块的引用），换页时清空。
+    let mut page_notes: Vec<usize> = Vec::new();
+    for (offset, item) in items.iter().skip(first).enumerate() {
+        let item_index = first + offset;
+        let refs: &[RefSite] = block_refs.get(item_index).map(Vec::as_slice).unwrap_or(&[]);
         // 块边界检查点：放**本块第一行之前**的全部状态（含基偏移后的全局计划长度）。
         checkpoints.push(PlanCheckpoint {
             pc,
@@ -279,152 +298,261 @@ pub(crate) fn plan_placements_from(
         let mut breaks = 0usize;
         let mut frag_start = 0usize;
         let mut bi = 0usize;
-        while bi < total {
-            // **先判后放**：这一行放进来会超出版心时，先做分页决策。
-            // 判据用 T2 的"行底"（基线 + descent），不用行框顶 + 名义行高。
-            let baseline = grid.snap_up(first_baseline(pc.used, m.pitch, m.ascent, m.descent));
-            if pc.overflows(baseline + m.descent, content_height) {
-                // ---- 闸 2（第二道防线）：换页次数上限 ----
-                breaks += 1;
-                if breaks > max_breaks {
-                    return Err(MatiaError::new(
-                        Code::LayoutPageTooShort,
-                        format!(
-                            "分页零进展：{total} 行，版心高 {} 毫点只能放 {capacity} 行，\
-                             孤寡行阈值 {ORPHAN_LINES}/{WIDOW_LINES} 找不到可用断点",
-                            content_height.milli()
-                        ),
-                    ));
-                }
-                // ---- TD-01a 孤寡行：断点两侧都不许少于阈值 ----
-                // `bi` = 本块已排进页面的**行数**（跨页累计），`total` = 本块总**行数**。
-                // 判据吃的是行，不是断点号：`split_point` 把行号经 pass 1 的映射换算一次
-                // （行号 → 产出它的断点 → 该断点之前的行数，往返恒等）。1:1 时它 == `bi`
-                // （零行为变化是**结构性**的）；等号将来破了，它给的仍是真实行数——
-                // 判据不会判在错的行上，也不需要在 release 下降级成错误码。
-                let split = b.break_to_line.split_point(bi);
-                if split_allowed(split) {
-                    // ---- 出口 1：合法断点，正常换页。不撤回、不消耗额度，
-                    // 新页重新获得一次额度（§2.5 规则 1 的块级实现）。
-                    pc.open_page();
-                    retreat.reset();
-                    at_page_start = true;
-                    frag_start = bi;
-                    // T-015：表格续页在页首先重印表头（占高在规划阶段一起记）。
-                    pending_header =
-                        reserve_table_header(&mut pc, m, grid, content_height, bi, reprint_header);
-                    continue;
-                }
-                // ---- 断点不合法：事务化撤回（额度内）或硬切兜底（额度用尽）----
-                // T-015：表格**不存在任何合法切点**（总行数 < 2*min_side）时，撤回也变不出
-                // 合法切点——直接按页容量硬切（任务书允许的例外：整表高于整页不 panic）。
-                // 普通段仍走下面的"撤回 → 硬切"两段式。
-                let table_cannot_split = table.is_some()
-                    && !(1..total).any(|at| page::table_split_allowed(total, at, TABLE_MIN_SIDE));
-                if table_cannot_split {
-                    pc.open_page();
-                    at_page_start = true;
-                    frag_start = bi;
-                    pending_header =
-                        reserve_table_header(&mut pc, m, grid, content_height, bi, reprint_header);
-                    continue;
-                }
-                // 快照必须在任何截断之前打：五项里的 `plan_len` 就是"截回哪里"。
-                let mark = PageMark::new(&pc, plan.len(), frag_start, bi);
-                // 不满足阈值就把断点**前移**：撤回的行重新排到下一页；撤到一行不剩时，
-                // 效果就是「整块推下页」——这正是孤行/寡行的标准处置。
-                // 断点**只能在本片段内前移**：片段之前的行早就落在前几页上了，
-                // 把它们一起回退会重复排版（实测：样张文本层少 107 字、保真 97.8%）。
-                let mut at = split;
-                while at > frag_start && !split_allowed(at) {
-                    // 额度用尽就不再往下找：再退只会重复同一裁决（零进展）。
-                    if retreat.exhausted() {
-                        break;
+        // T-016：本页已落行快照（注区反向约束的撤回单位是"行"）。
+        // 只在当前块内有效（块首清空）：一页的注文可以来自多个块，但撤回只撤
+        // "当前块在本页的最后几行"——跨块回退会推倒已收口的块，属 T-009 之外的机制。
+        let mut line_marks: Vec<(PageMark, bool)> = Vec::new();
+        // 内层 `while` 之后还要再做一次"段后距 + 注区"检查；若需要撤回并换页，
+        // 必须回到内层继续排剩下的行 —— 因此用外层循环表达"块收口可被推翻一次"。
+        loop {
+            while bi < total {
+                // **先判后放**：这一行放进来会超出版心时，先做分页决策。
+                // 判据用 T2 的"行底"（基线 + descent），不用行框顶 + 名义行高。
+                let baseline = grid.snap_up(first_baseline(pc.used, m.pitch, m.ascent, m.descent));
+                if pc.overflows(baseline + m.descent, content_height) {
+                    // ---- 闸 2（第二道防线）：换页次数上限 ----
+                    breaks += 1;
+                    if breaks > max_breaks {
+                        return Err(MatiaError::new(
+                            Code::LayoutPageTooShort,
+                            format!(
+                                "分页零进展：{total} 行，版心高 {} 毫点只能放 {capacity} 行，\
+                                 孤寡行阈值 {ORPHAN_LINES}/{WIDOW_LINES} 找不到可用断点",
+                                content_height.milli()
+                            ),
+                        ));
                     }
-                    at -= 1;
-                }
-                if at < bi && retreat.try_spend() {
-                    // ---- 出口 2：事务化撤回。**五项全还**，再把本片段尾部退到 `at` ----
-                    // 少还一项就是 TD-23 的"半回滚"：`plan` 截了、`frag_lines` 减了，
-                    // 但游标没退 → 下一轮同样溢出、同样回退 → 零进展。
-                    mark.restore(&mut plan, &mut pc, &mut frag_start, &mut bi);
-                    // 撤回的行不丢数据，只从"计划"里摘掉；换页后按原顺序重放。
-                    // `bi - at` 一定 ≤ 本页片段行数（`at >= frag_start` 是回退下界）。
-                    let back = bi - at;
-                    debug_assert!(
-                        back <= pc.frag_lines,
-                        "撤回行数不得超过本页片段行数（at 必须 ≥ frag_start）"
-                    );
-                    // `min` 在 release 下只是防御；`withdraw_lines` 内部另有 debug 断言。
-                    let back = back.min(pc.frag_lines);
-                    // 计划截断 + 片段记账必须**成对**（§2.5 里 plan 与 pc 是同一笔账）。
-                    plan.truncate(mark.plan_len - back);
-                    pc.withdraw_lines(back);
-                    bi = at;
-                    // 后继 (a)：换页（"留本页"的后继 (b) 属 T-016 注区，本轮不做）。
+                    // ---- TD-01a 孤寡行：断点两侧都不许少于阈值 ----
+                    // `bi` = 本块已排进页面的**行数**（跨页累计），`total` = 本块总**行数**。
+                    // 判据吃的是行，不是断点号：`split_point` 把行号经 pass 1 的映射换算一次
+                    // （行号 → 产出它的断点 → 该断点之前的行数，往返恒等）。1:1 时它 == `bi`
+                    // （零行为变化是**结构性**的）；等号将来破了，它给的仍是真实行数——
+                    // 判据不会判在错的行上，也不需要在 release 下降级成错误码。
+                    let split = b.break_to_line.split_point(bi);
+                    if split_allowed(split) {
+                        // ---- 出口 1：合法断点，正常换页。不撤回、不消耗额度，
+                        // 新页重新获得一次额度（§2.5 规则 1 的块级实现）。
+                        pc.open_page();
+                        retreat.reset();
+                        at_page_start = true;
+                        frag_start = bi;
+                        // T-015：表格续页在页首先重印表头（占高在规划阶段一起记）。
+                        pending_header = reserve_table_header(
+                            &mut pc,
+                            m,
+                            grid,
+                            content_height,
+                            bi,
+                            reprint_header,
+                        );
+                        // T-016：新页从零开始记注文/行快照。
+                        page_notes.clear();
+                        line_marks.clear();
+                        continue;
+                    }
+                    // ---- 断点不合法：事务化撤回（额度内）或硬切兜底（额度用尽）----
+                    // T-015：表格**不存在任何合法切点**（总行数 < 2*min_side）时，撤回也变不出
+                    // 合法切点——直接按页容量硬切（任务书允许的例外：整表高于整页不 panic）。
+                    // 普通段仍走下面的"撤回 → 硬切"两段式。
+                    let table_cannot_split = table.is_some()
+                        && !(1..total)
+                            .any(|at| page::table_split_allowed(total, at, TABLE_MIN_SIDE));
+                    if table_cannot_split {
+                        pc.open_page();
+                        at_page_start = true;
+                        frag_start = bi;
+                        pending_header = reserve_table_header(
+                            &mut pc,
+                            m,
+                            grid,
+                            content_height,
+                            bi,
+                            reprint_header,
+                        );
+                        page_notes.clear();
+                        line_marks.clear();
+                        continue;
+                    }
+                    // 快照必须在任何截断之前打：五项里的 `plan_len` 就是"截回哪里"。
+                    let mark = PageMark::new(&pc, plan.len(), frag_start, bi);
+                    // 不满足阈值就把断点**前移**：撤回的行重新排到下一页；撤到一行不剩时，
+                    // 效果就是「整块推下页」——这正是孤行/寡行的标准处置。
+                    // 断点**只能在本片段内前移**：片段之前的行早就落在前几页上了，
+                    // 把它们一起回退会重复排版（实测：样张文本层少 107 字、保真 97.8%）。
+                    let mut at = split;
+                    while at > frag_start && !split_allowed(at) {
+                        // 额度用尽就不再往下找：再退只会重复同一裁决（零进展）。
+                        if retreat.exhausted() {
+                            break;
+                        }
+                        at -= 1;
+                    }
+                    if at < bi && retreat.try_spend() {
+                        // ---- 出口 2：事务化撤回。**五项全还**，再把本片段尾部退到 `at` ----
+                        // 少还一项就是 TD-23 的"半回滚"：`plan` 截了、`frag_lines` 减了，
+                        // 但游标没退 → 下一轮同样溢出、同样回退 → 零进展。
+                        mark.restore(&mut plan, &mut pc, &mut frag_start, &mut bi);
+                        // 撤回的行不丢数据，只从"计划"里摘掉；换页后按原顺序重放。
+                        // `bi - at` 一定 ≤ 本页片段行数（`at >= frag_start` 是回退下界）。
+                        let back = bi - at;
+                        debug_assert!(
+                            back <= pc.frag_lines,
+                            "撤回行数不得超过本页片段行数（at 必须 ≥ frag_start）"
+                        );
+                        // `min` 在 release 下只是防御；`withdraw_lines` 内部另有 debug 断言。
+                        let back = back.min(pc.frag_lines);
+                        // 计划截断 + 片段记账必须**成对**（§2.5 里 plan 与 pc 是同一笔账）。
+                        plan.truncate(mark.plan_len - back);
+                        pc.withdraw_lines(back);
+                        bi = at;
+                        // 后继 (a)：换页（"留本页"的后继 (b) 属 T-016 注区，本轮不做）。
+                        pc.open_page();
+                        at_page_start = true;
+                        frag_start = bi;
+                        pending_header = reserve_table_header(
+                            &mut pc,
+                            m,
+                            grid,
+                            content_height,
+                            bi,
+                            reprint_header,
+                        );
+                        page_notes.clear();
+                        line_marks.clear();
+                        continue;
+                    }
+                    // ---- 出口 3：硬切兜底（额度用尽 / 已到片段起点退不动）----
+                    // 先判"能不能硬切"：块没有任何合法断点、又高于一整页时，任何切片都必然
+                    // 违反孤寡行（3 行块 / 2 行容量只能 2+1 或 1+2），按既有契约报 MT-2002。
+                    // 文案逐字沿用 TD-23（`tests/page_overflow.rs` 钉着两个数字与阈值）。
+                    // 表格不走这条：表格的硬切兜底是**允许的**（见任务书），已在上面处理。
+                    if table.is_none() && !has_legal_split(total) && total > capacity {
+                        return Err(MatiaError::new(
+                            Code::LayoutPageTooShort,
+                            format!(
+                                "分页零进展：{total} 行，版心高 {} 毫点只能放 {capacity} 行，\
+                                 孤寡行阈值 {ORPHAN_LINES}/{WIDOW_LINES} 找不到可用断点",
+                                content_height.milli()
+                            ),
+                        ));
+                    }
+                    // 按"能放下的行数"硬切：本页已落进计划的行**全部收下**（不撤回），
+                    // 换页后从 `bi` 继续。与正常换页的唯一差别是：断点不合法也照切。
+                    // 新页是空的且容量 ≥ 1（闸 1）→ 下一轮至少落一行 → 必然前进。
                     pc.open_page();
                     at_page_start = true;
                     frag_start = bi;
                     pending_header =
                         reserve_table_header(&mut pc, m, grid, content_height, bi, reprint_header);
+                    page_notes.clear();
+                    line_marks.clear();
                     continue;
                 }
-                // ---- 出口 3：硬切兜底（额度用尽 / 已到片段起点退不动）----
-                // 先判"能不能硬切"：块没有任何合法断点、又高于一整页时，任何切片都必然
-                // 违反孤寡行（3 行块 / 2 行容量只能 2+1 或 1+2），按既有契约报 MT-2002。
-                // 文案逐字沿用 TD-23（`tests/page_overflow.rs` 钉着两个数字与阈值）。
-                // 表格不走这条：表格的硬切兜底是**允许的**（见任务书），已在上面处理。
-                if table.is_none() && !has_legal_split(total) && total > capacity {
-                    return Err(MatiaError::new(
-                        Code::LayoutPageTooShort,
-                        format!(
-                            "分页零进展：{total} 行，版心高 {} 毫点只能放 {capacity} 行，\
-                             孤寡行阈值 {ORPHAN_LINES}/{WIDOW_LINES} 找不到可用断点",
-                            content_height.milli()
-                        ),
-                    ));
-                }
-                // 按"能放下的行数"硬切：本页已落进计划的行**全部收下**（不撤回），
-                // 换页后从 `bi` 继续。与正常换页的唯一差别是：断点不合法也照切。
-                // 新页是空的且容量 ≥ 1（闸 1）→ 下一轮至少落一行 → 必然前进。
-                pc.open_page();
-                at_page_start = true;
-                frag_start = bi;
-                pending_header =
-                    reserve_table_header(&mut pc, m, grid, content_height, bi, reprint_header);
-                continue;
-            }
-            debug_assert!(
-                grid.is_on_grid(baseline),
-                "基线必须落在网格 origin+k·pitch 上"
-            );
+                debug_assert!(
+                    grid.is_on_grid(baseline),
+                    "基线必须落在网格 origin+k·pitch 上"
+                );
 
-            plan.push(Placement {
-                id: b.id,
-                kind: b.kind,
-                fragment: pc.fragment,
-                // 行框顶 = 基线 − ascent：**页内绝对坐标**，与游标、页号、片段号无关。
-                // 这就是 `Block::top` 的唯一来源（旧实现存的是 `frag_top`=游标值）。
-                top: baseline - m.ascent,
-                // 编辑层要的三项纵向度量（T-E1）：pass 1 已算好，pass 2 只跟着行走。
-                ascent: m.ascent,
-                descent: m.descent,
-                pitch: m.pitch,
-                baseline,
-                page_break: at_page_start,
-                header_baseline: pending_header.take(),
-            });
-            at_page_start = false;
-            // 落地 + 记账（一对动作）：占用到本行行底，片段行数 +1
-            // 下一行的行顶 = 本行行底（行距的下半份在下次取首基线时补上）
-            pc.place_line(baseline + m.descent);
-            bi += 1;
-        }
-        if pc.has_fragment_lines() {
-            // 片段在块末收进当前页（`place_line` 已把 `has_content` 置真）
-            // 段后距 = 一整行行距（v3 的硬编码行为）+ `props.space_after`（v4，默认 0）
+                // T-016：落行前打快照（注区反向约束撤回用）。
+                line_marks.push((
+                    PageMark::new(&pc, plan.len(), frag_start, bi),
+                    !pc.has_content,
+                ));
+                plan.push(Placement {
+                    id: b.id,
+                    kind: b.kind,
+                    fragment: pc.fragment,
+                    // 行框顶 = 基线 − ascent：**页内绝对坐标**，与游标、页号、片段号无关。
+                    // 这就是 `Block::top` 的唯一来源（旧实现存的是 `frag_top`=游标值）。
+                    top: baseline - m.ascent,
+                    // 编辑层要的三项纵向度量（T-E1）：pass 1 已算好，pass 2 只跟着行走。
+                    ascent: m.ascent,
+                    descent: m.descent,
+                    pitch: m.pitch,
+                    baseline,
+                    page_break: at_page_start,
+                    header_baseline: pending_header.take(),
+                });
+                at_page_start = false;
+                // 落地 + 记账（一对动作）：占用到本行行底，片段行数 +1
+                // 下一行的行顶 = 本行行底（行距的下半部在下次取首基线时补上）
+                pc.place_line(baseline + m.descent);
+                bi += 1;
+                // T-016：本行引用到的注文进入本页注区。
+                for site in refs.iter().filter(|site| site.line == bi - 1) {
+                    page_notes.push(site.note);
+                }
+                // T-016 反向约束：正文 + 本页注区必须放得下（且注区高 ≤ 版心/3）。
+                // 放不下就把本块在本页的最后几行退回下一页，直到放得下或退无可退。
+                if track_notes
+                    && !page_notes.is_empty()
+                    && !note_page_fits(&page_notes, notes, pc.used, content_height)
+                {
+                    let retreated = retreat_for_notes(
+                        &mut plan,
+                        &mut pc,
+                        &mut frag_start,
+                        &mut bi,
+                        &mut page_notes,
+                        &mut line_marks,
+                        refs,
+                        &b.break_to_line,
+                        notes,
+                        content_height,
+                        &split_allowed,
+                    );
+                    if retreated {
+                        // 被撤回的行重新排到新页（新页从 `bi` 开始）。
+                        pc.open_page();
+                        retreat.reset();
+                        at_page_start = true;
+                        frag_start = bi;
+                        pending_header = None;
+                        page_notes.clear();
+                        line_marks.clear();
+                        continue;
+                    }
+                    // 退无可退（页上唯一一行，撤了就是空页 + 下页同样放不下）：
+                    // 接受注区溢出，不让分页器零进展。
+                }
+            }
+            // 块收口：段后距 = 一整行行距（v3 的硬编码行为）+ `props.space_after`（v4，默认 0）。
             // T-011 会把它换成 `grid.pitch * m.space_rows`（本轮**不做**，见 T-009 报告）。
-            pc.advance_block_tail(setup.line_height(m.size) + b.space_after);
+            let mut reopen = false;
+            if pc.has_fragment_lines() {
+                pc.advance_block_tail(setup.line_height(m.size) + b.space_after);
+                // T-016：段后距也算正文占高——加完再判一次注区；放不下就撤回最后几行。
+                if track_notes
+                    && !page_notes.is_empty()
+                    && !note_page_fits(&page_notes, notes, pc.used, content_height)
+                {
+                    reopen = retreat_for_notes(
+                        &mut plan,
+                        &mut pc,
+                        &mut frag_start,
+                        &mut bi,
+                        &mut page_notes,
+                        &mut line_marks,
+                        refs,
+                        &b.break_to_line,
+                        notes,
+                        content_height,
+                        &split_allowed,
+                    );
+                    if reopen {
+                        pc.open_page();
+                        retreat.reset();
+                        at_page_start = true;
+                        frag_start = bi;
+                        pending_header = None;
+                        page_notes.clear();
+                        line_marks.clear();
+                    }
+                }
+            }
+            if !reopen {
+                break;
+            }
         }
     }
     // 文档末尾检查点（长度 = 块数 + 1，与规格 §5.2 的 `checkpoints` 同形）
@@ -439,6 +567,95 @@ pub(crate) fn plan_placements_from(
 /// 一行在给定游标下的**行底**（基线 + descent）：分页判据与容量计算唯一口径。
 fn line_bottom(cursor_y: Length, m: KindMetrics, grid: Grid) -> Length {
     grid.snap_up(first_baseline(cursor_y, m.pitch, m.ascent, m.descent)) + m.descent
+}
+
+/// 本页"正文 + 注区"是否放得下（T-016 的反向约束判据）。
+///
+/// 两条同时成立才算放得下：
+/// 1. **注区高 ≤ 版心高 / 3**（T-060 / content-format-rules §1 的硬上限，整数除法）；
+/// 2. 注区从版心底往上放：`正文占高 + 注区高 ≤ 版心高`（注区不压正文）。
+fn note_page_fits(
+    page_notes: &[usize],
+    notes: &NoteSection,
+    used: Length,
+    content_height: Length,
+) -> bool {
+    let height = note_page_height(notes, page_notes);
+    let cap = Length::from_milli(content_height.milli() / 3);
+    height <= cap && used + height <= content_height
+}
+
+/// 一组注文的合计占高（页级注区高度预算，T-016）。
+fn note_page_height(notes: &NoteSection, page_notes: &[usize]) -> Length {
+    let mut height = Length::ZERO;
+    for &index in page_notes {
+        if let Some(&note_height) = notes.heights.get(index) {
+            height += note_height;
+        }
+    }
+    height
+}
+
+/// 注区反向约束：把**当前块在本页**的最后几行退回下一页，直到本页放得下注区。
+///
+/// 事务化程度与 T-009 相同：每次撤回都走 [`PageMark::restore`]（五项全还），
+/// 因此 `plan` / `pc` / `frag_start` / `bi` 四份账不会半还。
+///
+/// # 终止性（不变式）
+///
+/// 每次循环要么弹掉一个快照（`bi` 严格减小），要么退出；快照只有本页已落的行，
+/// 而"页上唯一一行"绝不撤回（撤了就是空页，下一页同样放不下 → 零进展），
+/// 所以每次调用最多撤回 `本页行数 − 1` 行，且调用方随即换页让 `bi` 之前进。
+/// 总循环步数仍是 `O(总行数 + 换页次数)`，不会退化成无限换页。
+///
+/// 返回 `true` = 已撤回并需要换页；`false` = 退无可退（调用方接受注区溢出）。
+#[allow(clippy::too_many_arguments)] // 撤回事务的完整输入显式列出（与 PageMark::restore 同风格）
+fn retreat_for_notes(
+    plan: &mut Vec<Placement>,
+    pc: &mut PageCursor,
+    frag_start: &mut usize,
+    bi: &mut usize,
+    page_notes: &mut Vec<usize>,
+    line_marks: &mut Vec<(PageMark, bool)>,
+    refs: &[RefSite],
+    break_to_line: &BreakToLine,
+    notes: &NoteSection,
+    content_height: Length,
+    split_allowed: &dyn Fn(usize) -> bool,
+) -> bool {
+    let mut retreated = false;
+    loop {
+        let Some(&(mark, page_was_empty)) = line_marks.last() else {
+            break;
+        };
+        // 撤了这一行页面就空了：下一页状态与这一页相同（同样放不下），
+        // 撤了只会零进展 —— 接受溢出，把这一行留在页上。
+        if page_was_empty && line_marks.len() == 1 {
+            break;
+        }
+        let before = *bi;
+        mark.restore(plan, pc, frag_start, bi);
+        line_marks.pop();
+        // 被撤回各行引用到的注文也随之离开本页（它们是本页注文记账的尾段）。
+        let dropped = refs
+            .iter()
+            .filter(|site| site.line >= *bi && site.line < before)
+            .count();
+        if dropped > 0 {
+            let keep = page_notes.len().saturating_sub(dropped);
+            page_notes.truncate(keep);
+        }
+        retreated = true;
+        if *bi == *frag_start {
+            break; // 退到片段起点：本块在本页不再有行
+        }
+        if note_page_fits(page_notes, notes, pc.used, content_height)
+            && split_allowed(break_to_line.split_point(*bi))
+        {
+            break;
+        }
+    }
+    retreated
 }
 
 /// 跨页表续页的表头重印（T-015）：新页先占表头行高，返回表头行基线。
@@ -507,7 +724,24 @@ fn has_legal_split(total: usize) -> bool {
 ///
 /// 本轮 `items` 里只有行盒（`plan_placements` 已拒绝其他变体），所以这里把行盒的
 /// 行序列按计划搬进 `Page::blocks`；`Page::items` 保持空（I2 的结构性前提）。
-fn materialize(items: Vec<BuiltItem>, plan: Vec<Placement>, grid: Grid) -> (Vec<Page>, usize) {
+///
+/// # 脚注（T-016）
+///
+/// - 正文行里的引用 → 该行**之后**追加一条"上标行"（同一 `Block` 的第二条 `Line`，
+///   基线抬升 0.35× 正文字号、字号 0.6×）。渲染器只读 `Line::baseline`，所以
+///   三渲染器零改动就能画出上标；文本层也能检索到编号。
+/// - 每页引用到的注文 → 页底追加一个 `Block`（`id == FOOTNOTE_AREA_ID`，
+///   `fragment == 该页在输出里的页下标`），行内先编号（9pt）再注文（9pt 左对齐）。
+/// - 页内编号 k 按引用在该页的出现顺序 1..k 连续（T-060 的"每页重编号"）。
+#[allow(clippy::too_many_arguments)] // 落页的全部输入（盒子/引用/计划/网格/版心/注文）
+fn materialize(
+    items: Vec<BuiltItem>,
+    block_refs: Vec<Vec<RefSite>>,
+    plan: Vec<Placement>,
+    grid: Grid,
+    content_height: Length,
+    notes: &NoteSection,
+) -> MaterializedPages {
     let mut pages: Vec<Page> = Vec::new();
     let mut current = Page {
         blocks: Vec::new(),
@@ -518,14 +752,37 @@ fn materialize(items: Vec<BuiltItem>, plan: Vec<Placement>, grid: Grid) -> (Vec<
     let mut frag: Option<Fragment> = None;
     // T-015：续页重印用的表头行（在搬走行盒之前摘出来；只有表格块有）。
     let headers = table_headers(&items);
-    // 计划与行严格同序（计划就是由行序列算出来的），所以直接顺序取行。
-    // 非行盒在本轮没有放置计划（`plan_placements` 已提前报错），这里不会被消费。
-    let mut lines = items.into_iter().flat_map(|item| match item {
-        BuiltItem::Lines(b) => b.lines,
-        BuiltItem::Fixed(_) | BuiltItem::Table(_) | BuiltItem::Float(_) => Vec::new(),
-    });
+    // 每行（全局行序）带自己的引用落点：plan 与行严格同序，所以这两条流可以 zip。
+    let mut flat_refs: Vec<Vec<RefSite>> = Vec::new();
+    for (item, refs) in items.iter().zip(block_refs.iter()) {
+        if let BuiltItem::Lines(b) = item {
+            for line_no in 0..b.lines.len() {
+                flat_refs.push(
+                    refs.iter()
+                        .copied()
+                        .filter(|site| site.line == line_no)
+                        .collect(),
+                );
+            }
+        }
+    }
+    let mut lines = items
+        .into_iter()
+        .flat_map(|item| match item {
+            BuiltItem::Lines(b) => b.lines,
+            BuiltItem::Fixed(_) | BuiltItem::Table(_) | BuiltItem::Float(_) => Vec::new(),
+        })
+        .zip(flat_refs);
+    // T-016 页级记账：本页注文序号（按引用出现顺序）、本页引用计数（每页重编号）。
+    let mut page_notes: Vec<usize> = Vec::new();
+    let mut page_ref_count = 0i32;
+    // T-E7 记账：每页的计划起点与字形数。
+    let mut page_starts: Vec<usize> = Vec::new();
+    let mut page_glyphs: Vec<usize> = Vec::new();
+    let mut page_first_plan = 0usize;
+    let mut page_glyph_count = 0usize;
 
-    for p in plan {
+    for (plan_index, p) in plan.into_iter().enumerate() {
         if p.page_break {
             close_fragment(&mut current, &mut frag);
             // 换页点必须真的"有内容可换"才落页：孤寡行撤回把整片段退回后，计划里可能出现
@@ -534,6 +791,17 @@ fn materialize(items: Vec<BuiltItem>, plan: Vec<Placement>, grid: Grid) -> (Vec<
             // 而不是把一张白纸塞进 `LayoutResult`。T-009 的硬切兜底会放大这种连续换页
             // （撤回/硬切都发生在"本页一行未落"的时刻），故一并在此收口。
             if !current.blocks.is_empty() || !current.items.is_empty() {
+                append_note_block(
+                    &mut current,
+                    notes,
+                    &page_notes,
+                    pages.len(),
+                    content_height,
+                    &mut page_glyph_count,
+                );
+                page_starts.push(page_first_plan);
+                page_glyphs.push(page_glyph_count);
+                page_glyph_count = 0;
                 pages.push(current);
                 current = Page {
                     blocks: Vec::new(),
@@ -541,6 +809,9 @@ fn materialize(items: Vec<BuiltItem>, plan: Vec<Placement>, grid: Grid) -> (Vec<
                     items: Vec::new(),
                 };
             }
+            page_notes.clear();
+            page_ref_count = 0;
+            page_first_plan = plan_index;
         }
         let need_new = match &frag {
             Some(f) => f.id != p.id || f.fragment != p.fragment,
@@ -574,12 +845,13 @@ fn materialize(items: Vec<BuiltItem>, plan: Vec<Placement>, grid: Grid) -> (Vec<
                 }
                 hl.baseline = header_baseline;
                 glyph_count += hl.glyphs.len();
+                page_glyph_count += hl.glyphs.len();
                 if let Some(f) = frag.as_mut() {
                     f.lines.push(hl);
                 }
             }
         }
-        let Some(mut line) = lines.next() else {
+        let Some((mut line, line_refs)) = lines.next() else {
             debug_assert!(false, "pass 1 的行数少于 pass 2 的计划：不能丢内容");
             break;
         };
@@ -589,8 +861,47 @@ fn materialize(items: Vec<BuiltItem>, plan: Vec<Placement>, grid: Grid) -> (Vec<
         }
         line.baseline = p.baseline;
         glyph_count += line.glyphs.len();
+        page_glyph_count += line.glyphs.len();
+        // T-016：本行引用 → 本页注文记账 + 行后追加一条上标行。
+        let mut superscript: Option<Line> = None;
+        if !line_refs.is_empty() {
+            let mut sorted = line_refs.clone();
+            sorted.sort_by_key(|site| site.x);
+            let mut glyphs: Vec<GlyphBox> = Vec::new();
+            for site in sorted {
+                page_ref_count += 1;
+                page_notes.push(site.note);
+                let anchor = superscript_anchor(&line, site.x);
+                append_number(
+                    &mut glyphs,
+                    page_ref_count,
+                    notes.ref_style.size,
+                    &notes.ref_style.digits,
+                    site.x,
+                    p.baseline - notes.ref_style.raise,
+                    anchor,
+                );
+            }
+            if !glyphs.is_empty() {
+                let width = glyphs
+                    .last()
+                    .map(|g| g.x + g.advance)
+                    .unwrap_or(Length::ZERO);
+                superscript = Some(Line {
+                    glyphs,
+                    baseline: p.baseline - notes.ref_style.raise,
+                    width,
+                    badness: 0,
+                });
+            }
+        }
         if let Some(f) = frag.as_mut() {
             f.lines.push(line);
+            if let Some(sup) = superscript {
+                glyph_count += sup.glyphs.len();
+                page_glyph_count += sup.glyphs.len();
+                f.lines.push(sup);
+            }
         }
     }
     close_fragment(&mut current, &mut frag);
@@ -600,9 +911,199 @@ fn materialize(items: Vec<BuiltItem>, plan: Vec<Placement>, grid: Grid) -> (Vec<
     );
 
     if !current.blocks.is_empty() || !current.items.is_empty() || pages.is_empty() {
+        append_note_block(
+            &mut current,
+            notes,
+            &page_notes,
+            pages.len(),
+            content_height,
+            &mut page_glyph_count,
+        );
+        page_starts.push(page_first_plan);
+        page_glyphs.push(page_glyph_count);
         pages.push(current);
     }
-    (pages, glyph_count)
+    MaterializedPages {
+        glyph_count,
+        pages,
+        page_starts,
+        page_glyphs,
+    }
+}
+
+/// 一页的页底注区块（T-016）：一条 `Block`，每行 = 一条注（可多行），行首是编号。
+///
+/// 注区放在版心底往上 `注区高` 处：`top = 版心高 − Σ注文高`。占高与规划阶段
+/// （[`NoteSection::heights`]）同源，所以"规划说放得下"与"落页真的放得下"不会打架。
+fn append_note_block(
+    page: &mut Page,
+    notes: &NoteSection,
+    page_notes: &[usize],
+    page_index: usize,
+    content_height: Length,
+    page_glyph_count: &mut usize,
+) {
+    if page_notes.is_empty() || notes.notes.is_empty() {
+        return;
+    }
+    let height = note_page_height(notes, page_notes);
+    let top = content_height - height;
+    let m = notes.metrics;
+    let mut lines: Vec<Line> = Vec::new();
+    let mut cursor = top;
+    for (k, &note_index) in page_notes.iter().enumerate() {
+        let number = i32::try_from(k + 1).unwrap_or(i32::MAX);
+        let Some(layout) = notes.notes.get(note_index) else {
+            continue;
+        };
+        let note_height = notes
+            .heights
+            .get(note_index)
+            .copied()
+            .unwrap_or(Length::ZERO);
+        let lead = first_baseline(Length::ZERO, m.pitch, m.ascent, m.descent);
+        if layout.lines.is_empty() {
+            // 空注文：仍保留一行编号（不产空注区行）。
+            let baseline = cursor + lead;
+            let mut glyphs: Vec<GlyphBox> = Vec::new();
+            append_number(
+                &mut glyphs,
+                number,
+                m.size,
+                &notes.note_digits,
+                note_number_x(notes, number),
+                baseline,
+                (0, 1),
+            );
+            *page_glyph_count += glyphs.len();
+            lines.push(Line {
+                glyphs,
+                baseline,
+                width: notes.text_offset,
+                badness: 0,
+            });
+            cursor += note_height.max(m.pitch);
+            continue;
+        }
+        for (line_no, source) in layout.lines.iter().enumerate() {
+            let baseline = cursor
+                + lead
+                + Length::from_milli(
+                    i32::try_from(line_no)
+                        .unwrap_or(i32::MAX)
+                        .saturating_mul(m.pitch.milli()),
+                );
+            let mut glyphs: Vec<GlyphBox> = Vec::with_capacity(source.glyphs.len() + 2);
+            if line_no == 0 {
+                append_number(
+                    &mut glyphs,
+                    number,
+                    m.size,
+                    &notes.note_digits,
+                    note_number_x(notes, number),
+                    baseline,
+                    (0, 1),
+                );
+            }
+            for g in &source.glyphs {
+                let mut glyph = *g;
+                glyph.x += notes.text_offset;
+                glyph.baseline = baseline;
+                glyphs.push(glyph);
+            }
+            *page_glyph_count += glyphs.len();
+            lines.push(Line {
+                glyphs,
+                baseline,
+                width: source.width + notes.text_offset,
+                badness: 0,
+            });
+        }
+        cursor += note_height;
+    }
+    if lines.is_empty() {
+        return;
+    }
+    page.blocks.push(Block {
+        id: FOOTNOTE_AREA_ID,
+        fragment: u16::try_from(page_index).unwrap_or(u16::MAX),
+        kind: BlockKind::Paragraph,
+        lines,
+        top,
+        ascent: m.ascent,
+        descent: m.descent,
+        pitch: m.pitch,
+    });
+}
+
+/// 注文编号的左缘 x：右对齐到 `label_reserve` 的右缘（编号位数 < 预留位数时靠右）。
+fn note_number_x(notes: &NoteSection, number: i32) -> Length {
+    let mut width = Length::ZERO;
+    for digit in decimal_digits(number) {
+        if let Some(&(_, advance)) = notes.note_digits.get(digit) {
+            width += advance;
+        }
+    }
+    let x = notes.label_reserve - width;
+    if x.milli() > 0 {
+        x
+    } else {
+        Length::ZERO
+    }
+}
+
+/// `number` 的十进制位（高位在前）。
+fn decimal_digits(mut number: i32) -> Vec<usize> {
+    if number <= 0 {
+        return vec![0];
+    }
+    let mut digits = Vec::new();
+    while number > 0 {
+        digits.push((number % 10) as usize);
+        number /= 10;
+    }
+    digits.reverse();
+    digits
+}
+
+/// 把 `number` 的字形追加到 `glyphs`：从 `x` 起、基线 `baseline`、字号 `size`。
+fn append_number(
+    glyphs: &mut Vec<GlyphBox>,
+    number: i32,
+    size: Length,
+    table: &[(GlyphId, Length); 10],
+    x: Length,
+    baseline: Length,
+    anchor: (u32, u32),
+) {
+    let mut pen = x;
+    for digit in decimal_digits(number) {
+        let Some(&(gid, advance)) = table.get(digit) else {
+            continue;
+        };
+        glyphs.push(GlyphBox {
+            gid,
+            ch: char::from(b'0' + digit as u8),
+            x: pen,
+            baseline,
+            advance,
+            size,
+            cluster_start: anchor.0,
+            cluster_end: anchor.1,
+        });
+        pen += advance;
+    }
+}
+
+/// 上标行的簇锚点：取正文行里 x ≤ 槽位的第一字形簇（簇区间不变量要求非空）。
+fn superscript_anchor(line: &Line, x: Length) -> (u32, u32) {
+    match line.glyphs.iter().find(|g| g.x + g.advance > x) {
+        Some(g) => (g.cluster_start, g.cluster_end),
+        None => match line.glyphs.last() {
+            Some(g) => (g.cluster_start, g.cluster_end),
+            None => (0, 1),
+        },
+    }
 }
 
 /// 阶段 B 的**可复用产物**（T-E7）：页面 + 每页在计划里的起点 + 每页字形数。
@@ -782,8 +1283,11 @@ fn materialize_copied(
 /// 产物与搬移版 [`materialize`] 逐字段相同（`incremental == full` 的测试同时钉住两条路径）。
 pub(crate) fn materialize_shared(
     items: &[BuiltItem],
+    block_refs: &[Vec<RefSite>],
     plan: &[Placement],
     grid: Grid,
+    content_height: Length,
+    notes: &NoteSection,
 ) -> MaterializedPages {
     let expected = flat_line_refs(items).count();
     debug_assert_eq!(
@@ -791,6 +1295,19 @@ pub(crate) fn materialize_shared(
         plan.len(),
         "pass 1 的行数必须等于 pass 2 的计划条数"
     );
+    // T-016：带脚注的文档走**搬移版**（先 clone 一份盒子再落页）：注区块与上标行
+    // 需要逐行构造，复用不了"只 clone 行"的快路径。无脚注文档仍然走原来的零克隆路径
+    // （零行为变化的性能前提）。
+    if !notes.notes.is_empty() || notes.ref_style.raise.milli() != 0 {
+        return materialize(
+            items.to_vec(),
+            block_refs.to_vec(),
+            plan.to_vec(),
+            grid,
+            content_height,
+            notes,
+        );
+    }
     let mut lines = flat_line_refs(items).cloned();
     let headers = table_headers(items);
     let out = materialize_copied(|| lines.next(), plan, 0..plan.len(), grid, &headers);
@@ -815,6 +1332,7 @@ pub(crate) fn materialize_shared(
 ///
 /// `None` = 参数自相矛盾（起点不在页边界、旧产物形状不对等）——调用方必须回退**全量**
 /// 落页（`materialize_shared`），不得静默丢内容。这是"缓存失败回退全量"的唯一入口。
+#[allow(clippy::too_many_arguments)] // 增量落页的全部输入（新旧产物/收敛点/脚注上下文）
 pub(crate) fn materialize_incremental(
     items: &[BuiltItem],
     plan: &[Placement],
@@ -823,7 +1341,15 @@ pub(crate) fn materialize_incremental(
     first_changed_plan: usize,
     suffix_new_start: Option<usize>,
     suffix_old_start: Option<usize>,
+    block_refs: &[Vec<RefSite>],
+    notes: &NoteSection,
 ) -> Option<MaterializedPages> {
+    // T-016：含脚注的文档在缓存层一律升级全量（`layout_cache.rs` 的升级判据），
+    // 增量落页不处理注区块/上标行；真走到这里就是缓存判据漏了，回退全量而不是静默丢注。
+    let _ = block_refs;
+    if !notes.notes.is_empty() {
+        return None;
+    }
     let MaterializedPages {
         pages: mut old_pages,
         page_starts: mut old_starts,
@@ -1248,7 +1774,9 @@ mod tests {
             })
             .collect();
         let (pages_old, glyphs_old) = stack_blocks(blocks, &setup, grid).expect("旧入口分页");
-        let (pages_new, glyphs_new) = stack_items(items, &setup, grid).expect("新入口分页");
+        let refs: Vec<Vec<RefSite>> = items.iter().map(|_| Vec::new()).collect();
+        let (pages_new, glyphs_new) =
+            stack_items(items, refs, &setup, grid, &NoteSection::default()).expect("新入口分页");
         assert_eq!(
             pages_old, pages_new,
             "stack_blocks 必须精确转调 stack_items（页/块/行/字形逐字段相同）"

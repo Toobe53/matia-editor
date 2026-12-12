@@ -325,6 +325,20 @@ pub struct Line {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockId(pub u32);
 
+/// 页底注区块的保留 `BlockId`（T-016）。
+///
+/// 注区不是文档节点（没有可编辑的源文本），但必须落进 `Page::blocks` 才能让三个
+/// 渲染器零改动地画出来；因此给"每页一个注区块"一个**保留 id**：
+///
+/// - 它是 `u32::MAX`，与文本块 id（`0..文本块数`）和生成块 id（`Table`/`TOC`/
+///   `PageNumber`，紧随文本 id 之后）都不可能相撞；
+/// - **每页至多一个**注区块，`Block::fragment` 记该页在输出里的页下标（0 起）；
+/// - 没有引用的页不产注区块（不产空块）。
+///
+/// 这是 T-016 的公开可观测契约：验收测试用它把"注文行"与正文行区分开。
+/// 后续若把注区升级成 `PageItem` 通道，本常量应随之废弃（见 R-11）。
+pub const FOOTNOTE_AREA_ID: BlockId = BlockId(u32::MAX);
+
 /// 一个块（标题或段落）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
@@ -1098,8 +1112,8 @@ pub fn layout_with_toc_report(
             },
         );
     }
-    let ((flows, styles), report) = flows_styled_with_report(tree, setup, font);
-    match layout_flows(&flows, &styles, font, setup) {
+    let ((flows, styles, notes), report) = flows_styled_with_report(tree, setup, font);
+    match layout_flows(&flows, &styles, &notes, font, setup) {
         Ok(res) => (res, report),
         Err(_) => (empty_result(setup), report),
     }
@@ -1114,9 +1128,151 @@ pub(crate) fn flows_styled(
     tree: &Tree,
     setup: &PageSetup,
     font: &FontRef<'_>,
-) -> (Vec<build::Flow>, Vec<BlockStyle>) {
+) -> (Vec<build::Flow>, Vec<BlockStyle>, Vec<String>) {
     flows_styled_with_report(tree, setup, font).0
 }
+
+/// 文档里的脚注输入（T-016）：注文文本 + 每个正文块里的引用。
+///
+/// # v1 节点约定（T-016 的输入契约）
+///
+/// - `FootnoteRef` = 行内引用节点，**按文档顺序**与 `Footnote` 节点 1:1 配对
+///   （第 k 个引用 ↔ 第 k 条注文）；节点自身文本 v1 要求为空（编号由排版自动生成）。
+/// - `Footnote` = 注文节点，`text` 是注文内容；它**不进正文流**。
+/// - 引用节点应放在某个文本块（`Paragraph`/`Heading`/…）之下：排版按子节点顺序
+///   把它插进块文本的对应字节位置（`TextFootnote::byte`）。若引用不在文本块里，
+///   或所在块有非空 `text`（无法确定行内位置），引用槽退到块文本末尾（v1 保守处理）。
+#[derive(Debug, Default)]
+struct FootnoteInput {
+    /// 注文文本（文档顺序；下标 = 注文序号）
+    notes: Vec<String>,
+    /// 节点下标 → 该节点（正文块）里的注文序号（按子节点顺序）
+    refs_of: Vec<Option<Vec<usize>>>,
+}
+
+/// 扫一遍语义树，抽出脚注输入（T-016；唯一实现）。
+fn footnote_input(tree: &Tree) -> FootnoteInput {
+    let mut input = FootnoteInput {
+        notes: Vec::new(),
+        refs_of: vec![None; tree.nodes.len()],
+    };
+    for (index, node) in tree.nodes.iter().enumerate() {
+        if node.kind != "Footnote" {
+            continue;
+        }
+        // 注文内容的抽取规则与 `node_block` 的"直接文本或聚合子节点文本"一致：
+        // 注文若挂在容器下（自身 text 为空），把直接子节点的非空 text 按序拼接。
+        let mut text = node.text.clone();
+        if text.is_empty() {
+            for child in &tree.nodes {
+                if child.parent == Some(index) && !child.text.is_empty() {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str(&child.text);
+                }
+            }
+        }
+        input.notes.push(text);
+    }
+    // 引用：文档顺序编号（= 配对的注文序号），并挂到最近的"可排版祖先"上。
+    let mut note_index = 0usize;
+    for (index, node) in tree.nodes.iter().enumerate() {
+        if node.kind != "FootnoteRef" {
+            continue;
+        }
+        let owner = layout_owner(tree, index);
+        let current = note_index;
+        note_index += 1;
+        if let Some(owner) = owner {
+            let slots = input.refs_of[owner].get_or_insert_with(Vec::new);
+            slots.push(current);
+        }
+    }
+    input
+}
+
+/// `FootnoteRef` 的**最近可排版祖先**（`node_block` 会产出块的那个节点）。
+///
+/// 引用自身不是排版节点；它要么是段落的直接子节点，要么包在容器里。这里向上找
+/// 第一个 `is_layout_candidate` 的祖先；找不到 → `None`（该引用不落版，v1 保守）。
+fn layout_owner(tree: &Tree, index: usize) -> Option<usize> {
+    let mut current = tree.nodes.get(index)?.parent;
+    while let Some(parent) = current {
+        let node = tree.nodes.get(parent)?;
+        if is_layout_candidate(&node.kind) {
+            return Some(parent);
+        }
+        current = node.parent;
+    }
+    None
+}
+
+/// 一个正文块里的引用字节位置（T-016）。
+///
+/// 规则见 [`FootnoteInput`]：块有非空自身 `text` 时全部追加到末尾；否则按直接子节点
+/// 顺序重放 `node_block` 的聚合规则（非空 text 子节点用 `' '` 连接），在每个
+/// `FootnoteRef` 子节点出现的位置记一个字节偏移。偏移最后夹到块文本长度内（防御）。
+fn ref_positions(
+    tree: &Tree,
+    owner: usize,
+    block_text: &str,
+    note_indices: &[usize],
+) -> Vec<build::TextFootnote> {
+    let node = match tree.nodes.get(owner) {
+        Some(node) => node,
+        None => return Vec::new(),
+    };
+    let mut out: Vec<build::TextFootnote> = Vec::with_capacity(note_indices.len());
+    if !node.text.is_empty() {
+        for &note in note_indices {
+            out.push(build::TextFootnote {
+                byte: block_text.len(),
+                note,
+            });
+        }
+        return out;
+    }
+    let mut built = 0usize;
+    let mut next = 0usize;
+    for child in &tree.nodes {
+        if child.parent != Some(owner) {
+            continue;
+        }
+        if child.kind == "FootnoteRef" {
+            if let Some(&note) = note_indices.get(next) {
+                out.push(build::TextFootnote {
+                    byte: built.min(block_text.len()),
+                    note,
+                });
+                next += 1;
+            }
+            // v1 约定引用节点文本为空；若不为空，`node_block` 会把它聚进块文本，
+            // 这里也照样计入长度，保证后续偏移不错位。
+            if !child.text.is_empty() {
+                if built > 0 {
+                    built += 1;
+                }
+                built += child.text.len();
+            }
+            continue;
+        }
+        if child.kind == "Footnote" {
+            // 注文节点不是正文文本（v1 约定它不作为文本块的直接子节点）；跳过。
+            continue;
+        }
+        if !child.text.is_empty() {
+            if built > 0 {
+                built += 1;
+            }
+            built += child.text.len();
+        }
+    }
+    out
+}
+
+/// pass 1 的输入打包：`(流, 每流样式, 注文文本)`（T-016 起注文文本要一起走）。
+pub(crate) type StyledFlows = (Vec<build::Flow>, Vec<BlockStyle>, Vec<String>);
 
 /// [`flows_styled`] 的两 pass 不动点版本：返回最终流 + 诊断。
 ///
@@ -1140,15 +1296,16 @@ pub(crate) fn flows_styled_with_report(
     tree: &Tree,
     setup: &PageSetup,
     font: &FontRef<'_>,
-) -> ((Vec<build::Flow>, Vec<BlockStyle>), TocReport) {
+) -> (StyledFlows, TocReport) {
     let needs_fixpoint = tree
         .nodes
         .iter()
         .any(|n| n.kind == "TOC" || n.kind == "PageNumber");
     if !needs_fixpoint {
-        let (flows, styles, _) = flows_styled_once(tree, setup, font, &GeneratedLabels::default());
+        let (flows, styles, notes, _) =
+            flows_styled_once(tree, setup, font, &GeneratedLabels::default());
         return (
-            (flows, styles),
+            (flows, styles, notes),
             TocReport {
                 rounds: 0,
                 converged: true,
@@ -1161,16 +1318,22 @@ pub(crate) fn flows_styled_with_report(
         .count();
     let page_count = tree.nodes.iter().filter(|n| n.kind == "PageNumber").count();
     let mut labels = GeneratedLabels::initial(heading_count, page_count);
-    let mut last: Option<(Vec<build::Flow>, Vec<BlockStyle>, usize)> = None;
+    let mut last: Option<(StyledFlows, usize)> = None;
     for round in 1..=TOC_MAX_ROUNDS {
-        let (flows, styles, info) = flows_styled_once(tree, setup, font, &labels);
-        let built = build::build_flows(&flows, &styles, font, setup);
-        let pages = match stack::stack_items(built.items, setup, built.grid) {
+        let (flows, styles, notes, info) = flows_styled_once(tree, setup, font, &labels);
+        let built = build::build_flows(&flows, &styles, font, setup, &notes);
+        let pages = match stack::stack_items(
+            built.items,
+            built.block_refs,
+            setup,
+            built.grid,
+            &built.notes,
+        ) {
             Ok((pages, _)) => pages,
             // 分页失败（MT-2002 等）：标签无从谈起，把最后一轮流交回外层报同一个错。
             Err(_) => {
                 return (
-                    (flows, styles),
+                    (flows, styles, notes),
                     TocReport {
                         rounds: round,
                         converged: false,
@@ -1181,7 +1344,7 @@ pub(crate) fn flows_styled_with_report(
         let next = next_labels(&pages, &info, &labels);
         if next == labels {
             return (
-                (flows, styles),
+                (flows, styles, notes),
                 TocReport {
                     rounds: round,
                     converged: true,
@@ -1189,11 +1352,11 @@ pub(crate) fn flows_styled_with_report(
             );
         }
         labels = next;
-        last = Some((flows, styles, round));
+        last = Some(((flows, styles, notes), round));
     }
     match last {
-        Some((flows, styles, rounds)) => (
-            (flows, styles),
+        Some(((flows, styles, notes), rounds)) => (
+            (flows, styles, notes),
             TocReport {
                 rounds,
                 converged: false,
@@ -1201,10 +1364,10 @@ pub(crate) fn flows_styled_with_report(
         ),
         // 循环至少跑一轮，理论上不可达；防御性退回单轮（不 panic、不丢内容）
         None => {
-            let (flows, styles, _) =
+            let (flows, styles, notes, _) =
                 flows_styled_once(tree, setup, font, &GeneratedLabels::default());
             (
-                (flows, styles),
+                (flows, styles, notes),
                 TocReport {
                     rounds: 0,
                     converged: false,
@@ -1229,9 +1392,17 @@ fn flows_styled_once(
     setup: &PageSetup,
     font: &FontRef<'_>,
     labels: &GeneratedLabels,
-) -> (Vec<build::Flow>, Vec<BlockStyle>, GeneratedBlocks) {
+) -> (
+    Vec<build::Flow>,
+    Vec<BlockStyle>,
+    Vec<String>,
+    GeneratedBlocks,
+) {
     let table_opts = table::TableOptions::for_setup(setup, font);
     let body_style = style_from_kind(BlockKind::Paragraph, setup);
+    // T-016：先把脚注输入（注文 + 每个正文块里的引用）扫出来；无脚注文档为空，
+    // 后面的流序列与改前逐项相同（零行为变化）。
+    let footnotes = footnote_input(tree);
     // 单节点 → 块文本先算一遍：文本块总数决定生成块 BlockId 的起点。
     let blocks: Vec<Option<(BlockKind, String)>> =
         (0..tree.nodes.len()).map(|i| node_block(tree, i)).collect();
@@ -1259,10 +1430,16 @@ fn flows_styled_once(
     for (i, block) in blocks.into_iter().enumerate() {
         if let Some((kind, text)) = block {
             let props = tree.nodes.get(i).map(|n| n.props).unwrap_or_default();
+            // T-016：该块里的引用（按子节点顺序）→ 块文本里的字节位置。
+            let refs = match footnotes.refs_of.get(i).and_then(|r| r.as_ref()) {
+                Some(note_indices) => ref_positions(tree, i, &text, note_indices),
+                None => Vec::new(),
+            };
             flows.push(build::Flow::Text {
                 id: BlockId(text_id),
                 kind,
                 text,
+                footnotes: refs,
             });
             styles.push(style_for(&props, kind, setup));
             text_id += 1;
@@ -1304,6 +1481,7 @@ fn flows_styled_once(
                     id: BlockId(extra_id),
                     kind: BlockKind::Paragraph,
                     text: label_at(&labels.page, k),
+                    footnotes: Vec::new(),
                 });
                 styles.push(body_style);
                 info.page_ids.push(BlockId(extra_id));
@@ -1312,7 +1490,7 @@ fn flows_styled_once(
             _ => {}
         }
     }
-    (flows, styles, info)
+    (flows, styles, footnotes.notes, info)
 }
 
 /// 取第 `index` 个标签；越界（防御：标签表与生成块数量由同一棵树算出）时给 `"0"`。
@@ -1365,11 +1543,18 @@ fn next_labels(pages: &[Page], info: &GeneratedBlocks, prev: &GeneratedLabels) -
 fn layout_flows(
     flows: &[build::Flow],
     styles: &[BlockStyle],
+    notes: &[String],
     font: &FontRef<'_>,
     setup: &PageSetup,
 ) -> crate::error::Result<LayoutResult> {
-    let built = build::build_flows(flows, styles, font, setup);
-    let (pages, glyph_count) = stack::stack_items(built.items, setup, built.grid)?;
+    let built = build::build_flows(flows, styles, font, setup, notes);
+    let (pages, glyph_count) = stack::stack_items(
+        built.items,
+        built.block_refs,
+        setup,
+        built.grid,
+        &built.notes,
+    )?;
     Ok(LayoutResult {
         setup: *setup,
         pages,
@@ -1391,8 +1576,8 @@ pub(crate) fn layout_tree_flows_at(
         debug_assert!(false, "PageSetup 非法：{e}");
         return Ok(empty_result(setup));
     }
-    let ((flows, styles), _report) = flows_styled_with_report(tree, setup, font);
-    layout_flows(&flows, &styles, font, setup)
+    let ((flows, styles, notes), _report) = flows_styled_with_report(tree, setup, font);
+    layout_flows(&flows, &styles, &notes, font, setup)
 }
 
 /// 直接对"段落序列"布局（typeset 命令走这条）。
@@ -1499,7 +1684,13 @@ pub(crate) fn layout_blocks_styled_at(
     // 两 pass 的串联点：pass 1 产出**和类型**盒子（今天全是 `BuiltItem::Lines`），
     // pass 2 的新入口 `stack_items` 消费它。旧签名 `stack_blocks` 保留为薄包装
     // （`layout_blocks_at` 的测试与调用方不受影响）。
-    let (pages, glyph_count) = stack::stack_items(built.items, setup, built.grid)?;
+    let (pages, glyph_count) = stack::stack_items(
+        built.items,
+        built.block_refs,
+        setup,
+        built.grid,
+        &built.notes,
+    )?;
 
     Ok(LayoutResult {
         setup: *setup,
