@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Matia Authors
 //! 插件发现（T-V2 第一阶段）：从插件目录发现 [`PluginBundle`]，供桌面壳渲染
-//! 插件**主题**与**命令**。
+//! 插件**菜单**、**主题**与**命令**。
 //!
 //! 契约：`docs/dev/plugin-ui-extension.md` §1.4（插件包 `[ui]` 段）/§2（严格校验）/
 //! §3.3（主题随安装授权、用户显式选择）/§4.4（主题合并顺序）；
@@ -28,6 +28,12 @@
 //! 本模块只产出 own 的纯数据（manifest 字符串、命令表、主题 token），不含
 //! `Tree`/`Node`/回调；**不启动任何插件运行时**（真实 Python/wasm 后端是 S-20 的后续任务）。
 //! 所以命令面板对插件命令只能说"运行时未接入"，不能假装执行成功。
+//!
+//! # T-V2 第二阶段（菜单渲染 + 启用/禁用热更新）
+//!
+//! 本模块新增 [`menu_title`]：把 `menus[].title` 的 i18n 形状（locale → 语言主标签 →
+//! `en` → `"*"` → id，与 `PluginCommand::title_for` 同一回落纪律）解析成本地化标签；
+//! 菜单的**顺序/过滤/点击语义**在 `crate::app`（它才知道当前语言、启用状态与命令表）。
 
 use std::ffi::OsString;
 use std::fs;
@@ -35,7 +41,7 @@ use std::path::{Path, PathBuf};
 
 use matia_i18n::Lang;
 use matia_plugin::PluginBundle;
-use matia_presenter::ui_desc::ThemeContribution;
+use matia_presenter::ui_desc::{MenuItem, ThemeContribution};
 
 /// 覆盖插件目录的环境变量名（任务书；优先级仅次于显式参数）。
 pub(crate) const PLUGIN_DIR_ENV: &str = "MATIA_PLUGIN_DIR";
@@ -154,6 +160,31 @@ pub(crate) fn theme_title(theme: &ThemeContribution, lang: Lang) -> &str {
         return title;
     }
     &theme.id
+}
+
+/// 菜单项显示名：`locale → 语言主标签 → en → "*" → id`（§2.1 规则 3 的回落纪律）。
+///
+/// 与 [`theme_title`] 的区别：菜单 `title` 的键是 `zh-Hans`/`en`/`ja`/… 这类完整 locale，
+/// 所以多一步"语言主标签"回落（`zh-Hans` 找不到时试 `zh`）。合法描述符保证至少含
+/// `en` 或 `"*"` 之一（§1.1），最后回落到 id 只是"绝不让菜单项没有文字"的兜底。
+pub(crate) fn menu_title(item: &MenuItem, lang: Lang) -> &str {
+    let locale = locale(lang);
+    if let Some(title) = item.title.get(locale) {
+        return title;
+    }
+    let primary = locale.split(['-', '_']).next().unwrap_or(locale);
+    if primary != locale {
+        if let Some(title) = item.title.get(primary) {
+            return title;
+        }
+    }
+    if let Some(title) = item.title.get("en") {
+        return title;
+    }
+    if let Some(title) = item.title.get("*") {
+        return title;
+    }
+    &item.id
 }
 
 /// `matia_i18n::Lang` → 插件描述符里的 locale 标签（§1.1 的 `zh-Hans`/`en`/…）。
@@ -286,6 +317,74 @@ pub(crate) mod test_fixtures {
             command_id
         }
 
+        /// 加一个**同时含菜单 + 命令**的合法插件包（`ui.menu` 已授权）；返回命令 id 列表
+        /// （顺序 = 菜单描述符顺序）。
+        ///
+        /// `entries` 的每一项 = `(menu 名后缀, command 名, [(locale, 文案)])`；
+        /// menu id 自动拼成 `plugin.<plugin_id>.menu.<后缀>`，command id 拼成
+        /// `plugin.<plugin_id>.<command 名>`。`order` 故意**降序**（300/200/100…），
+        /// 用来证明渲染顺序是**描述符顺序**而不是 `order` 排序（任务书的顺序口径）。
+        pub(crate) fn add_menu_plugin(
+            &self,
+            dir: &str,
+            plugin_id: &str,
+            plugin_name: &str,
+            entries: &[MenuFixtureEntry<'_>],
+        ) -> Vec<String> {
+            let (manifest_commands, menus, command_ids) = menu_fixture_parts(plugin_id, entries);
+            self.write(
+                &format!("{dir}/plugin.toml"),
+                &format!(
+                    "{}\n{manifest_commands}\n[ui]\nmenus = \"ui/menus.json\"\n",
+                    manifest_head_with_permissions(
+                        plugin_id,
+                        plugin_name,
+                        &["doc.read", "ui.menu"]
+                    )
+                ),
+            );
+            self.write(
+                &format!("{dir}/ui/menus.json"),
+                &format!(r#"{{ "schema": "matia.ui/1", "menus": [{menus}] }}"#),
+            );
+            command_ids
+        }
+
+        /// 加一个**同时含菜单 + 命令 + 主题**的合法插件包（热更新测试用：
+        /// 禁用插件时菜单消失、正在用的插件主题回退）。
+        ///
+        /// 返回 `(命令 id 列表, 主题 id)`。
+        pub(crate) fn add_menu_and_theme_plugin(
+            &self,
+            dir: &str,
+            plugin_id: &str,
+            plugin_name: &str,
+            entries: &[MenuFixtureEntry<'_>],
+            base: &str,
+            tokens_json: &str,
+        ) -> (Vec<String>, String) {
+            let (manifest_commands, menus, command_ids) = menu_fixture_parts(plugin_id, entries);
+            let theme_id = format!("plugin.{plugin_id}.theme.slate");
+            self.write(
+                &format!("{dir}/plugin.toml"),
+                &format!(
+                    "{}\n{manifest_commands}\n[ui]\nmenus = \"ui/menus.json\"\nthemes = \"ui/themes.json\"\n",
+                    manifest_head_with_permissions(plugin_id, plugin_name, &["doc.read", "ui.menu"])
+                ),
+            );
+            self.write(
+                &format!("{dir}/ui/menus.json"),
+                &format!(r#"{{ "schema": "matia.ui/1", "menus": [{menus}] }}"#),
+            );
+            self.write(
+                &format!("{dir}/ui/themes.json"),
+                &format!(
+                    r#"{{ "schema": "matia.theme/1", "themes": [ {{ "id": "{theme_id}", "name": {{ "zh-Hans": "{plugin_name}·青灰", "en": "Slate" }}, "base": "{base}", "tokens": {tokens_json} }} ] }}"#
+                ),
+            );
+            (command_ids, theme_id)
+        }
+
         /// 加一个**非法 UI 描述符**的插件包（manifest 合法、themes JSON 坏）：加载必须失败。
         pub(crate) fn add_invalid_ui_plugin(&self, dir: &str, plugin_id: &str, plugin_name: &str) {
             self.write(
@@ -310,6 +409,20 @@ pub(crate) mod test_fixtures {
 
     /// 最小合法清单（`[plugin]` 段；`runtime = "python"`；不含 `[ui]`）。
     fn manifest_head(plugin_id: &str, plugin_name: &str) -> String {
+        manifest_head_with_permissions(plugin_id, plugin_name, &["doc.read"])
+    }
+
+    /// 最小合法清单 + 指定权限集（菜单夹具要 `ui.menu`）。
+    fn manifest_head_with_permissions(
+        plugin_id: &str,
+        plugin_name: &str,
+        permissions: &[&str],
+    ) -> String {
+        let permissions = permissions
+            .iter()
+            .map(|permission| format!("\"{permission}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
         format!(
             r#"[plugin]
 id = "{plugin_id}"
@@ -319,9 +432,49 @@ plugin_spec_version = 1
 api_version = "1.0"
 runtime = "python"
 entry = "main.py"
-permissions = ["doc.read"]
+permissions = [{permissions}]
 "#
         )
+    }
+
+    /// 菜单夹具的一条：`(menu 名后缀, command 名, [(locale, 文案)])`。
+    pub(crate) type MenuFixtureEntry<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+
+    /// 菜单夹具的生成器：返回 `([[commands]] 声明文本, menus JSON 元素文本, 命令 id 列表)`。
+    fn menu_fixture_parts(
+        plugin_id: &str,
+        entries: &[MenuFixtureEntry<'_>],
+    ) -> (String, String, Vec<String>) {
+        let mut commands = String::new();
+        let mut menus: Vec<String> = Vec::new();
+        let mut command_ids = Vec::with_capacity(entries.len());
+        for (index, (menu_name, command_name, titles)) in entries.iter().enumerate() {
+            let command_id = format!("plugin.{plugin_id}.{command_name}");
+            let menu_id = format!("plugin.{plugin_id}.menu.{menu_name}");
+            commands.push_str(&format!(
+                "[[commands]]\nname = \"{command_name}\"\ntitle = {}\ngroup = \"exercise\"\n",
+                inline_table(titles, " = ")
+            ));
+            menus.push(format!(
+                "{{ \"id\": \"{menu_id}\", \"title\": {}, \"command\": \"{command_id}\", \
+                 \"slot\": \"tools\", \"order\": {} }}",
+                inline_table(titles, ": "),
+                // 降序：证明渲染顺序是描述符顺序，不是 order 升序（任务书顺序口径）。
+                300 - 100 * index as i32
+            ));
+            command_ids.push(command_id);
+        }
+        (commands, menus.join(", "), command_ids)
+    }
+
+    /// 把 `[(locale, 文案)]` 拼成内联表：TOML 用 `" = "`、JSON 用 `": "` 作分隔符。
+    fn inline_table(titles: &[(&str, &str)], separator: &str) -> String {
+        let pairs = titles
+            .iter()
+            .map(|(locale, text)| format!("\"{locale}\"{separator}\"{text}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{{ {pairs} }}")
     }
 }
 
