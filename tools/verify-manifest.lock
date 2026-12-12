@@ -87,7 +87,6 @@ test_paginate_deterministic	docs/verify/page.verify.md
 test_patch_txn_rollback	docs/verify/presenter.verify.md
 test_pdf_escapes_parens_and_backslash	docs/verify/cli.verify.md
 test_pdf_is_ascii_only	docs/verify/cli.verify.md
-test_pdf_outline_dest_and_title_match_heading	docs/verify/render.verify.md
 test_pdf_outlines_count_matches_headings	docs/verify/render.verify.md
 test_pdf_outlines_dest_and_title_match_heading	docs/verify/render.verify.md
 test_pdf_outlines_nesting_matches_heading_levels	docs/verify/render.verify.md

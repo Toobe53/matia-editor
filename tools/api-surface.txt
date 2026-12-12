@@ -15,8 +15,8 @@
 # 注意：从本表消失（降级 pub(crate)/删除）不算红，只打提示——因为 §32 R1 的收窄
 #       工作（docs/dev/api-narrowing-plan.md S2–S8）正在把 pub fn 一批批降级。
 #
-# 条目数：119（其中契约 42，非契约 77）
-# 按 crate：matia-cli 3 / matia-core 91 / matia-ffi 7 / matia-i18n 2 / matia-presenter 16
+# 条目数：121（其中契约 42，非契约 79）
+# 按 crate：matia-cli 3 / matia-core 93 / matia-ffi 7 / matia-i18n 2 / matia-presenter 16
 matia-cli/pdfwrite.rs	one_page_pdf	非契约
 matia-cli/pdfwrite.rs	sanitize_ascii	非契约
 matia-cli/zipread.rs	read_entry	非契约
@@ -54,6 +54,8 @@ matia-core/layout.rs	page_point	契约
 matia-core/layout.rs	paragraphs_from_text	非契约
 matia-core/layout.rs	slide_16x9	契约
 matia-core/layout.rs	validate	契约
+matia-core/layout/build.rs	build_blocks	非契约
+matia-core/layout/stack.rs	stack_blocks	非契约
 matia-core/line/kp.rs	adjust	非契约
 matia-core/line/kp.rs	break_items	非契约
 matia-core/line/kp.rs	break_items_converged	非契约

@@ -30,6 +30,13 @@
 - 13 条 ADR、开发手册（入门/日常）、架构图（Mermaid + ASCII）、开发规范（13 组正反例）
 
 ### Changed
+- **布局拆两 pass**（开发文档 §23，纯重构/零行为变化）：`layout.rs` 一个函数干完的
+  "断行 + 行内定位 + 分页"拆成 `layout/build.rs`（pass 1：文本 → 盒子，唯一碰字体）与
+  `layout/stack.rs`（pass 2：盒子 → 页，分页/孤寡行/基线网格，不碰字体）。
+  两处 `pub(crate)` 新入口 `build_blocks` / `stack_blocks` 已登记 `tools/api-surface.txt`（非契约）。
+  验收：拆分前后 `make sample` 的 PDF/SVG/HTML **逐字节相同**
+  （pdf `499407…633c` / svg `4267c5…7ebf` / html `f1039f…ce7c`），
+  `cargo test --workspace` 全绿。表格/浮动体（S4）从此只需改 pass 2
 - **两端对齐落地**（STD-T19）：`layout` 的行内定位改成 item 驱动，非末行把缺口按
   `Break.ratio_permille` 精确摊到每个胶上（累计取整，望远镜式收和）；末行 parfillskip 不拉伸，
   单字行无可伸量不拉伸。G6 实测行宽误差 **0‰**（阈值 5‰）

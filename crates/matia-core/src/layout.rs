@@ -3,12 +3,22 @@
 //!
 //! 这是"一份文件多种输出"的同源点：PDF/HTML/SVG 都只消费 `LayoutResult`。
 //! 本模块禁止 f32/f64 参与长度计算（ADR-0002），仅在接字体度量时用 f32 并立刻量化。
+//!
+//! 布局分两 pass（开发文档 §23）。本文件只放**门面**与页级数据模型：
+//!
+//! ```text
+//! pass 1  build : (BlockKind, String) → Vec<BuiltBlock>   断行 + 行内定位（唯一碰字体）
+//! pass 2  stack : Vec<BuiltBlock>      → Vec<Page>        分页 + 孤寡行 + 基线网格（不碰字体）
+//! ```
+//!
+//! 拆分是**纯重构**：两 pass 串起来的行为与旧的单函数逐字节相同（§23 验收判据）。
 #![deny(missing_docs)]
+
+mod build;
+mod stack;
 
 use crate::doc::Tree;
 use crate::geom::Length;
-use crate::line::kp::{self, Item};
-use crate::line::Token;
 use crate::page::Grid;
 use skrifa::{FontRef, GlyphId};
 
@@ -319,24 +329,11 @@ pub fn first_baseline(top: Length, pitch: Length, ascent: Length, descent: Lengt
     top + ascent + Length::from_milli(lead.milli() / 2)
 }
 
-/// 网格步长：正文行距与标题行距的最大公约数。
-///
-/// 这样两种字号都**正好**占整数个网格行（A4：15750 与 27000 → 2250，
-/// 正文 7 行、标题 12 行），行距不被量化误差吃掉，基线又严格对齐同一条网格。
-fn grid_pitch(body_pitch: Length, heading_pitch: Length) -> Length {
-    let (mut x, mut y) = (
-        body_pitch.milli().unsigned_abs(),
-        heading_pitch.milli().unsigned_abs(),
-    );
-    while y != 0 {
-        let t = x % y;
-        x = y;
-        y = t;
-    }
-    Length::from_milli(if x == 0 { 1 } else { x as i32 })
-}
-
 /// 带 id 偏移的排版（供 `layout_slides` 逐块调用时保持全局 id 连续）。
+///
+/// 两 pass 的串联点（开发文档 §23）——**除此之外本函数不再做任何排版决策**：
+/// 1. [`build::build_blocks`]：文本 → 盒子（断行 + 行内定位，唯一碰字体）；
+/// 2. [`stack::stack_blocks`]：盒子 → 页（分页 + 孤寡行 + 基线网格，不碰字体）。
 pub(crate) fn layout_blocks_at(
     blocks: &[(BlockKind, String)],
     font: &FontRef<'_>,
@@ -353,200 +350,8 @@ pub(crate) fn layout_blocks_at(
         };
     }
 
-    // T2：字体行度量（hhea ascent/descent）→ 名义行距与实际行距
-    let (ascent_body, descent_body) = crate::outline::vertical_metrics(font, setup.body_size);
-    let pitch_body = line_pitch(setup, setup.body_size, ascent_body, descent_body);
-    let (ascent_head, descent_head) = crate::outline::vertical_metrics(font, setup.heading_size);
-    let pitch_head = line_pitch(setup, setup.heading_size, ascent_head, descent_head);
-    // T3：网格 = 基点 + 步长；原点取正文首基线（含行距上半份）
-    let origin = first_baseline(Length::ZERO, pitch_body, ascent_body, descent_body);
-    let grid = Grid::new(grid_pitch(pitch_body, pitch_head), origin);
-
-    let mut pages: Vec<Page> = Vec::new();
-    let mut current = Page {
-        blocks: Vec::new(),
-        grid,
-    };
-    let mut cursor_y = Length::ZERO; // 距版心顶部
-    let mut glyph_count = 0usize;
-
-    for (block_seq, (kind, text)) in blocks.iter().enumerate() {
-        let kind = *kind;
-        let block_seq = id_offset + block_seq as u32;
-        let text = text.clone();
-        let size = match kind {
-            BlockKind::Heading1 => setup.heading_size,
-            BlockKind::Paragraph => setup.body_size,
-        };
-        let (ascent, descent) = match kind {
-            BlockKind::Heading1 => (ascent_head, descent_head),
-            BlockKind::Paragraph => (ascent_body, descent_body),
-        };
-        let pitch = line_pitch(setup, size, ascent, descent);
-        let em = size;
-
-        // 1) 统一 tokenizer（T4）：字形 → Token，禁则/中西文间距在 token 层落地
-        let mut measure = |c: char| -> Option<Length> {
-            crate::outline::glyph_for(font, c).map(|g| crate::outline::advance(font, g, size))
-        };
-        let (items, mut tokens) =
-            crate::line::tokenize_items(&text, em, setup.content_width(), &mut measure);
-        // 字形号由字体层回填（`line/` 不认识字体）
-        for t in &mut tokens {
-            if let Some(g) = crate::outline::glyph_for(font, t.ch) {
-                t.gid = g.to_u32();
-            }
-        }
-        if tokens.is_empty() {
-            continue; // 全是缺字/空白：不产出空块（PRD §7.1）
-        }
-
-        // 2) 断行（真实度量）。收敛判据：非末行必须填到版心 0.5% 内，
-        //    否则换更宽的宽容度重排（ADR-0012）。
-        let mut breaks = kp::break_items_converged(&items, setup.content_width(), 3000);
-        if breaks.is_empty() {
-            // 无可行断点（单个字形比行宽还宽）：按项硬切，绝不丢内容（PRD §9.4）
-            breaks = kp::emergency_breaks(&items, setup.content_width());
-        }
-        if breaks.is_empty() {
-            continue;
-        }
-
-        // 3) 生成行与字形位置：非末行两端对齐（T1），基线贴网格（T3）
-        let mut from_item = 0usize;
-        let mut from_token = 0usize;
-        let mut block = Block {
-            id: BlockId(block_seq),
-            fragment: 0,
-            kind,
-            lines: Vec::new(),
-            top: cursor_y,
-        };
-        // TD-01a：孤寡行阈值。模板规格未定，先写死 2/2——**不改 `PageSetup`**
-        //（那是契约文件，`test_contract_page_setup_fields` 钉着字段集）。
-        // 见 docs/tech-debt.md 的 TD-01 备注：规格落地后这两个数应来自模板。
-        const WIDOW_LINES: usize = 2;
-        const ORPHAN_LINES: usize = 2;
-        // 每行开排前的读写游标快照：孤寡行要**前移断点**（把行撤到下一页），
-        // 而 `from_item` / `from_token` 是一路推进的，撤回时必须能一起退回来，
-        // 否则撤回去重排的那几行会取到错的 token（内容错位甚至整段丢失）。
-        let mut cursor_at: Vec<(usize, usize)> = Vec::with_capacity(breaks.len());
-        // 当前片段的起始行号。断点**只能在本片段内前移**：片段之前的行早就落在
-        // 前几页上了，把它们一起回退会重复排版（实测：样张文本层少 107 字、保真 97.8%）。
-        let mut frag_start = 0usize;
-        let mut bi = 0usize;
-        while bi < breaks.len() {
-            let b = &breaks[bi];
-            if cursor_at.len() == bi {
-                cursor_at.push((from_item, from_token));
-            }
-            // 断在胶上时胶被丢弃（TeX 行为），行首从胶后一项算起
-            let line_from = kp::line_start(&items, from_item);
-            from_item = b.item;
-            // 末行有 \parfillskip：不伸不缩（T1：末行不拉伸）
-            let ratio = if bi + 1 == breaks.len() {
-                None
-            } else {
-                Some(b.ratio_permille)
-            };
-            let (line_width, mut line_glyphs, next_token) = place_line(
-                &items,
-                &tokens,
-                line_from,
-                b.item,
-                from_token,
-                setup.content_width(),
-                ratio,
-            );
-            from_token = next_token;
-            if line_glyphs.is_empty() {
-                bi += 1; // 原来是 `for`，`continue` 会自动推进；`while` 必须自己推
-                continue; // 两个断点之间没有字形：不产出空行
-            }
-
-            // **先判后放**：这一行放进来会超出版心时，先换页。
-            // 判据用 T2 的"行底"（基线 + descent），不再用行框顶 + 名义行高。
-            let page_empty = current.blocks.is_empty() && block.lines.is_empty();
-            let baseline = grid.snap_up(first_baseline(cursor_y, pitch, ascent, descent));
-            if baseline + descent > setup.content_height() && !page_empty {
-                // ---- TD-01a 孤寡行：断点两侧都不许少于阈值 ----
-                // `bi` = 本块已排进页面的行数（跨页累计），`breaks.len()` = 本块总行数。
-                // 不满足阈值就把断点**前移**：撤回的行重新排到下一页；撤到一行不剩时，
-                // 效果就是「整块推下页」——这正是孤行/寡行的标准处置。
-                let total = breaks.len();
-                if !crate::page::para_split_allowed(total, bi, WIDOW_LINES, ORPHAN_LINES) {
-                    let mut at = bi;
-                    while at > frag_start
-                        && !crate::page::para_split_allowed(total, at, WIDOW_LINES, ORPHAN_LINES)
-                    {
-                        at -= 1;
-                    }
-                    for _ in at..bi {
-                        if let Some(last) = block.lines.pop() {
-                            glyph_count -= last.glyphs.len(); // 这些行稍后在新页重排
-                        }
-                    }
-                    bi = at;
-                }
-                // 换页时 `continue` 会重新执行本行：而 `from_item` / `from_token`
-                // 已在本次迭代里推进过一次，必须回到本次迭代开始时的快照，
-                // 否则重排时 `line_from..b.item` 变成空区间，**这一行被静默丢掉**
-                // （实测：样张每次换页丢一行，4848 → 4743 字形）。
-                if let Some(&(item, token)) = cursor_at.get(bi) {
-                    from_item = item;
-                    from_token = token;
-                }
-                let next_fragment = block.fragment + 1;
-                if !block.lines.is_empty() {
-                    current.blocks.push(block); // 空片段不落到页上
-                }
-                pages.push(current);
-                current = Page {
-                    blocks: Vec::new(),
-                    grid,
-                };
-                cursor_y = Length::ZERO;
-                block = Block {
-                    id: BlockId(block_seq),
-                    fragment: next_fragment,
-                    kind,
-                    lines: Vec::new(),
-                    top: Length::ZERO,
-                };
-                frag_start = bi; // 新片段（含孤寡行前移后的起点）
-                                 // 断点可能因孤寡行**前移**（`bi = at`），而 `b` 是在循环顶部按旧 `bi`
-                                 // 取的——这里必须回到循环顶部重新取，否则会用「旧断点 + 新游标」拼行，
-                                 // 拼出比版心宽一倍的行（实测：833206 毫点 vs 版心 453544 毫点）。
-                continue;
-            }
-            debug_assert!(
-                grid.is_on_grid(baseline),
-                "基线必须落在网格 origin+k·pitch 上"
-            );
-
-            glyph_count += line_glyphs.len();
-            for g in &mut line_glyphs {
-                g.baseline = baseline;
-            }
-            block.lines.push(Line {
-                glyphs: line_glyphs,
-                baseline,
-                width: line_width,
-                badness: b.badness,
-            });
-            // 下一行的行顶 = 本行行底（行距的下半份在下次取首基线时补上）
-            cursor_y = baseline + descent;
-            bi += 1;
-        }
-        if !block.lines.is_empty() {
-            current.blocks.push(block);
-            cursor_y += setup.line_height(size); // 段后距
-        }
-    }
-
-    if !current.blocks.is_empty() || pages.is_empty() {
-        pages.push(current);
-    }
+    let built = build::build_blocks(blocks, font, setup, id_offset);
+    let (pages, glyph_count) = stack::stack_blocks(built.blocks, setup, built.grid);
 
     LayoutResult {
         setup: *setup,
@@ -554,167 +359,6 @@ pub(crate) fn layout_blocks_at(
         glyph_count,
     }
 }
-
-/// 行内一个可定位单元：字形（按 token 取步进）或间隙（胶/惩罚点的固定宽）。
-enum Unit {
-    /// 一个 token 下标
-    Glyph(usize),
-    /// 一段间隙：自然宽 + 可伸 + 可缩
-    Gap {
-        /// 自然宽
-        width: Length,
-        /// 可伸量
-        stretch: Length,
-        /// 可缩量
-        shrink: Length,
-    },
-}
-
-/// 把 `items[from..to]` 摆成一行字形（非末行两端对齐，把行精确撑到版心宽）。
-///
-/// 返回 `(实现宽度, 字形, 下一个 token 下标)`。宽度与 x 在同一遍里累加出来，
-/// 所以"行宽"与"末字右边缘"不可能互相打架。
-///
-/// 对齐用**累计取整**而不是逐胶取整：第 k 个胶拿到的余量是
-/// `⌊S_k·d/S⌋ − ⌊S_{k−1}·d/S⌋`（`S_k` = 前 k 个胶的可伸量累计，`d` = 本行缺口）。
-/// 逐胶取整每个胶最多丢 1 毫点，40 个胶就是 40 毫点，末字右边缘永远差一截；
-/// 累计取整把这个和**望远镜式**收掉：Σ 余量恰好 == d（末字右边缘 == 版心宽，精确相等）。
-fn place_line(
-    items: &[Item],
-    tokens: &[Token],
-    from_item: usize,
-    to_item: usize,
-    from_token: usize,
-    measure_width: Length,
-    ratio: Option<i32>,
-) -> (Length, Vec<GlyphBox>, usize) {
-    // 1) 单元流：Box → 字形（与 token 同序），Glue/Penalty → 间隙
-    let mut units: Vec<Unit> = Vec::new();
-    let mut ti = from_token;
-    if let Some(slice) = items.get(from_item..to_item) {
-        for it in slice {
-            match *it {
-                Item::Box { .. } => {
-                    units.push(Unit::Glyph(ti));
-                    ti += 1;
-                }
-                Item::Glue {
-                    width,
-                    stretch,
-                    shrink,
-                } => units.push(Unit::Gap {
-                    width,
-                    stretch,
-                    shrink,
-                }),
-                Item::Penalty { width, .. } => {
-                    // 禁则惩罚点会带一段固定宽（中西文间距）；它不可伸不可缩
-                    if width.milli() != 0 {
-                        units.push(Unit::Gap {
-                            width,
-                            stretch: Length::ZERO,
-                            shrink: Length::ZERO,
-                        });
-                    }
-                }
-            }
-        }
-    }
-    // 2) 行尾间隙丢弃（TeX：断点处的胶不占位；行尾空白因此不留空位）
-    while matches!(units.last(), Some(Unit::Gap { .. })) {
-        units.pop();
-    }
-    if units.is_empty() {
-        return (Length::ZERO, Vec::new(), ti);
-    }
-
-    // 3) 自然宽 / 可伸 / 可缩
-    let mut natural = Length::ZERO;
-    let mut stretch_total = Length::ZERO;
-    let mut shrink_total = Length::ZERO;
-    for u in &units {
-        match *u {
-            Unit::Glyph(t) => {
-                if let Some(tok) = tokens.get(t) {
-                    natural += tok.adv;
-                }
-            }
-            Unit::Gap {
-                width,
-                stretch,
-                shrink,
-            } => {
-                natural += width;
-                stretch_total += stretch;
-                shrink_total += shrink;
-            }
-        }
-    }
-
-    // 4) 本行要摊掉的量（T1）：末行 parfillskip（None）不伸不缩；
-    //    单字行没有胶 → stretch_total == 0 → 也不拉伸
-    let mut extra = Length::ZERO;
-    match ratio {
-        Some(r) if r > 0 && stretch_total.milli() > 0 => {
-            let mut d = measure_width - natural;
-            if d.milli() < 0 {
-                d = Length::ZERO;
-            }
-            if d > stretch_total {
-                d = stretch_total;
-            }
-            extra = d;
-        }
-        Some(r) if r < 0 && shrink_total.milli() > 0 => {
-            let mut d = natural - measure_width;
-            if d.milli() < 0 {
-                d = Length::ZERO;
-            }
-            if d > shrink_total {
-                d = shrink_total;
-            }
-            extra = Length::ZERO - d;
-        }
-        _ => {}
-    }
-
-    // 5) 定位：累计取整把余量精确摊到每个胶上
-    let s_total = stretch_total.milli() as i64;
-    let total = extra.milli() as i64;
-    let mut acc_weight = 0i64;
-    let mut acc_extra = 0i64;
-    let mut x = Length::ZERO;
-    let mut out: Vec<GlyphBox> = Vec::with_capacity(units.len());
-    for u in &units {
-        match *u {
-            Unit::Glyph(t) => {
-                if let Some(tok) = tokens.get(t) {
-                    out.push(GlyphBox {
-                        gid: GlyphId::new(tok.gid),
-                        ch: tok.ch,
-                        x,
-                        baseline: Length::ZERO, // 由调用方统一赋值
-                        advance: tok.adv,
-                        size: tok.size,
-                    });
-                    x += tok.adv;
-                }
-            }
-            Unit::Gap { width, stretch, .. } => {
-                let mut w = width.milli() as i64;
-                if total != 0 && s_total > 0 && stretch.milli() > 0 {
-                    acc_weight += stretch.milli() as i64;
-                    let upto = acc_weight.saturating_mul(total) / s_total;
-                    w += upto - acc_extra;
-                    acc_extra = upto;
-                }
-                x += Length::from_milli(w as i32);
-            }
-        }
-    }
-    (x, out, ti)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

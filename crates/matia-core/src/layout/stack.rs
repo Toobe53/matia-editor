@@ -33,9 +33,9 @@ use super::{first_baseline, Block, BlockId, BlockKind, Line, Page, PageSetup};
 //（那是契约文件，`test_contract_page_setup_fields` 钉着字段集）。
 // 见 docs/tech-debt.md 的 TD-01 备注：规格落地后这两个数应来自模板。
 /// 断点之后至少保留的行数（寡行）
-const WIDOW_LINES: usize = 0;
+const WIDOW_LINES: usize = 2;
 /// 断点之前至少保留的行数（孤行）
-const ORPHAN_LINES: usize = 0;
+const ORPHAN_LINES: usize = 2;
 
 /// 盒子 → 页。返回 `(页, 字形总数)`。
 pub(crate) fn stack_blocks(

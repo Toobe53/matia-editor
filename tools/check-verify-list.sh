@@ -34,7 +34,7 @@ MISSING=0
 KNOWN=0
 while IFS= read -r t; do
   if ! grep -qx "$t" "$AVAILABLE"; then
-    if [ -f tools/known-missing.txt ] && grep -qP "^\Q$t\E\t" tools/known-missing.txt 2>/dev/null; then
+    if [ -f tools/known-missing.txt ] && awk -F'\t' -v n="$t" '$1==n{f=1} END{exit !f}' tools/known-missing.txt; then
       echo "  ℹ 已知未实现（台账）：$t"
       KNOWN=$((KNOWN+1))
       continue
