@@ -467,6 +467,10 @@ matia-plugin/runtime.rs	new	非契约
 matia-plugin/runtime.rs	plugin_id	非契约
 matia-plugin/runtime.rs	shutdown_worker	非契约
 matia-plugin/runtime.rs	state	非契约
+matia-plugin/store.rs	install	非契约
+matia-plugin/store.rs	list	非契约
+matia-plugin/store.rs	new	非契约
+matia-plugin/store.rs	remove	非契约
 matia-presenter/commands.rs	registry	非契约
 matia-presenter/plugin_api.rs	all	非契约
 matia-presenter/plugin_api.rs	all	非契约

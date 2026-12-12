@@ -11,6 +11,8 @@
 //!    （真实 pyo3 / wasmi 后端是后续任务，见 T-063 的"未解决风险"）。
 //! 5. [`loader`]：插件包加载（`plugin.toml` + `[ui]` 描述符 → [`loader::PluginBundle`]），
 //!    把 manifest 与 presenter 的 UI 严格校验器接起来（`plugin-ui-extension.md` §1.4/§2）。
+//! 6. [`store`]：插件安装仓库（[`PluginStore`]）——校验 → 安全拷贝 → 原子安装 → 索引 →
+//!    升级/移除（`plugin-spec.md` §7/§9.1/§9.2；**v1 只有文件与索引，不起 worker**）。
 //!
 //! **口径纪律**（AGENTS.md）：这里只有端口与 Mock，**没有真实 Python/wasm 运行时**，
 //! 不许据此说"插件系统已可用"。
@@ -29,6 +31,7 @@ pub mod loader;
 pub mod manifest;
 pub mod permission;
 pub mod runtime;
+pub mod store;
 
 pub use error::{PluginError, PluginErrorCode};
 pub use lifecycle::WorkerState;
@@ -44,3 +47,4 @@ pub use runtime::{
     boot_plugin, call_plugin_hook, shutdown_worker, BootedWorker, HookBudget, HookOutcome,
     MockUnit, RuntimePort, TierARegexMock, TierBWasmMock,
 };
+pub use store::{InstalledPlugin, PluginStore};

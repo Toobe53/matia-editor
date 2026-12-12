@@ -2,7 +2,7 @@
 // Copyright 2026 The Matia Authors. All rights reserved.
 //! Matia 命令行（M1 的验收工具）。
 //!
-//! 子命令：`build` / `dump-doc` / `verify` / `bench-check` / `gates`
+//! 子命令：`build` / `dump-doc` / `verify` / `bench-check` / `gates` / `plugin`
 
 #![deny(unsafe_code)] // 开发规范 §8：默认禁止 unsafe（FFI 层除外）
 mod zipread;
@@ -21,6 +21,7 @@ fn main() -> ExitCode {
         Some("typeset") => cmd_typeset(&args[1..]),
         Some("bench") => cmd_bench(&args[1..]),
         Some("gates") => cmd_gates(),
+        Some("plugin") => cmd_plugin(&args[1..]),
         Some("--help") | Some("-h") | None => {
             print_help();
             ExitCode::SUCCESS
@@ -44,6 +45,7 @@ fn print_help() {
     println!("  matia typeset <text.txt> --font <otf> [--outdir out]  一次排版 → PDF + HTML + SVG");
     println!("  matia bench --font <otf> [--size N] [--rounds N]  性能预算实测（G8）");
     println!("  matia gates                               打印 8 道质量门命令");
+    println!("  matia plugin install|list|remove [--dir <root>]  插件安装/列表/移除（默认 ~/.local/share/matia/plugins）");
 }
 
 fn cmd_build(args: &[String]) -> ExitCode {
@@ -920,6 +922,187 @@ fn cmd_gates() -> ExitCode {
     println!("G7 baseline   ./tools/check-baseline.sh");
     println!("G8 perf       cargo run -p matia-cli -- bench-check out/bench.env");
     ExitCode::SUCCESS
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// plugin 子命令（T-30 插件安装 v1：PluginStore 的 CLI 壳）
+//
+// 职责边界：只做参数解析 / 人类可读输出 / 进程退出码；校验、安全拷贝、原子安装、
+// 索引、升级/移除全部在 `matia_plugin::PluginStore` 里（同一套规则给未来的 GUI/FFI 用）。
+// 默认仓库根 `~/.local/share/matia/plugins`；`HOME` 缺失时报错要求显式 `--dir`。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 默认插件仓库根：`~/.local/share/matia/plugins`（`HOME` 缺失 → 错误提示）。
+fn default_plugin_dir() -> Result<std::path::PathBuf, String> {
+    match std::env::var_os("HOME") {
+        Some(home) if !home.is_empty() => Ok(std::path::PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("matia")
+            .join("plugins")),
+        _ => Err(
+            "无法确定默认插件仓库目录：环境变量 HOME 未设置（可用 `--dir <root>` 指定）"
+                .to_string(),
+        ),
+    }
+}
+
+/// `matia plugin` 的用法（stderr；退出码 2）。
+fn print_plugin_help() {
+    eprintln!("用法：");
+    eprintln!(
+        "  matia plugin install <source-dir> [--dir <root>]   安装插件包目录（内含 plugin.toml）"
+    );
+    eprintln!("  matia plugin list [--dir <root>]                   列出已安装插件（每行 id version name dir）");
+    eprintln!("  matia plugin remove <id> [--dir <root>]            移除插件（该 id 的所有版本）");
+    eprintln!("  --dir 缺省 = ~/.local/share/matia/plugins（也可用 HOME 推导）");
+}
+
+/// `plugin` 子命令分发：未知/缺失子命令打印用法并 exit 2。
+fn cmd_plugin(args: &[String]) -> ExitCode {
+    match args.first().map(|s| s.as_str()) {
+        Some("install") => cmd_plugin_install(&args[1..]),
+        Some("list") => cmd_plugin_list(&args[1..]),
+        Some("remove") => cmd_plugin_remove(&args[1..]),
+        Some("--help") | Some("-h") => {
+            print_plugin_help();
+            ExitCode::SUCCESS
+        }
+        None => {
+            eprintln!("matia plugin：缺少子命令");
+            print_plugin_help();
+            ExitCode::from(2)
+        }
+        Some(other) => {
+            eprintln!("未知 plugin 子命令：{other}");
+            print_plugin_help();
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// 解析 `plugin` 子命令的参数：位置参数 + `--dir <root>`（缺省走 [`default_plugin_dir`]）。
+///
+/// 这里只收 `--dir`：v1 没有别的开关，未知选项直接当用法错误（exit 2），
+/// 免得把拼错的选项悄悄当源目录（"装了个叫 `--dri` 的目录"）。
+fn parse_plugin_args(args: &[String]) -> Result<(std::path::PathBuf, Vec<String>), String> {
+    let mut root: Option<std::path::PathBuf> = None;
+    let mut positionals: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--dir" => {
+                let Some(value) = args.get(index + 1) else {
+                    return Err("--dir 缺少目录参数".to_string());
+                };
+                root = Some(std::path::PathBuf::from(value));
+                index += 2;
+            }
+            other if other.starts_with('-') => return Err(format!("未知选项：{other}")),
+            other => {
+                positionals.push(other.to_string());
+                index += 1;
+            }
+        }
+    }
+    let root = match root {
+        Some(root) => root,
+        None => default_plugin_dir()?,
+    };
+    Ok((root, positionals))
+}
+
+/// 插件操作失败：错误码 + detail 打到 stderr，退出码 1。
+fn report_plugin_error(action: &str, error: &matia_plugin::PluginError) -> ExitCode {
+    eprintln!("{action}失败（{}）：{}", error.code, error.detail);
+    ExitCode::FAILURE
+}
+
+/// `matia plugin install <source-dir> [--dir <root>]`
+fn cmd_plugin_install(args: &[String]) -> ExitCode {
+    let (root, positionals) = match parse_plugin_args(args) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            eprintln!("{message}");
+            print_plugin_help();
+            return ExitCode::from(2);
+        }
+    };
+    let [source] = positionals.as_slice() else {
+        eprintln!("用法：matia plugin install <source-dir> [--dir <root>]");
+        return ExitCode::from(2);
+    };
+    let store = matia_plugin::PluginStore::new(&root);
+    match store.install(std::path::Path::new(source)) {
+        Ok(installed) => {
+            println!("已安装插件 {} {}", installed.id, installed.version);
+            println!("  名称：{}", installed.name);
+            println!("  目录：{}", installed.dir.display());
+            println!("  仓库：{}", root.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => report_plugin_error("安装插件", &error),
+    }
+}
+
+/// `matia plugin list [--dir <root>]`（每行 `id version name dir`，按 id 排序）
+fn cmd_plugin_list(args: &[String]) -> ExitCode {
+    let (root, positionals) = match parse_plugin_args(args) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            eprintln!("{message}");
+            print_plugin_help();
+            return ExitCode::from(2);
+        }
+    };
+    if !positionals.is_empty() {
+        eprintln!("用法：matia plugin list [--dir <root>]");
+        return ExitCode::from(2);
+    }
+    let store = matia_plugin::PluginStore::new(&root);
+    match store.list() {
+        Ok(plugins) => {
+            if plugins.is_empty() {
+                println!("（仓库 {} 里没有已安装的插件）", root.display());
+                return ExitCode::SUCCESS;
+            }
+            for plugin in plugins {
+                println!(
+                    "{} {} {} {}",
+                    plugin.id,
+                    plugin.version,
+                    plugin.name,
+                    plugin.dir.display()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => report_plugin_error("列出插件", &error),
+    }
+}
+
+/// `matia plugin remove <id> [--dir <root>]`
+fn cmd_plugin_remove(args: &[String]) -> ExitCode {
+    let (root, positionals) = match parse_plugin_args(args) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            eprintln!("{message}");
+            print_plugin_help();
+            return ExitCode::from(2);
+        }
+    };
+    let [id] = positionals.as_slice() else {
+        eprintln!("用法：matia plugin remove <id> [--dir <root>]");
+        return ExitCode::from(2);
+    };
+    let store = matia_plugin::PluginStore::new(&root);
+    match store.remove(id) {
+        Ok(()) => {
+            println!("已移除插件 {id}（仓库 {}）", root.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => report_plugin_error("移除插件", &error),
+    }
 }
 
 fn parse_io(args: &[String]) -> Option<(String, String)> {
