@@ -499,11 +499,15 @@ mod tests {
             Length::from_milli(50_000),
             Length::from_milli(21_000),
         );
-        let sum: i32 = widths.iter().map(|w| w.milli()).sum();
-        assert_eq!(sum, 50_000, "压不下时均匀分，列宽和仍等于版心：{widths:?}");
-        assert!(
-            widths.iter().all(|w| w.milli() > 0),
-            "极端窄页（最小列宽总和 > 版心）走均匀分，不允许 0 宽列：{widths:?}"
+        // 内容等式：最小列宽总和 > 版心 → 均匀分。50_000/3 = 16_666 余 2 给最后一列。
+        assert_eq!(
+            widths,
+            vec![
+                Length::from_milli(16_666),
+                Length::from_milli(16_666),
+                Length::from_milli(16_668)
+            ],
+            "压不下时均匀分（列宽和 == 版心，余数给最后一列）：{widths:?}"
         );
     }
 

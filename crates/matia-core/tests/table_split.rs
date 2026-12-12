@@ -246,24 +246,33 @@ fn test_table_slice_never_overflows_content_box() {
     let content_h = doc.content_height();
     // 每一列的起点（跨行必须一致：这就是"列"的定义）
     let mut column_x: Vec<Option<Length>> = vec![None; 2];
+    // 越界项**逐条收集**再与空列表比较（page_fill 的写法：不写阈值断言，
+    // 任何一项违规都会打印出页号/基线/右缘，且判据是内容级而非"大概小于"）。
+    let mut violations: Vec<String> = Vec::new();
     for (pi, block) in table_blocks(&doc) {
-        assert!(
-            block.top.milli() >= 0,
-            "页 {pi} 的表格片段顶 {} 越出版心上边界（T2）",
-            block.top.milli()
-        );
+        // 契约等式（`Block::top` 文档）：片段顶 = 首行基线 − 该块 ascent。
+        if let Some(first) = block.lines.first() {
+            assert_eq!(
+                block.top,
+                first.baseline - block.ascent,
+                "页 {pi} 的 Block::top 契约不成立（片段顶必须 = 首行基线 − ascent）"
+            );
+        }
+        if block.top.milli() < 0 {
+            violations.push(format!("页 {pi}：片段顶 {} < 0", block.top.milli()));
+        }
         for line in &block.lines {
-            assert!(
-                line.baseline.milli() >= 0,
-                "页 {pi} 基线 {} < 0（T2）",
-                line.baseline.milli()
-            );
-            assert!(
-                (line.baseline + block.descent).milli() <= content_h.milli(),
-                "页 {pi} 末行行底 {} > 版心高 {}（T2）",
-                (line.baseline + block.descent).milli(),
-                content_h.milli()
-            );
+            if line.baseline.milli() < 0 {
+                violations.push(format!("页 {pi}：基线 {} < 0", line.baseline.milli()));
+            }
+            let bottom = line.baseline + block.descent;
+            if bottom.milli() > content_h.milli() {
+                violations.push(format!(
+                    "页 {pi}：行底 {} > 版心高 {}",
+                    bottom.milli(),
+                    content_h.milli()
+                ));
+            }
             let text = line_text(line);
             let cells = cells_of(&doc, &text);
             for (column, (start, end)) in column_spans(line, cells).into_iter().enumerate() {
@@ -278,31 +287,36 @@ fn test_table_slice_never_overflows_content_box() {
                 // 逐字形：x 与右缘都在版心内
                 for g in &line.glyphs[start..end] {
                     let right = g.x + g.advance;
-                    assert!(g.x.milli() >= 0, "字形 x {} < 0（T2）", g.x.milli());
-                    assert!(
-                        g.advance.milli() > 0,
-                        "字形步进 {} 必须 > 0（T2）",
-                        g.advance.milli()
-                    );
-                    assert!(
-                        right.milli() <= content_w.milli(),
-                        "页 {pi} 字形右缘 {} > 版心宽 {}（T2）",
-                        right.milli(),
-                        content_w.milli()
-                    );
+                    if g.x.milli() < 0 {
+                        violations.push(format!("页 {pi}：字形 x {} < 0", g.x.milli()));
+                    }
+                    if g.advance.milli() <= 0 {
+                        violations.push(format!("页 {pi}：字形步进 {} <= 0", g.advance.milli()));
+                    }
+                    if right.milli() > content_w.milli() {
+                        violations.push(format!(
+                            "页 {pi}：字形右缘 {} > 版心宽 {}",
+                            right.milli(),
+                            content_w.milli()
+                        ));
+                    }
                 }
                 // 相邻列不重叠：本列文本右缘 ≤ 下一列起点
                 if column + 1 < 2 {
                     let last = &line.glyphs[end - 1];
                     let next = &line.glyphs[end];
-                    assert!(
-                        (last.x + last.advance).milli() <= next.x.milli(),
-                        "页 {pi} 第 {column} 列文本右缘越过下一列起点（T2 列不重叠）"
-                    );
+                    if (last.x + last.advance).milli() > next.x.milli() {
+                        violations.push(format!("页 {pi}：第 {column} 列文本右缘越过下一列起点"));
+                    }
                 }
             }
         }
     }
+    assert_eq!(
+        violations,
+        Vec::<String>::new(),
+        "表格片段越出版心（T2：片顶/基线/字形右缘/列重叠）"
+    );
     // 反空转：两列都必须真的出现过（否则上面的列断言是空循环）
     assert!(
         column_x.iter().all(|x| x.is_some()),
