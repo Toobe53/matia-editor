@@ -30,6 +30,7 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
+use matia_presenter::ui_desc::{Rgba, ThemeBase, ThemeContribution, ThemeTokenName};
 
 /// 内置主题种类（v1 只有亮/暗两套；未知/缺失 → [`ThemeKind::Light`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -73,6 +74,45 @@ impl ThemeKind {
             Self::Light => egui::Theme::Light,
             Self::Dark => egui::Theme::Dark,
         }
+    }
+}
+
+/// `ui.conf` 里插件主题选择的引用（`theme=plugin:<plugin_id>:<theme_id>`）。
+///
+/// 为什么只存两个 id：主题的**完整 token 表**来自插件包（`[ui] themes` 描述符，加载期
+/// 已严格校验），配置里重复存 token 会让"插件升级后配置仍旧"变成两个真源；
+/// 启动时按 id 回插件表里查（`crate::plugins`），查不到就回退 light 并给状态栏提示
+/// （规格 §3.3："禁用/卸载即消失，自动回退 base 内置主题"）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PluginThemeRef {
+    /// 归属插件 id（`plugin.<plugin_id>.<name>` 的前缀来源）
+    pub(crate) plugin_id: String,
+    /// 主题描述符里的 `themes[].id`（`plugin.<plugin_id>.<name>`）
+    pub(crate) theme_id: String,
+}
+
+impl PluginThemeRef {
+    /// 序列化成 `ui.conf` 的 `theme=` 值：`plugin:<plugin_id>:<theme_id>`。
+    ///
+    /// 三个组件都不含 `:`（plugin_id 是反向域名、theme id 的 `<name>` 只允许
+    /// `[a-z0-9_.-]`），所以用两个 `:` 分隔是无歧义的。
+    pub(crate) fn encode(&self) -> String {
+        format!("plugin:{}:{}", self.plugin_id, self.theme_id)
+    }
+
+    /// 从 `ui.conf` 的 `theme=` 值解析插件主题引用；不是插件形式 → `None`。
+    ///
+    /// **不 panic**：缺前缀/缺分隔符/任一侧为空都返回 `None`（调用方按"未知值"保留默认）。
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        let body = raw.trim().strip_prefix("plugin:")?;
+        let (plugin_id, theme_id) = body.split_once(':')?;
+        if plugin_id.is_empty() || theme_id.is_empty() {
+            return None;
+        }
+        Some(Self {
+            plugin_id: plugin_id.to_string(),
+            theme_id: theme_id.to_string(),
+        })
     }
 }
 
@@ -192,6 +232,27 @@ impl Theme {
         }
     }
 
+    /// 插件主题 = 内置 `base` + 插件 `tokens` 覆盖（`plugin-ui-extension.md` §4.4：
+    /// `内置 base（light/dark） → 插件 tokens（覆盖）`，**只覆盖、不删除**）。
+    ///
+    /// 为什么不直接调 `matia_presenter::ui_desc::merge_theme`：presenter 的 token 类型是
+    /// [`Rgba`]（8 位/通道、非预乘），而本模块的 [`ThemeTokens`] 是 egui `Color32`
+    /// （预乘存储）。把内置 base 先转过去再转回来，半透明 token（`ui.selection` 的
+    /// `#RRGGBBAA`）会因预乘/反预乘取整而丢 1 个通道值——"未覆盖 token == base"的
+    /// 内容等式不再成立。合并规则（只覆盖、不删除）与 presenter 一致，见本函数与
+    /// presenter [`matia_presenter::ui_desc::merge_theme`] 的同款文档。
+    pub(crate) fn for_plugin(contribution: &ThemeContribution) -> Self {
+        let base = match contribution.base {
+            ThemeBase::Light => ThemeKind::Light,
+            ThemeBase::Dark => ThemeKind::Dark,
+        };
+        let mut tokens = Self::for_kind(base).tokens;
+        for (token, color) in &contribution.tokens {
+            set_token(&mut tokens, *token, from_rgba(*color));
+        }
+        Self { kind: base, tokens }
+    }
+
     /// 主题种类。
     pub(crate) fn kind(&self) -> ThemeKind {
         self.kind
@@ -295,6 +356,35 @@ fn color(raw: &str) -> egui::Color32 {
     parse_color(raw).unwrap_or(egui::Color32::BLACK)
 }
 
+/// presenter 的 [`Rgba`]（非预乘 sRGB）→ egui `Color32`（预乘存储）。
+///
+/// 与 [`parse_color`] 的 `#RRGGBBAA` 分支**同一条语义**（`from_rgba_unmultiplied`），
+/// 所以插件主题 JSON 里的同一个字面值经两条路径得到逐字节相同的 `Color32`。
+fn from_rgba(color: Rgba) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(color.r, color.g, color.b, color.a)
+}
+
+/// 用 presenter 的 token 名把单个色写进 [`ThemeTokens`]（名字唯一真源的映射点）。
+///
+/// 12 个分支与 [`ThemeTokens`] 的 12 个字段一一对应；presenter 侧枚举已保证不会出现
+/// 未知 token（未知 token 在描述符校验层就被拒，`MT-7001`）。
+fn set_token(tokens: &mut ThemeTokens, token: ThemeTokenName, color: egui::Color32) {
+    match token {
+        ThemeTokenName::BgWindow => tokens.bg_window = color,
+        ThemeTokenName::BgPanel => tokens.bg_panel = color,
+        ThemeTokenName::BgCanvas => tokens.bg_canvas = color,
+        ThemeTokenName::FgPrimary => tokens.fg_primary = color,
+        ThemeTokenName::FgSecondary => tokens.fg_secondary = color,
+        ThemeTokenName::FgDisabled => tokens.fg_disabled = color,
+        ThemeTokenName::Accent => tokens.accent = color,
+        ThemeTokenName::Selection => tokens.selection = color,
+        ThemeTokenName::Border => tokens.border = color,
+        ThemeTokenName::Focus => tokens.focus = color,
+        ThemeTokenName::Caret => tokens.caret = color,
+        ThemeTokenName::Status => tokens.status = color,
+    }
+}
+
 /// 取 `body[start]` 的十六进制半字节（0..=15）；越界 → `None`（不会 panic）。
 fn hex_nibble(body: &str, start: usize) -> Option<u8> {
     let c = body.as_bytes().get(start)?;
@@ -310,10 +400,15 @@ fn hex_byte(body: &str, start: usize) -> Option<u8> {
 }
 
 /// UI 配置（`~/.config/matia/ui.conf`）：主题 + 两块可折叠区域的可见性。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `theme` 是**生效基线**（light/dark）；`plugin_theme` 非空时表示用户显式选了
+/// 某套插件主题（§3.3：用户显式操作才生效），实际配色 = `theme` 基线 + 插件 tokens。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UiConfig {
-    /// 主题（`light` / `dark`）
+    /// 主题基线（`light` / `dark`；插件主题生效时 = 它的 `base`）
     pub(crate) theme: ThemeKind,
+    /// 叠加的插件主题引用（`None` = 只用内置主题）
+    pub(crate) plugin_theme: Option<PluginThemeRef>,
     /// 侧栏（大纲）是否显示
     pub(crate) sidebar: bool,
     /// 底部面板是否显示（默认隐藏）
@@ -324,6 +419,7 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: ThemeKind::Light,
+            plugin_theme: None,
             sidebar: true,
             bottom_panel: false,
         }
@@ -333,9 +429,13 @@ impl Default for UiConfig {
 impl UiConfig {
     /// 序列化成 `key=value` 文本（写盘格式；`load` 与它互逆）。
     pub(crate) fn encode(&self) -> String {
+        let theme = match &self.plugin_theme {
+            Some(reference) => reference.encode(),
+            None => self.theme.name().to_string(),
+        };
         format!(
             "theme={}\nsidebar={}\nbottom_panel={}\n",
-            self.theme.name(),
+            theme,
             u8::from(self.sidebar),
             u8::from(self.bottom_panel)
         )
@@ -360,6 +460,11 @@ impl UiConfig {
                 "theme" => {
                     if let Some(kind) = ThemeKind::parse(value) {
                         config.theme = kind;
+                        config.plugin_theme = None;
+                    } else if let Some(reference) = PluginThemeRef::parse(value) {
+                        // 基线 kind 要等启动时回插件表里查到主题的 `base` 才同步
+                        // （见 `crate::app::MatiaApp::resolve_effective_theme`）。
+                        config.plugin_theme = Some(reference);
                     }
                 }
                 "sidebar" => {
@@ -617,6 +722,7 @@ mod tests {
             UiConfig::default(),
             UiConfig {
                 theme: ThemeKind::Light,
+                plugin_theme: None,
                 sidebar: true,
                 bottom_panel: false,
             },
@@ -630,6 +736,7 @@ mod tests {
         // ② 写 → 读：逐字段相等。
         let want = UiConfig {
             theme: ThemeKind::Dark,
+            plugin_theme: None,
             sidebar: false,
             bottom_panel: true,
         };
@@ -641,6 +748,49 @@ mod tests {
         assert_eq!(
             got.bottom_panel, want.bottom_panel,
             "bottom_panel 往返必须相等"
+        );
+
+        // ②b 插件主题选择：`theme=plugin:<plugin_id>:<theme_id>` 必须是同一行的往返，
+        // 不能被当成未知值悄悄丢掉（§3.3 的"用户显式选择"必须持久化）。
+        let want_plugin = UiConfig {
+            theme: ThemeKind::Dark,
+            plugin_theme: Some(PluginThemeRef {
+                plugin_id: "com.example.jiaofu".to_string(),
+                theme_id: "plugin.com.example.jiaofu.theme.slate".to_string(),
+            }),
+            sidebar: true,
+            bottom_panel: false,
+        };
+        assert_eq!(
+            want_plugin.encode(),
+            "theme=plugin:com.example.jiaofu:plugin.com.example.jiaofu.theme.slate\n\
+             sidebar=1\nbottom_panel=0\n",
+            "插件主题必须写成 theme=plugin:<plugin_id>:<theme_id>"
+        );
+        assert!(want_plugin.save(&path).is_ok());
+        let loaded_plugin = UiConfig::load(&path);
+        assert_eq!(
+            loaded_plugin.plugin_theme, want_plugin.plugin_theme,
+            "插件主题引用写→读必须逐字段相等"
+        );
+        assert_eq!(loaded_plugin.sidebar, want_plugin.sidebar);
+        assert_eq!(loaded_plugin.bottom_panel, want_plugin.bottom_panel);
+        // 插件行不携带 base（base 来自插件主题描述符，启动时解析）；编码必须逐字节稳定。
+        assert_eq!(
+            loaded_plugin.encode(),
+            want_plugin.encode(),
+            "插件主题配置的编码必须逐字节稳定（base 由启动时解析补全）"
+        );
+        // 非法插件形式：不 panic、不算插件主题（保留默认）。
+        assert_eq!(PluginThemeRef::parse("plugin:"), None);
+        assert_eq!(PluginThemeRef::parse("plugin::x"), None);
+        assert_eq!(PluginThemeRef::parse("light"), None);
+        assert_eq!(
+            PluginThemeRef::parse("plugin:a:b"),
+            Some(PluginThemeRef {
+                plugin_id: "a".to_string(),
+                theme_id: "b".to_string(),
+            })
         );
 
         // ③ 损坏文件 → 全默认且不 panic（乱码、非法值、坏行、控制字符都算）。

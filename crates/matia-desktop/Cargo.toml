@@ -20,6 +20,9 @@ description = "Matia 桌面壳（egui/eframe）：打开 .mta → 看排版 → 
 [dependencies]
 matia-core.workspace = true
 matia-presenter.workspace = true
+# 插件包加载（T-V2 第一阶段）：桌面壳只吃 PluginBundle 的纯数据（命令/主题），
+# 不启动任何运行时（真实 Python/wasm 后端是 S-20 的后续任务）。
+matia-plugin = { path = "../matia-plugin" }
 matia-i18n = { path = "../matia-i18n" }
 skrifa = "0.50"
 eframe = { version = "=0.34.3", default-features = false, features = [
