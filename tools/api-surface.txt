@@ -77,10 +77,13 @@ matia-core/line/mod.rs	between_gap	非契约
 matia-core/line/mod.rs	break_paragraph	契约
 matia-core/line/mod.rs	break_paragraph_with_tolerance	契约
 matia-core/line/mod.rs	compress_consecutive	非契约
+matia-core/line/mod.rs	drop_breaks_splitting_clusters	非契约
+matia-core/line/mod.rs	first_intra_cluster_break	非契约
 matia-core/line/mod.rs	is_han	非契约
 matia-core/line/mod.rs	is_head_forbidden	非契约
 matia-core/line/mod.rs	is_latin_or_digit	非契约
 matia-core/line/mod.rs	is_tail_forbidden	非契约
+matia-core/line/mod.rs	last_char	非契约
 matia-core/line/mod.rs	tokenize_items	非契约
 matia-core/line/mod.rs	tokenize_items_shaped	非契约
 matia-core/outline.rs	advance	契约

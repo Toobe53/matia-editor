@@ -109,13 +109,25 @@ pub struct LineSpan {
 ///    附标会全部跑到行首（ADR-0018 第 2 项）。
 /// 2. **token 数 ≠ 字符数**：连字（`fi` → 1 个字形）让一个 token 覆盖 2 个以上码点。
 ///    覆盖范围由 `[cluster_start, cluster_end)` 给出（**UTF-8 字节**下标，与 HarfBuzz
-///    的 `cluster` 同一坐标系）。一个 token 仍然对应恰好一个 `Item::Box`，
-///    所以 `BreakToLine` 的"一断点一行"契约不变（T-23 才改成簇级记账）。
-/// 3. `ch` 是**簇的首字符**（代表字符）。整簇的字符要反查时用 `cluster_start`/`cluster_end`。
-/// 4. 禁则按**簇的首尾字符**判：行首禁则看 `ch`，行尾禁则看簇的末字符——
-///    否则 `，` 只要与前一字符连成一簇就绕过了禁则（ADR-0018 第 3 项）。
-/// 5. `gid == 0` 表示字形号还没回填（cmap 回退路径），**不是** `.notdef`：
+///    的 `cluster` 同一坐标系）。**T-23 没有把它改成"一簇一个 Box"**：一簇多字形时
+///    token 数 > 簇数，但簇内被 `INF_PENALTY` 钉成不可分（不变量 5），
+///    于是"一 token 一 Box""一断点一行"两条契约都原样成立——`BreakToLine`、
+///    `place_line`、`render` 的记账单位一个都不用动，回归面因此只有禁则一处。
+/// 3. `ch` 是**簇的首字符**（代表字符）。整簇的字符要反查时用 `cluster_start`/`cluster_end`
+///    （簇末字符见 [`Token::last_char`]）。
+/// 4. **禁则按簇的两端判**（T-23，ADR-0018 第 3 项）：行首禁则看簇的**首**字符
+///    （= `ch`），行尾禁则看簇的**末**字符（= `cluster_end` 前一个码点）。
+///    两侧都从 `[cluster_start, cluster_end)` 这个**字节区间**取，所以簇覆盖几个码点、
+///    有几个字形都不影响判据——否则 `，` 只要与前一字符连成一簇就绕过了禁则。
+/// 5. **簇是不可分割的排版单位**（T-23，KI1）：同一簇的多个字形之间**不得有断点**
+///    （连字不许劈、基字与附标不许分家）。`items_from_atoms` 在簇内放的是
+///    `Penalty{cost: INF_PENALTY}`，不是胶。
+/// 6. `gid == 0` 表示字形号还没回填（cmap 回退路径），**不是** `.notdef`：
 ///    整形路径产出的 token 一定带真实 gid。
+///
+/// 不变量 4/5 的方向前提写在 [`items_from_atoms`] 的文档里：token 流序 = 整形输出序
+/// = **视觉序**；RTL run 的视觉序是逻辑逆序，禁则方向要反判——那是 T-41（段落级
+/// bidi 重排）的事，本层不假装做了。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Token {
     /// 簇的**首字符**（文本层按它写 ToUnicode，不必反查 cmap）
@@ -134,6 +146,31 @@ pub struct Token {
     pub cluster_start: usize,
     /// 簇的字节终点（不含）——`cluster_start == cluster_end` 只可能是构造错误
     pub cluster_end: usize,
+}
+
+impl Token {
+    /// 簇的**末**字符：行尾禁则的唯一判据（[`Token`] 不变量 4）。
+    ///
+    /// # 为什么是方法，不是 `ch_last: char` 字段（T-23 的决定）
+    ///
+    /// 1. **体积**：`Token` 现在是 40 字节（`tests/cluster_kinsoku.rs::test_token_layout_is_pinned`
+    ///    钉着）。加一个 4 字节的 `char` 会把它推到 48 字节——多出的不止 4：`ch_last`
+    ///    落在 `x_offset`/`y_offset` 之后、两个 `usize` 之前，会多出 4 字节对齐填充，
+    ///    每个字形都付一次（`Vec<Token>` 按字形数分配）。
+    /// 2. **单一事实源**：簇的语义是 `[cluster_start, cluster_end)` 这个**字节区间**。
+    ///    再存一份"末字符"就有两个可以不同步的表达：连字、附标、将来的 T-24 缓存
+    ///    与 T-41 的 bidi 切分都可能重算区间，字段忘了更新不会报错，方法不会错。
+    /// 3. **调用点没有成本**：禁则的唯一判定点是 [`items_from_atoms`]，它本来就有
+    ///    源文本 `text`（两条 tokenizer 都传了进来）。`Token::default()` 也不会
+    ///    多出一个意义不明的 `'\0'`（`layout/build.rs` 的单元测试在用 `..Default::default()`）。
+    ///
+    /// 区间非法或不在字符边界（理论上不可能，构造错误）时返回 `None`，
+    /// **不 panic**（H1）；调用方用 `unwrap_or(tok.ch)` 退回簇首。
+    #[must_use]
+    pub(crate) fn last_char(&self, text: &str) -> Option<char> {
+        text.get(self.cluster_start..self.cluster_end)
+            .and_then(|s| s.chars().next_back())
+    }
 }
 
 /// 一个"元素"：字形，还是空白。
@@ -293,15 +330,6 @@ fn shaped_atoms(text: &str, em: Length, runs: &[ShapedRun]) -> (Vec<Atom>, Vec<T
     (atoms, tokens)
 }
 
-/// 簇的**末**字符（行尾禁则按它判；见 [`Token`] 第 4 条不变量）。
-///
-/// 区间非法（理论上不可能）时退回 `ch`：不 panic（H1）。
-fn cluster_last_char(text: &str, tok: &Token) -> char {
-    text.get(tok.cluster_start..tok.cluster_end)
-        .and_then(|s| s.chars().next_back())
-        .unwrap_or(tok.ch)
-}
-
 /// 元素流 → KP 项序列。**禁则/中西文间距只在这里实现一次**（两条路径共用）。
 ///
 /// 与 T-22 之前的逐字符实现逐条对齐（那段代码的注释全部保留有效）：
@@ -310,8 +338,34 @@ fn cluster_last_char(text: &str, tok: &Token) -> char {
 /// - 相邻字形之间：禁则 → `Penalty{width: gap, INF}`，合法 → `Glue{width: gap, …}`；
 /// - 段末：零宽胶 + `-INF_PENALTY`（末行据此识别 parfillskip）。
 ///
-/// 与逐字符实现的唯一区别是**判定单位从"字符"变成"簇"**：跨字符边界取
-/// 前簇的末字符 / 后簇的首字符（T-22 的簇语义；T-23 会把它扩到断点记账）。
+/// # 判定单位是**簇**，不是字形、也不是字符（T-23）
+///
+/// 两条不变量（`tests/cluster_kinsoku.rs` 从公开 API 独立复算）：
+///
+/// - **KI2（两端）**：簇→簇边界处，前簇的**末**字符不得是行尾禁则（[`Token::last_char`]），
+///   后簇的**首**字符（`ch`）不得是行首禁则。用簇首判行尾 = `，` 只要与前字连成一簇
+///   就绕过禁则（ADR-0018 第 3 项）。
+/// - **KI1（不可分）**：同一簇的多个字形之间**绝不放可断项**。放的是
+///   `Penalty{width: ZERO, cost: INF_PENALTY}`——显式"此处禁断"而不是"什么都不放"：
+///   今天 `kp::legal_break` 只认 `Penalty`/`Glue`，两个相邻 `Box` 之间本来断不了，
+///   但那是 `kp` 的实现细节，把它写进项流才不会在 `kp` 改动时静默开口子。
+///   宽度必须是 0：附标的 `adv` 是 0，簇内插一段胶等于把 mark 推离基字。
+///
+/// 为什么这一条是**真 bug** 而不只是洁癖：阿语的 `لا`（lam-alef）簇在官方用例里是
+/// **5 个字形 / 6 个码点**（`tests/cluster_kinsoku.rs` 实测），T-22 的"一字形一 token"
+/// 让它在项流里变成 5 个相邻 `Box`。它们之间若放胶，KP 会在簇内部断行——附标被
+/// 甩到下一行，而那个附标的 `Token::ch` 是**簇首**（基字），所以行首禁则检查和
+/// G6 的 `g.ch` 判定**都看不见**这次违规。
+///
+/// # 方向（RTL）——**本层今天只对 LTR 正确，明确留给 T-41**
+///
+/// 本函数按 **token 流序**判定相邻关系。流序 = HarfBuzz 输出序 = **视觉序**：
+/// LTR 下视觉序 == 逻辑序，禁则方向天然正确；RTL 下视觉序是逻辑**逆序**，
+/// 于是"行首"（视觉左端）对应逻辑末尾，禁则方向要整体反判。要正确反判必须先有
+/// **段落方向 + UAX #9 的 run 重排**（今天 `layout/` 里没有，`PageSetup` 也没有
+/// 方向字段），那是 T-41。本层不假装做了：`tests/cluster_kinsoku.rs` 的
+/// `test_rtl_token_order_is_visual_and_direction_is_t41` 把现状**钉住并标注**，
+/// 不允许"看起来支持了 RTL 禁则"这种口径。
 fn items_from_atoms(
     atoms: &[Atom],
     tokens: Vec<Token>,
@@ -325,6 +379,8 @@ fn items_from_atoms(
     let mut prev_nonspace: Option<char> = None;
     // 上一项是空白胶：下一个产出盒子的字符要补禁则判定。
     let mut after_space = false;
+    // 上一个字形的**簇区间**：与当前相同即"同一簇"，簇内禁则不作判定、也不放可断项（KI1）。
+    let mut prev_span: Option<(usize, usize)> = None;
 
     for atom in atoms {
         if matches!(atom, Atom::Space) {
@@ -334,6 +390,7 @@ fn items_from_atoms(
                 shrink: Length::from_em_per_mille(em, 100),
             });
             prev = None; // 空白两侧不再叠中西文间距
+            prev_span = None;
             after_space = true;
             continue;
         }
@@ -344,8 +401,30 @@ fn items_from_atoms(
             continue;
         };
         let head = tok.ch;
-        let tail = cluster_last_char(text, tok);
-        if after_space {
+        // 行尾判据看**簇末**，不是簇首（KI2）
+        let tail = tok.last_char(text).unwrap_or(tok.ch);
+        let span = (tok.cluster_start, tok.cluster_end);
+        // `cluster_start == cluster_end` 是构造错误，不能拿它当"同一簇"的证据
+        let same_cluster = span.0 < span.1 && prev_span == Some(span);
+        if let Some(slice) = text.get(tok.cluster_start..tok.cluster_end) {
+            // `ch` 必须是簇首码点：两条 tokenizer 都从同一区间取，这条一旦破了，
+            // 行首禁则就判在错的字符上（T-22 起由整形路径承接，容易漏）。
+            debug_assert_eq!(
+                slice.chars().next(),
+                Some(tok.ch),
+                "Token::ch 必须是簇首码点（cluster=[{}, {})）",
+                tok.cluster_start,
+                tok.cluster_end
+            );
+        }
+        if same_cluster {
+            // KI1：簇内显式禁断、零宽。禁则判定以**簇**为单位，簇内部不判。
+            items.push(Item::Penalty {
+                width: Length::ZERO,
+                cost: INF_PENALTY,
+                flagged: false,
+            });
+        } else if after_space {
             // 跨过空白看两侧的非空白字符：任一侧是禁则字符 → 这根空白胶后不得断行。
             // 惩罚点宽度 0（空白胶已经供了间距），只负责把断点判死。
             after_space = false;
@@ -378,6 +457,7 @@ fn items_from_atoms(
         items.push(Item::Box { width: tok.adv });
         prev = Some(tail);
         prev_nonspace = Some(tail);
+        prev_span = Some(span);
     }
 
     // 段末强制断点：末行据此识别（\parfillskip）
@@ -392,6 +472,83 @@ fn items_from_atoms(
         flagged: false,
     });
     (items, tokens)
+}
+
+/// 每个 `Item::Box` 对应的 token 下标（`None` = 非 Box 项）。
+///
+/// `Box` 与 token 同序是本模块对 layout 的契约（[`tokenize_items`] 第 1 条），
+/// 所以按序数 Box 就等价于按序数 token。
+fn token_at_item(items: &[Item]) -> Vec<Option<usize>> {
+    let mut ti = 0usize;
+    items
+        .iter()
+        .map(|it| match it {
+            Item::Box { .. } => {
+                let t = ti;
+                ti += 1;
+                Some(t)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// 断点 `at` 是否**劈簇**（KI1 的唯一判据）：它前后的两个 `Box` 属于同一个簇。
+///
+/// 判据只看 `Token` 的簇区间，不看字形顺序——所以对 LTR / RTL 都成立
+/// （"簇内相邻"与书写方向无关）。`at` 前后任一侧没有 `Box`（段首/段末）不算劈簇。
+fn break_splits_cluster(map: &[Option<usize>], tokens: &[Token], at: usize) -> bool {
+    let prev_box = (0..at).rev().find_map(|j| map.get(j).copied().flatten());
+    let next_box = (at..map.len()).find_map(|j| map.get(j).copied().flatten());
+    let (Some(p), Some(n)) = (prev_box, next_box) else {
+        return false;
+    };
+    let (Some(pt), Some(nt)) = (tokens.get(p), tokens.get(n)) else {
+        return false;
+    };
+    // `cluster_start == cluster_end` 是构造错误，不能当"同一簇"的证据
+    pt.cluster_start < pt.cluster_end
+        && pt.cluster_start == nt.cluster_start
+        && pt.cluster_end == nt.cluster_end
+}
+
+/// 找第一个"**劈簇**"的断点（KI1 的判据），返回它的**项下标**。
+///
+/// `layout/build.rs` 用它做 `debug_assert`：两条断行路径（KP / 兜底）都在那里汇合，
+/// 判据放在**产出断点的一侧**才不会在加第三条路径时被绕过。
+pub(crate) fn first_intra_cluster_break(
+    items: &[Item],
+    tokens: &[Token],
+    breaks: &[kp::Break],
+) -> Option<usize> {
+    let map = token_at_item(items);
+    breaks
+        .iter()
+        .map(|b| b.item)
+        .find(|&at| break_splits_cluster(&map, tokens, at))
+}
+
+/// 去掉会**劈簇**的断点（KI1 的修复器），用于兜底断行路径。
+///
+/// 为什么需要它：`kp::emergency_breaks` 只看**累计宽度**，在任意项边界切，
+/// 包括簇内部的 `Box`（阿语 5 字形的 `لا` 簇、任何基字+附标）。正常 KP 路径由
+/// [`items_from_atoms`] 放进项流的 `INF_PENALTY` 兜住，兜底路径不看惩罚值，
+/// 所以必须在**产出断点的这一侧**再修一遍。
+///
+/// 修法只有一种是对的：**删掉**那个断点（= 把两行并成一行），不是往前/往后挪一格。
+/// 挪一格会劈开**相邻的另一个**簇或绕过 KI2 的禁则；并行的代价是"这一行超宽"，
+/// 而超宽是 `page/` 已经会处理的正常输入（PRD §9.4：绝不丢内容），劈簇不是。
+/// 段末强制断点（其后没有 `Box`）永远不会被删。
+pub(crate) fn drop_breaks_splitting_clusters(
+    items: &[Item],
+    tokens: &[Token],
+    breaks: Vec<kp::Break>,
+) -> Vec<kp::Break> {
+    let map = token_at_item(items);
+    breaks
+        .into_iter()
+        .filter(|b| !break_splits_cluster(&map, tokens, b.item))
+        .collect()
 }
 
 /// 拉丁字符的近似宽度（无真实字体度量时的占位：0.5em/字符）。
@@ -951,5 +1108,140 @@ mod tests {
         let spans = break_paragraph(text, Length::from_pt(10), em10());
         assert!(!spans.is_empty());
         assert_eq!(spans.last().unwrap().end, text.chars().count());
+    }
+
+    /// 造一个词的 token 序列：`(簇首字符, 簇区间, adv_milli)`。
+    fn toks(text: &str, spec: &[(char, (usize, usize), i32)]) -> Vec<Token> {
+        let _ = text;
+        spec.iter()
+            .map(|&(ch, (s, e), adv)| Token {
+                ch,
+                gid: 1,
+                adv: Length::from_milli(adv),
+                size: em10(),
+                x_offset: Length::ZERO,
+                y_offset: Length::ZERO,
+                cluster_start: s,
+                cluster_end: e,
+            })
+            .collect()
+    }
+
+    /// KI1 的**修复器**：兜底断行（`kp::emergency_breaks`）会劈簇，修完必须不劈。
+    ///
+    /// 这条测试里有**负控制**：先证明 `emergency_breaks` 的原始输出**真的会**劈簇
+    /// （否则"修完不劈"可能只是因为原始输出根本不劈，测试就成了空转）。
+    #[test]
+    fn test_line_emergency_break_repair_does_not_split_cluster() {
+        // 一个簇覆盖 `中，` 两个码点、两个字形（基字 + 附标/连字部件的形状）
+        let text = "中，";
+        let tokens = toks(text, &[('中', (0, 6), 10_000), ('中', (0, 6), 10_000)]);
+        let atoms = [Atom::Glyph(0), Atom::Glyph(1)];
+        let (items, tokens) = items_from_atoms(&atoms, tokens, text, em10());
+        assert_eq!(
+            items.len(),
+            5,
+            "项流必须是 Box / 簇内禁断 / Box / 段末胶 / 段末惩罚：{items:?}"
+        );
+
+        // 负控制：兜底断行只看累计宽度，1em 行宽下**真的**切在簇内部（item 2）
+        let raw = kp::emergency_breaks(&items, Length::from_milli(10_000));
+        assert_eq!(
+            first_intra_cluster_break(&items, &tokens, &raw),
+            Some(2),
+            "负控制失败：兜底断行必须能劈簇（item 2 = 簇内第二个字形之前），否则本测试没有证据"
+        );
+
+        // 修复后：只剩段末强制断点，簇不再被劈
+        let repaired = drop_breaks_splitting_clusters(&items, &tokens, raw);
+        assert_eq!(
+            repaired.iter().map(|b| b.item).collect::<Vec<_>>(),
+            vec![4usize],
+            "劈簇的 item 2 必须被删掉，段末断点（item 4）必须保留"
+        );
+        assert_eq!(
+            first_intra_cluster_break(&items, &tokens, &repaired),
+            None,
+            "修复后不许再有劈簇断点"
+        );
+    }
+
+    /// 修复器**只删**劈簇的断点，合法的簇间断点一个都不许动。
+    #[test]
+    fn test_line_emergency_break_repair_keeps_legal_breaks() {
+        // 簇 0 = `中`（1 字形）；簇 1 = `中，`（2 字形）
+        let text = "中中，";
+        let tokens = toks(
+            text,
+            &[
+                ('中', (0, 3), 10_000),
+                ('中', (3, 9), 10_000),
+                ('中', (3, 9), 10_000),
+            ],
+        );
+        let atoms = [Atom::Glyph(0), Atom::Glyph(1), Atom::Glyph(2)];
+        let (items, tokens) = items_from_atoms(&atoms, tokens, text, em10());
+        // 项流：簇间胶在两个簇之间（合法断点），簇内禁断在 item 3
+        assert!(
+            matches!(items[1], Item::Glue { .. }),
+            "簇间必须是胶（可断）：{items:?}"
+        );
+        assert!(
+            matches!(items[3], Item::Penalty { width, cost, .. }
+                if width == Length::ZERO && cost >= INF_PENALTY),
+            "簇内必须是零宽 INF 惩罚点：{items:?}"
+        );
+
+        let raw = kp::emergency_breaks(&items, Length::from_milli(10_000));
+        assert_eq!(
+            raw.iter().map(|b| b.item).collect::<Vec<_>>(),
+            vec![2usize, 4, 6],
+            "兜底断行在 1em 行宽下的原始输出（item 4 就是簇内那个劈点）"
+        );
+        let repaired = drop_breaks_splitting_clusters(&items, &tokens, raw);
+        assert_eq!(
+            repaired.iter().map(|b| b.item).collect::<Vec<_>>(),
+            vec![2usize, 6],
+            "只许删掉劈簇的 item 4；簇间断点 item 2 与段末 item 6 必须原样保留"
+        );
+        assert_eq!(first_intra_cluster_break(&items, &tokens, &repaired), None);
+    }
+
+    /// 禁则的两端：**行尾看簇末**（不是簇首），行首看簇首。
+    ///
+    /// 合成用例（真字体造不出来，见 `tests/cluster_kinsoku.rs` 的 `MockShaper` 文档）：
+    /// 一个连字式的簇覆盖 `文`+`（`，簇首 `文` 不忌行尾、簇末 `（` 忌行尾。
+    #[test]
+    fn test_line_items_kinsoku_uses_cluster_both_ends() {
+        let text = "文（中";
+        let tokens = toks(text, &[('文', (0, 6), 10_000), ('中', (6, 9), 10_000)]);
+        let atoms = [Atom::Glyph(0), Atom::Glyph(1)];
+        let (items, tokens) = items_from_atoms(&atoms, tokens, text, em10());
+
+        // 判据差异先钉住：按簇首判放行，按簇末判拦住
+        assert!(!is_tail_forbidden(tokens[0].ch), "簇首 `文` 不是行尾禁则");
+        assert_eq!(
+            tokens[0].last_char(text),
+            Some('（'),
+            "簇末字符必须从簇区间取到"
+        );
+        assert!(
+            is_tail_forbidden('（'),
+            "簇末 `（` 是行尾禁则 → 簇后不得断行"
+        );
+        assert!(
+            matches!(items[1], Item::Penalty { cost, .. } if cost >= INF_PENALTY),
+            "簇末是行尾禁则 → 项流里必须是 INF 惩罚点：{items:?}"
+        );
+
+        // 行首一侧同样按簇首判：`，` 开头的簇之前必须是 INF 惩罚点
+        let text2 = "中，文";
+        let tokens2 = toks(text2, &[('中', (0, 3), 10_000), ('，', (3, 6), 10_000)]);
+        let atoms2 = [Atom::Glyph(0), Atom::Glyph(1)];
+        let (items2, _) = items_from_atoms(&atoms2, tokens2, text2, em10());
+        assert!(
+            matches!(items2[1], Item::Penalty { cost, .. } if cost >= INF_PENALTY),
+            "簇首是行首禁则 `，` → 它之前必须是 INF 惩罚点：{items2:?}"
+        );
     }
 }

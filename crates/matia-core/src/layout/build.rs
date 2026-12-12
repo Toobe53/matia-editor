@@ -86,6 +86,21 @@ pub(crate) struct BuiltBlock {
 ///
 /// 两个方向互为逆：`lines_before_break(break_of_line(i)) == i`（由构造保证，
 /// 单元测试逐行钉住）。
+///
+/// ## 它**不**假定 token 序 == 逻辑序（T-23 的确认结果）
+///
+/// 这张表只记"第 `k` 个断点之前有几行"，与文本顺序、字形顺序、书写方向都无关：
+/// 簇级禁则（T-23）与 RTL 的视觉序（T-41）都不影响它，所以它不需要方向字段。
+///
+/// **假定顺序的是另外两处**，且两处的假定不同：
+/// - `line::items_from_atoms` 按流序判禁则的**相邻关系**——LTR 下流序 == 逻辑序，
+///   判据正确；RTL 的流序是逻辑逆序，方向要反判（T-41）。
+/// - [`place_line`] 按流序**从左往右**落点——这正是整形输出序该被消费的方式
+///   （HarfBuzz 的 RTL 输出本身就是视觉序），所以单 run 的几何是对的。
+///
+/// 也就是说：断点语义今天定义为"**流序**上的断点"，单 run 内几何正确；
+/// 跨 run 的段落级重排（UAX #9）是 T-41，那之前混合方向段落的 run 顺序仍是逻辑序，
+/// 不是视觉序——这一条写在 `docs/dev/harfbuzz-spike-result.md` §2 与本行，别在别处再猜。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BreakToLine {
     /// `prefix[k]` = 前 `k` 个断点产出的行数；长度 = 断点数 + 1（初始 `[0]`）
@@ -274,12 +289,29 @@ fn build_one(
     //    否则换更宽的宽容度重排（ADR-0012）。
     let mut breaks = kp::break_items_converged(&items, setup.content_width(), 3000);
     if breaks.is_empty() {
-        // 无可行断点（单个字形比行宽还宽）：按项硬切，绝不丢内容（PRD §9.4）
-        breaks = kp::emergency_breaks(&items, setup.content_width());
+        // 无可行断点（单个字形比行宽还宽）：按项硬切，绝不丢内容（PRD §9.4）。
+        //
+        // ⚠️ 兜底路径**必须再修一遍劈簇断点**（T-23 的 KI1）：`emergency_breaks` 只看
+        // 累计宽度，在任意项边界切，包括一个簇的内部（阿语 `لا` 簇 5 个字形、任何
+        // 基字+附标）。正常 KP 路径由 `line::items_from_atoms` 放进项流的
+        // `INF_PENALTY` 兜住，兜底路径不看惩罚值。修法是**删掉**那个断点（两行并一行，
+        // 宁可超宽），不是挪一格——挪一格会劈开相邻的另一个簇或绕过行首/行尾禁则。
+        breaks = crate::line::drop_breaks_splitting_clusters(
+            &items,
+            &tokens,
+            kp::emergency_breaks(&items, setup.content_width()),
+        );
     }
     if breaks.is_empty() {
         return None;
     }
+    // 结构判据（KI1）：任何断点都不许落在同一簇的两个字形之间。
+    // 放在**产出断点的这一侧**而不是测试里——两条路径（KP / 兜底）都在这里汇合，
+    // 以后再加第三条断行路径也不会绕过它。debug 版抓笔误，release 版不付代价。
+    debug_assert!(
+        crate::line::first_intra_cluster_break(&items, &tokens, &breaks).is_none(),
+        "断点劈开了同一个簇（KI1）：连字/附标会被拆到两行——块 {id:?}"
+    );
 
     // 3) 行内定位：非末行两端对齐（T1），宽度与字形 x 在同一遍里累加出来。
     //    基线**不在这里定**——它取决于该行落在哪一页，是 pass 2 的事。
