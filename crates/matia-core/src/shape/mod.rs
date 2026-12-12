@@ -68,6 +68,7 @@
 // T-20 spike（`spike.rs`，验证用，T-22 会替换成契约版 `ShapedRun`）：
 // 它真的 `use` 了整形库，所以上面那条"注释里出现也算命中"的口径判据**从 T-20 起必然命中**——
 // 判据该改成"生产路径（line/layout/page/render）里出现才命中"。
+pub mod spike;
 pub mod units;
 
 pub use units::{hb266_to_milli, milli_to_hb266};

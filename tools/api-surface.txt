@@ -147,6 +147,9 @@ matia-core/render/svg.rs	all_pages_to_svg	非契约
 matia-core/render/svg.rs	all_pages_to_svg_with	非契约
 matia-core/render/svg.rs	page_to_svg	非契约
 matia-core/render/svg.rs	page_to_svg_with	非契约
+matia-core/shape/spike.rs	new	非契约
+matia-core/shape/spike.rs	shape	非契约
+matia-core/shape/spike.rs	units_per_em	非契约
 matia-core/shape/units.rs	hb266_to_milli	非契约
 matia-core/shape/units.rs	milli_to_hb266	非契约
 matia-core/verify/mod.rs	citation_ids_from_node_ids	非契约

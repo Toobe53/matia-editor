@@ -4,12 +4,13 @@ allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.
 confidence-threshold = 0.9
 
 [bans]
-deny = [
-  { name = "harfbuzz-rs", reason = "ADR-0001：字体 shaping 自研" },
-  { name = "rustybuzz",  reason = "ADR-0001：字体 shaping 自研" },
-  { name = "harfrust",   reason = "ADR-0001：字体 shaping 自研" },
-  { name = "swash",      reason = "ADR-0001：字体 shaping 自研" },
-]
+# ADR-0018（T-20）：ADR-0001 第 3 条"shaping 必须自研"被取代，原先禁的四个整形库解禁。
+# 四项已按 ADR-0018 §"依赖选择"移除：harfbuzz-rs / rustybuzz / harfrust / swash。
+# T-20 实测后**实际采用 harfrust 0.16**（理由与三候选编译数据见
+# docs/dev/harfbuzz-spike-result.md）；其余三项解禁但当前不进依赖树。
+# 注意：swash 仍然不做 shaping 依赖引入——它的 rasterizer 能力本仓库已有自研实现
+# （ADR-0001 的图像引擎自研不变），解禁只是不再用 bans 拦。
+deny = []
 
 [advisories]
 version = 2

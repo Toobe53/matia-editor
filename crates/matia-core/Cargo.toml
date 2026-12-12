@@ -9,6 +9,12 @@ description = "Matia 排版引擎（排版/断行/字体/导出）"
 # CFF 子集器（ADR-0017 / T-003）：与 skrifa 同源的表解析层，已在依赖树里（skrifa 0.50 的传递依赖）。
 read-fonts = "0.47"
 skrifa = "0.50"
+# 整形引擎（ADR-0018 / T-20）：HarfBuzz 的纯 Rust 移植（"Matches HarfBuzz 15.2.0"）。
+# 选它而不是第一个候选 `harfbuzz_rs` 的**唯一**硬理由：后者要把 C++ libharfbuzz 编进
+# 构建（或依赖系统库），`aarch64-unknown-linux-ohos` 上无交叉工具链 → ADR-0018 的
+# 推翻条件直接命中。harfrust 依赖的 read-fonts 0.47 与本 crate 已有版本**同一个**，
+# 不引入第二套字体解析栈。实测数据见 docs/dev/harfbuzz-spike-result.md。
+harfrust = "0.16"
 
 [dev-dependencies]
 proptest = "1"
