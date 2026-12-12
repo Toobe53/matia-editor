@@ -30,8 +30,8 @@ use matia_core::doc::{Node, Tree};
 use matia_core::edit::layout_cache::{DirtySet, LayoutCache, ReflowStats};
 use matia_core::facade::{DocumentCodec, LayoutEngine};
 use matia_core::geom::Length;
-use matia_core::layout::{LayoutResult, PageSetup};
-use matia_core::raster::{RasterImage, Renderer};
+use matia_core::layout::{Block, LayoutResult, Line, PageSetup};
+use matia_core::raster::{GlyphCache, RasterImage, RasterRect, Renderer};
 use matia_core::render::registry::{Capabilities, ExportOpts, ExporterId, Registry};
 use skrifa::FontRef;
 
@@ -53,6 +53,25 @@ pub(crate) struct OutlineItem {
     pub(crate) page: usize,
 }
 
+/// 一页的**脏矩形**（局部重绘用）：页号 + L1 版心坐标系下的矩形（1/1000 pt）。
+///
+/// `x` 恒为 `-margin`、`width` 恒为页面宽：行级重绘在横向上整宽覆盖，避免字形
+/// 左右越界（斜体/悬垂）与"行末半个字"的裁剪问题；面积占比只由纵向行带决定。
+/// 由 [`ShellEngine::dirty_pages`] / [`ShellEngine::dirty_rect_on_page`] 只读暴露。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DirtyPage {
+    /// 页下标（0 基）
+    pub(crate) page: usize,
+    /// 左边界（L1，1/1000 pt；恒为 `-margin`）
+    pub(crate) x: Length,
+    /// 上边界（L1，1/1000 pt）
+    pub(crate) y: Length,
+    /// 宽（L1，1/1000 pt；恒为页面宽）
+    pub(crate) width: Length,
+    /// 高（L1，1/1000 pt）
+    pub(crate) height: Length,
+}
+
 /// 壳层的引擎句柄：持有文档、字体、当前页面设置与排版结果。
 pub(crate) struct ShellEngine {
     doc: MtaDoc,
@@ -72,6 +91,17 @@ pub(crate) struct ShellEngine {
     cache: Option<LayoutCache>,
     /// 最近一次增量重排的诊断（重建块数/收敛点/是否升级），供状态栏与测试读。
     last_reflow: Option<ReflowStats>,
+    /// 最近一次增量重排的**变化页与脏矩形**（局部重绘的输入）。
+    ///
+    /// `None` = 没有局部信息（首次打开/全量重排/升级/页数或块集合变化）→ 壳层必须
+    /// 整页重光栅化；`Some(vec![])` = 文档变了但没有任何页的可见像素变化。
+    last_dirty: Option<Vec<DirtyPage>>,
+    /// **会话级字形位图缓存**：整页/局部光栅化共用同一份，跨帧、跨编辑复用。
+    ///
+    /// 这是"改 1 字只重画一行"在时间上成立的关键：字形位图只由 `(gid, 字号, scale)`
+    /// 决定，编辑后局部重绘通常只需要栅格化 1–2 个新字形（其余全部命中）。
+    /// `RefCell` 是因为 `rasterize` 的既有签名是 `&self`（只读承诺不变）。
+    glyph_cache: std::cell::RefCell<GlyphCache>,
 }
 
 impl ShellEngine {
@@ -97,6 +127,8 @@ impl ShellEngine {
             layout_ms: 0,
             cache: None,
             last_reflow: None,
+            last_dirty: None,
+            glyph_cache: std::cell::RefCell::new(GlyphCache::default()),
         };
         // 首次全量：优先用 `LayoutCache` 建（一次排版就留下整形器与全部中间物）；
         // 建不起来（字体解析失败等）退回既有的 `Renderer` 全量路径——两条路径产物
@@ -150,12 +182,15 @@ impl ShellEngine {
             self.res = res;
             self.layout_ms = elapsed;
             self.rebuild_cache_quiet();
+            self.last_dirty = None;
             return Ok(());
         }
         self.setup = self.draft;
         self.res = res;
         self.layout_ms = elapsed;
         self.last_reflow = None;
+        // 全量路径不提供"哪里变了"的局部信息 → 调用方整页重光栅化。
+        self.last_dirty = None;
         // 全量排版后重建缓存（参数面板改字号/边距后，后续编辑仍可走增量）。
         // 重建失败只是"增量不可用"，不影响本次结果：`cache = None` → 编辑回退全量。
         self.rebuild_cache_quiet();
@@ -205,8 +240,9 @@ impl ShellEngine {
                 return fallback;
             }
         };
-        // ④ 结果搬回壳层（`res` 已由缓存产出，不重复排版）
-        self.res = reflow.res;
+        // ④ 结果搬回壳层（`res` 已由缓存产出，不重复排版）。
+        //    旧结果用 `mem::replace` 换出来做"哪里变了"的差分，不克隆。
+        let old_res = std::mem::replace(&mut self.res, reflow.res);
         self.setup = self.draft;
         self.layout_ms = elapsed;
         self.last_reflow = Some(ReflowStats {
@@ -214,6 +250,14 @@ impl ShellEngine {
             converged_at: reflow.converged_at,
             escalated: reflow.escalated,
         });
+        // 仅"增量且未升级"才谈局部化；升级 = 块集合/样式变了（§5.3 的规则表），
+        // 一律退回整页重光栅化。`diff_dirty_pages` 在页数/块集合/非行内容变化时
+        // 返回 `None`，同样退回整页。
+        self.last_dirty = if reflow.escalated {
+            None
+        } else {
+            diff_dirty_pages(&old_res, &self.res)
+        };
         Ok(())
     }
 
@@ -231,6 +275,8 @@ impl ShellEngine {
         self.res = cache.result().clone();
         self.setup = self.draft;
         self.cache = Some(cache);
+        // 缓存重建后旧结果已被整体替换，没有可用的"哪里变了"信息。
+        self.last_dirty = None;
         Ok(())
     }
 
@@ -254,9 +300,52 @@ impl ShellEngine {
         height: u32,
     ) -> Result<RasterImage, String> {
         let renderer = self.renderer()?;
+        let mut cache = self.glyph_cache.borrow_mut();
         renderer
-            .rasterize(&self.res, page, width, height)
+            .rasterize_with_cache(&self.res, page, width, height, &mut cache)
             .map_err(|e| format!("{e}"))
+    }
+
+    /// **局部光栅化**一页的矩形区域（画布像素）；语义与 [`ShellEngine::rasterize`] 同。
+    ///
+    /// 返回的图以 `rect` 为画布大小；其 `gray` 与整页光栅化的同区域逐字节相同
+    /// （`matia_core::raster::Renderer::rasterize_rect` 的不变量，负控制见
+    /// `app.rs::tests::test_partial_repaint_equals_full_repaint`）。
+    pub(crate) fn rasterize_rect(
+        &self,
+        page: usize,
+        width: u32,
+        height: u32,
+        rect: RasterRect,
+    ) -> Result<RasterImage, String> {
+        let renderer = self.renderer()?;
+        let mut cache = self.glyph_cache.borrow_mut();
+        renderer
+            .rasterize_rect_with_cache(&self.res, page, width, height, rect, &mut cache)
+            .map_err(|e| format!("{e}"))
+    }
+
+    /// 最近一次增量重排**哪些页的可见像素变了**。
+    ///
+    /// - `None`：没有局部信息（首次/全量重排/升级/页数或块集合变化）→ 必须整页重绘；
+    /// - `Some(pages)`：可安全局部化；空切片表示文档变了但没有任何页的可见像素变化。
+    pub(crate) fn dirty_pages(&self) -> Option<&[DirtyPage]> {
+        self.last_dirty.as_deref()
+    }
+
+    /// 指定页的脏矩形（L1 版心坐标，1/1000 pt）。
+    ///
+    /// `None` 有两种含义，调用方先看 [`ShellEngine::dirty_pages`] 区分：
+    /// 没有局部信息（`dirty_pages() == None`）或**该页没变**（`dirty_pages()` 里没有它）。
+    pub(crate) fn dirty_rect_on_page(
+        &self,
+        page: usize,
+    ) -> Option<(Length, Length, Length, Length)> {
+        self.last_dirty
+            .as_ref()?
+            .iter()
+            .find(|dirty| dirty.page == page)
+            .map(|dirty| (dirty.x, dirty.y, dirty.width, dirty.height))
     }
 
     /// 导出 PDF（`render::Registry` 是唯一扩展点，§22）。
@@ -448,6 +537,97 @@ pub(crate) fn length_from_pt(pt: f32) -> Length {
     Length::from_milli(clamped as i32)
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 局部重绘：新旧 `LayoutResult` 差分 → 每页脏矩形（`repaint_page` 的引擎侧）
+//
+// 只依赖 `layout` 的**公开结构**（`Page.blocks[].lines[].baseline/glyphs`），不改任何
+// 排版数据；`raster::rasterize` 只读这些字段，所以"块/行/字形不变"⇒"像素不变"。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 比较新旧排版结果，求**每页的脏矩形**（行级、整页宽）。
+///
+/// 返回 `None` = 无法安全局部化，调用方必须整页重绘：
+/// - 页面设置变了（字号/边距/行距：全页度量全变）；
+/// - 页数变了（分页边界移动，任何页都可能是新内容）；
+/// - 某页的 `Page.items` 非空（表格/图/公式通道：光栅化今天不读它，但一旦读就必须
+///   整页重绘，这里提前保守）；
+/// - 某页的块集合变了（有块进出本页 / 块顺序变了）：整页更安全。
+///
+/// 行级判据：同一块内逐行比较（`Line` 的 `PartialEq` 覆盖 baseline/width/glyphs），
+/// 变化的行把 **旧位置与新位置** 的行带一起并入矩形；行数变化时，`old[i] != new[i]`
+/// 自然把插入/删除之后的所有行标脏（它们的位置/内容确实变了）。
+///
+/// 行带外扩 `2 × (ascent + descent)`：样张字体 head bbox 的 yMax 可达 1.809 em
+/// （hhea ascent 1.151 em），只扩 ascent+descent 可能漏掉越界字形；光栅化的行级
+/// 粗筛用同一个外扩量，保证"脏矩形覆盖的像素"与"局部重绘实际画的像素"同源。
+fn diff_dirty_pages(old: &LayoutResult, new: &LayoutResult) -> Option<Vec<DirtyPage>> {
+    if old.setup != new.setup || old.pages.len() != new.pages.len() {
+        return None;
+    }
+    let margin = new.setup.margin;
+    let page_width = new.setup.width;
+    let page_x = Length::from_milli(margin.milli().saturating_neg());
+    let mut dirty = Vec::new();
+    for (page, (old_page, new_page)) in old.pages.iter().zip(new.pages.iter()).enumerate() {
+        if !old_page.items.is_empty() || !new_page.items.is_empty() {
+            return None;
+        }
+        if old_page.blocks == new_page.blocks {
+            continue;
+        }
+        if old_page.blocks.len() != new_page.blocks.len() {
+            return None;
+        }
+        let mut band: Option<(i64, i64)> = None;
+        for (old_block, new_block) in old_page.blocks.iter().zip(new_page.blocks.iter()) {
+            if old_block.id != new_block.id || old_block.fragment != new_block.fragment {
+                return None;
+            }
+            if old_block.lines == new_block.lines {
+                continue;
+            }
+            let n = old_block.lines.len().max(new_block.lines.len());
+            for i in 0..n {
+                let old_line = old_block.lines.get(i);
+                let new_line = new_block.lines.get(i);
+                if old_line == new_line {
+                    continue;
+                }
+                if let Some(line) = old_line {
+                    include_line_band(&mut band, old_block, line);
+                }
+                if let Some(line) = new_line {
+                    include_line_band(&mut band, new_block, line);
+                }
+            }
+        }
+        // 块不等但行全等（比如只有 `top` 这类光栅化不读的字段变了）→ 像素没变，跳过。
+        let Some((top, bottom)) = band else {
+            continue;
+        };
+        dirty.push(DirtyPage {
+            page,
+            x: page_x,
+            y: Length::from_milli(top as i32),
+            width: page_width,
+            height: Length::from_milli(bottom.saturating_sub(top) as i32),
+        });
+    }
+    Some(dirty)
+}
+
+/// 把一行对纵向脏带的影响并入 `band`（`(top, bottom)`，单位 1/1000 pt）。
+fn include_line_band(band: &mut Option<(i64, i64)>, block: &Block, line: &Line) {
+    let pad = 2 * (i64::from(block.ascent.milli()) + i64::from(block.descent.milli()));
+    let baseline = i64::from(line.baseline.milli());
+    let top = baseline.saturating_sub(pad);
+    let bottom = baseline.saturating_add(pad);
+    *band = Some(match *band {
+        None => (top, bottom),
+        Some((t, b)) => (t.min(top), b.max(bottom)),
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,6 +666,8 @@ mod tests {
             layout_ms: 0,
             cache: None,
             last_reflow: None,
+            last_dirty: None,
+            glyph_cache: std::cell::RefCell::new(GlyphCache::default()),
         };
         let text = me.status_text();
         assert!(
@@ -651,6 +833,8 @@ mod tests {
             layout_ms: 0,
             cache: None,
             last_reflow: None,
+            last_dirty: None,
+            glyph_cache: std::cell::RefCell::new(GlyphCache::default()),
         };
         let idx = me.node_block_index();
         // 标题是第 0 块，正文是第 1 块；Table 与空段落都不占下标

@@ -200,11 +200,16 @@ matia-core/page/mod.rs	paginate	非契约
 matia-core/page/mod.rs	para_split_allowed	非契约
 matia-core/page/mod.rs	snap_up	非契约
 matia-core/page/mod.rs	table_split_allowed	非契约
+matia-core/raster.rs	for_canvas	非契约
 matia-core/raster.rs	ink_pixels	非契约
 matia-core/raster.rs	layout	非契约
 matia-core/raster.rs	new	非契约
+matia-core/raster.rs	page_pt_to_px	非契约
 matia-core/raster.rs	page_to_px	非契约
 matia-core/raster.rs	rasterize	非契约
+matia-core/raster.rs	rasterize_rect	非契约
+matia-core/raster.rs	rasterize_rect_with_cache	非契约
+matia-core/raster.rs	rasterize_with_cache	非契约
 matia-core/raster.rs	to_rgba8	非契约
 matia-core/render/cff.rs	cff_table	非契约
 matia-core/render/cff.rs	cid_of	非契约
@@ -326,6 +331,8 @@ matia-desktop/editor.rs	cut_selection	非契约
 matia-desktop/editor.rs	paste_text	非契约
 matia-desktop/editor.rs	take_clipboard	非契约
 matia-desktop/editor.rs	take_dirty	非契约
+matia-desktop/engine.rs	dirty_pages	非契约
+matia-desktop/engine.rs	dirty_rect_on_page	非契约
 matia-desktop/engine.rs	doc	非契约
 matia-desktop/engine.rs	draft	非契约
 matia-desktop/engine.rs	draft_mut	非契约
@@ -339,6 +346,7 @@ matia-desktop/engine.rs	length_from_pt	非契约
 matia-desktop/engine.rs	new	非契约
 matia-desktop/engine.rs	outline	非契约
 matia-desktop/engine.rs	rasterize	非契约
+matia-desktop/engine.rs	rasterize_rect	非契约
 matia-desktop/engine.rs	relayout	非契约
 matia-desktop/engine.rs	relayout_dirty	非契约
 matia-desktop/engine.rs	res	非契约

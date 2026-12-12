@@ -54,19 +54,23 @@
 //!
 //! 画布把指针/键盘/IME 事件交给 [`crate::editor::Editor`]（可无头注入的事件入口，
 //! 规格 §4.4）；`EditorOutcome.relayout == true` 时把编辑器的 `Tree` 搬进引擎
-//! （`ShellEngine::set_tree`）并**全量重排**，然后重光栅化、换纹理。预编辑串与光标
-//! 都是矢量叠层（不重光栅化文字像素）。
+//! （`ShellEngine::set_tree`）并重排（有脏块集走增量 `relayout_dirty`，否则全量）。预编辑串
+//! 与光标都是矢量叠层（不重光栅化文字像素）。
 //!
 //! **选区高亮**（§3.3/§4.2）也是矢量叠层：`edit_view::draw_selection` 把
 //! `selection::selection_rects` 的矩形画在纹理之上、纸张之内——选区/光标变化**不**
 //! 重排、**不**重光栅化；只有插入点**换页**时才换页纹理（滚动跟随光标页）。
 //!
-//! 降级路径（规格 §6.1 T-E6 要求写进代码）：当前是全量 `ShellEngine::relayout`，
-//! **T-E7 的 `LayoutCache` 落地后只换这一行**（`edit_frame` 里的注释标明切换点）。
+//! **局部重绘**（编辑层规格 §4.4 的 `repaint_page`）：重排后若"页号/页数/页布局没变、
+//! 且脏矩形 ≤ 页面 35%"，只重光栅化脏矩形并用 `TextureHandle::set_partial` 局部上传；
+//! 否则（翻页/缩放/改版式/块集合或页数变化/表格通道非空）退回整页重光栅化。判据与
+//! 执行分别在 [`MatiaApp::plan_after_edit`] 与 [`MatiaApp::apply_repaint`]。
 
 use eframe::egui;
 use matia_core::budget;
 use matia_core::edit::ViewMap;
+use matia_core::geom::Length;
+use matia_core::raster::{CanvasGeometry, RasterImage, RasterRect};
 use matia_i18n::{t, Lang};
 use matia_presenter::commands::{registry, GROUPS};
 
@@ -78,6 +82,60 @@ use crate::ui_theme::{Theme, ThemeKind, UiConfig};
 
 /// 窗口标题（`product-boundary.md` §2.1 只要求一个 `Matia`）。
 pub(crate) const APP_TITLE: &str = "Matia";
+
+/// 局部重绘允许的最大脏矩形面积（**页面**面积的千分比）：超过就整页重光栅化。
+///
+/// 35% 是任务书的判据：一行的行带占 A4 约 7%，一段（≈5 行）≈ 35%；再大就说明
+/// 版面确实大范围动了，整页重画反而更稳（且不会更慢多少）。
+const PARTIAL_REPAINT_MAX_AREA_PERMILLE: u64 = 350;
+
+/// 脏矩形 L1→L3 换算后的外扩像素（吸收取整误差与抗锯齿旁瓣）。
+const DIRTY_RECT_PAD_PX: f64 = 3.0;
+
+/// 一帧编辑后的**重绘计划**（`edit_frame` 产出，`apply_repaint` 执行）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepaintPlan {
+    /// 整页重光栅化：页号/尺寸/版式/页数变化，或脏矩形过大。
+    Full,
+    /// 文档变了但**当前页的可见像素没变**：不动纹理（例如改动落在别的页）。
+    Skip,
+    /// 局部重绘：只重画这个画布像素矩形并局部上传。
+    Partial(RasterRect),
+}
+
+/// 最近一次重绘的**实测数据**（性能报告与测试读它；不参与渲染）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RepaintStats {
+    /// 走了哪条路径
+    pub(crate) plan: RepaintPlanKind,
+    /// 页下标
+    pub(crate) page: usize,
+    /// 局部路径的上传矩形（整页/跳过为 `None`）
+    pub(crate) rect: Option<RasterRect>,
+    /// 实际交给 egui 的像素数（整页路径 = 画布像素数）
+    pub(crate) upload_pixels: usize,
+    /// 画布像素数
+    pub(crate) canvas_pixels: usize,
+    /// 本次编辑的重排耗时（`ShellEngine::layout_ms`）
+    pub(crate) relayout_ms: u64,
+    /// 光栅化耗时（µs）：局部路径只含矩形，整页路径含整页
+    pub(crate) rasterize_us: u128,
+    /// 纹理上传耗时（µs）
+    pub(crate) upload_us: u128,
+    /// CPU 镜像打补丁 + `last_ink` 增量维护耗时（µs；测试/诊断设施，不参与渲染）
+    pub(crate) mirror_us: u128,
+}
+
+/// [`RepaintStats::plan`] 的路径枚举（`RepaintPlan` 里带矩形，统计里只要种类）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepaintPlanKind {
+    /// 整页
+    Full,
+    /// 局部
+    Partial,
+    /// 不动纹理
+    Skip,
+}
 
 /// 活动栏的 4 个按钮（spec §2.1：打开 / 导出 / 主题切换 / 命令面板）。
 ///
@@ -144,6 +202,13 @@ pub(crate) struct MatiaApp {
     tex_key: (usize, u32, u32),
     /// 最近一次光栅化的墨像素数（`ink_pixels(16)`，冒烟断言用）
     last_ink: usize,
+    /// CPU 侧整页灰度镜像：整页光栅化时保存，局部重绘时把矩形块打补丁。
+    ///
+    /// 两个消费者：① 局部重绘后的 `last_ink` **增量**更新（O(脏矩形)，不重扫整页）；
+    /// ② 测试直接比对"纹理当前应有的内容"（`page_image()`），不依赖 GPU 回读。
+    page_img: Option<RasterImage>,
+    /// 最近一次重绘的实测数据（整页/局部各自的耗时与上传面积）
+    last_repaint: Option<RepaintStats>,
     /// 打开对话框里的路径（`Some` = 对话框显示中）
     open_dialog: Option<String>,
     /// R4 编辑态
@@ -207,6 +272,8 @@ impl MatiaApp {
             tex: None,
             tex_key: (usize::MAX, 0, 0),
             last_ink: 0,
+            page_img: None,
+            last_repaint: None,
             open_dialog: None,
             draft_ui,
             note: None,
@@ -324,6 +391,21 @@ impl MatiaApp {
     /// 当前画布的墨像素数（供冒烟测试断言「画布不是全白」）。
     pub(crate) fn last_ink(&self) -> usize {
         self.last_ink
+    }
+
+    /// CPU 侧整页灰度镜像（`None` = 还没有过整页光栅化）。
+    ///
+    /// 局部重绘会把它同步打补丁，所以它**始终等于当前纹理应有的内容**——测试用它
+    /// 比对"局部上传后的纹理"与"整页重光栅化"是否逐字节一致，不需要 GPU 回读。
+    #[cfg(test)]
+    pub(crate) fn page_image(&self) -> Option<&RasterImage> {
+        self.page_img.as_ref()
+    }
+
+    /// 最近一次重绘的实测数据（整页 vs 局部、各阶段耗时、上传面积）。
+    #[cfg(test)]
+    pub(crate) fn last_repaint(&self) -> Option<&RepaintStats> {
+        self.last_repaint.as_ref()
     }
 
     /// 六个区域本帧是否都**处理**到了：`[菜单, 活动栏, 侧栏, 画布, 底部面板, 状态栏]`。
@@ -530,8 +612,30 @@ impl MatiaApp {
     pub(crate) fn status_text(&self) -> String {
         let pages = self.engine.res().pages.len();
         let shown = if pages == 0 { 1 } else { self.page + 1 };
+        // 最近一次重绘的诊断（局部重绘落地后才有意义；没有编辑时为空串）。
+        let paint = match self.last_repaint {
+            None => String::new(),
+            Some(stats) => {
+                let share = if stats.canvas_pixels == 0 {
+                    0
+                } else {
+                    stats.upload_pixels * 1000 / stats.canvas_pixels
+                };
+                match stats.plan {
+                    RepaintPlanKind::Full => " · 绘制 整页".to_string(),
+                    RepaintPlanKind::Skip => " · 绘制 不重绘（当前页像素未变）".to_string(),
+                    RepaintPlanKind::Partial => format!(
+                        " · 绘制 局部 {}.{}% · 光栅 {}µs · 上传 {}µs",
+                        share / 10,
+                        share % 10,
+                        stats.rasterize_us,
+                        stats.upload_us
+                    ),
+                }
+            }
+        };
         format!(
-            "第 {shown}/{pages} 页 · {} · 缩放 {:.0}%",
+            "第 {shown}/{pages} 页 · {} · 缩放 {:.0}%{paint}",
             self.engine.status_text(),
             self.zoom * 100.0
         )
@@ -954,10 +1058,10 @@ impl MatiaApp {
 
             // 编辑：焦点 → IME 锚点 → 事件 → （有改动）全量重排。必须在贴图/叠层之前跑：
             // ① 候选窗锚点要用本帧光栅化出来的 `ViewMap`；② 打字后同一帧就能看到新文字。
-            if self.edit_frame(ui, &resp, page_rect, tw, th) {
-                // 文档变了：重排已在 `edit_frame` 内完成，贴图必须重做（文字像素变了）。
-                self.tex_key = (usize::MAX, 0, 0);
-                self.sync_texture(ui, tw, th);
+            if let Some(plan) = self.edit_frame(ui, &resp, page_rect, tw, th) {
+                // 文档变了：重排已在 `edit_frame` 内完成。重绘走局部（只上传脏矩形）
+                // 或整页（页/尺寸/版式变化）——判据在 `edit_frame` 末尾算好。
+                self.apply_repaint(ui, plan, tw, th);
             }
 
             let painter = ui.painter_at(rect);
@@ -1046,6 +1150,8 @@ impl MatiaApp {
                 // 光标/预编辑叠层的 L2→L3 映射必须来自当帧 `RasterImage`
                 // （规格 §1.2 的唯一构造入口；壳不许自己按 display 算一套）。
                 self.view_map = Some(ViewMap::from_raster(&img));
+                // 留一份 CPU 镜像：局部重绘打补丁、测试比对纹理内容都要它。
+                self.page_img = Some(img.clone());
                 let rgba = img.to_rgba8();
                 let color =
                     egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &rgba);
@@ -1059,14 +1165,157 @@ impl MatiaApp {
             Err(e) => {
                 self.last_ink = 0;
                 self.view_map = None;
+                self.page_img = None;
                 self.note = Some(e);
             }
         }
     }
 
+    /// 应用一次重绘计划：整页重光栅化 / 局部光栅化 + `TextureHandle::set_partial` / 不动。
+    ///
+    /// **局部路径的前提**（任何一条不满足就退回整页，不允许半截）：
+    /// 1. 纹理正是"当前页 × 当前画布尺寸"（`tex_key` 命中）；
+    /// 2. `engine.rasterize_rect` 成功（参数/字体错误 → 整页路径仍会报错并保留旧版面）；
+    /// 3. 上传矩形面积 ≤ 页面面积的 35%（判据在 `edit_frame::plan_after_edit` 里算）。
+    ///
+    /// 局部路径会同步更新 CPU 镜像 `page_img`（并增量维护 `last_ink`），所以
+    /// "纹理内容 == 整页光栅化" 这条不变量对调用方永远成立。
+    fn apply_repaint(&mut self, ui: &egui::Ui, plan: RepaintPlan, tw: u32, th: u32) {
+        let relayout_ms = self.engine.layout_ms();
+        let canvas_pixels = (tw as usize).saturating_mul(th as usize);
+        // 闭包只捕获值（不能借 `self`：下面要 `&mut self` 调 sync_texture）。
+        let page = self.page;
+        let stats = |plan: RepaintPlanKind,
+                     rect: Option<RasterRect>,
+                     rasterize_us,
+                     upload_us,
+                     mirror_us| {
+            RepaintStats {
+                plan,
+                page,
+                rect,
+                upload_pixels: match rect {
+                    Some(rect) => (rect.width as usize).saturating_mul(rect.height as usize),
+                    None => {
+                        if matches!(plan, RepaintPlanKind::Full) {
+                            canvas_pixels
+                        } else {
+                            0
+                        }
+                    }
+                },
+                canvas_pixels,
+                relayout_ms,
+                rasterize_us,
+                upload_us,
+                mirror_us,
+            }
+        };
+        match plan {
+            RepaintPlan::Skip => {
+                self.last_repaint = Some(stats(RepaintPlanKind::Skip, None, 0, 0, 0));
+            }
+            RepaintPlan::Full => {
+                let t0 = std::time::Instant::now();
+                self.tex_key = (usize::MAX, 0, 0);
+                self.sync_texture(ui, tw, th);
+                self.last_repaint = Some(stats(
+                    RepaintPlanKind::Full,
+                    None,
+                    t0.elapsed().as_micros(),
+                    0,
+                    0,
+                ));
+            }
+            RepaintPlan::Partial(rect) => {
+                let texture_ready = self.tex.is_some() && self.tex_key == (self.page, tw, th);
+                if !texture_ready {
+                    // 理论不可达（本帧 `sync_texture` 刚跑过）；真发生就退回整页，不丢内容。
+                    self.last_repaint = Some(stats(RepaintPlanKind::Skip, None, 0, 0, 0));
+                    return self.apply_repaint(ui, RepaintPlan::Full, tw, th);
+                }
+                let t_raster = std::time::Instant::now();
+                let partial = self.engine.rasterize_rect(self.page, tw, th, rect);
+                let rasterize_us = t_raster.elapsed().as_micros();
+                let img = match partial {
+                    Ok(img) => img,
+                    Err(e) => {
+                        // 局部失败 → 整页（整页仍失败时 sync_texture 会保留旧版面并报错）。
+                        self.note = Some(e);
+                        self.last_repaint =
+                            Some(stats(RepaintPlanKind::Skip, Some(rect), rasterize_us, 0, 0));
+                        return self.apply_repaint(ui, RepaintPlan::Full, tw, th);
+                    }
+                };
+                let t_upload = std::time::Instant::now();
+                let rgba = img.to_rgba8();
+                let color = egui::ColorImage::from_rgba_unmultiplied(
+                    [rect.width as usize, rect.height as usize],
+                    &rgba,
+                );
+                if let Some(tex) = self.tex.as_mut() {
+                    // egui 0.34.3 的局部更新：`(pos, ImageData)` 只上传子块
+                    // （`epaint-0.34.3/src/texture_handle.rs:78`），`pos` 是纹理像素坐标。
+                    tex.set_partial(
+                        [rect.x as usize, rect.y as usize],
+                        color,
+                        egui::TextureOptions::LINEAR,
+                    );
+                }
+                let upload_us = t_upload.elapsed().as_micros();
+                let t_mirror = std::time::Instant::now();
+                self.patch_page_image(rect, &img);
+                let mirror_us = t_mirror.elapsed().as_micros();
+                self.last_repaint = Some(stats(
+                    RepaintPlanKind::Partial,
+                    Some(rect),
+                    rasterize_us,
+                    upload_us,
+                    mirror_us,
+                ));
+            }
+        }
+    }
+
+    /// 把局部重绘结果打进 CPU 镜像，并**增量**维护 `last_ink`（只扫脏矩形，不重扫整页）。
+    fn patch_page_image(&mut self, rect: RasterRect, patch: &RasterImage) {
+        let Some(page_img) = self.page_img.as_mut() else {
+            return; // 没有整页镜像（首帧前/整页失败）→ 不做增量维护
+        };
+        if patch.width != rect.width || patch.height != rect.height {
+            return;
+        }
+        let dst_w = page_img.width as usize;
+        let mut ink_before = 0usize;
+        let mut ink_after = 0usize;
+        for row in 0..rect.height as usize {
+            let dy = rect.y as usize + row;
+            let dx = rect.x as usize;
+            let Some(dst) = page_img.gray.get_mut(
+                dy.saturating_mul(dst_w) + dx..dy.saturating_mul(dst_w) + dx + rect.width as usize,
+            ) else {
+                return;
+            };
+            let src_start = row * rect.width as usize;
+            let Some(src) = patch.gray.get(src_start..src_start + rect.width as usize) else {
+                return;
+            };
+            for (old, new) in dst.iter_mut().zip(src.iter()) {
+                if *old > 16 {
+                    ink_before += 1;
+                }
+                if *new > 16 {
+                    ink_after += 1;
+                }
+                *old = *new;
+            }
+        }
+        self.last_ink = (self.last_ink + ink_after).saturating_sub(ink_before);
+    }
+
     /// 一帧编辑：焦点 → IME 锚点（**早于事件消费**，§4.4 细节 3）→ 事件 → 文档改动时重排。
     ///
-    /// 返回 `true` = 文档被改动（调用方必须重光栅化）。
+    /// 返回 `Some(plan)` = 需要重绘（plan 可能是整页/局部/不动纹理）；`None` = 本帧无事。
     fn edit_frame(
         &mut self,
         ui: &egui::Ui,
@@ -1074,10 +1323,12 @@ impl MatiaApp {
         page_rect: egui::Rect,
         tw: u32,
         th: u32,
-    ) -> bool {
-        let Some(vm) = self.view_map else {
-            return false; // 没有贴图 = 这一帧没有坐标映射，不消费事件（避免错页命中）
-        };
+    ) -> Option<RepaintPlan> {
+        // 没有贴图 = 这一帧没有坐标映射，不消费事件（避免错页命中）。
+        let vm = self.view_map?;
+        // 重绘判据之一：**插入点换页**（页号是派生量，§3.3）。编辑前后页号不同时，
+        // 纹理键 `(page, tw, th)` 已经变了，局部重绘无从谈起 → 只能整页。
+        let page_before = self.page;
         // 1. 焦点：点画布 → 请求键盘焦点。焦点是 IME 的隐式开关（§4.3）。
         if resp.clicked() {
             resp.request_focus();
@@ -1116,9 +1367,7 @@ impl MatiaApp {
         //    编辑前的插入点留一份：纯移动/选区变化不重排，但插入点可能被键盘移到别的页
         //    （↓ 跨页、Ctrl/Cmd+End），壳要**滚动跟随光标页**（规格 §3.3：页是派生量）。
         let caret_before = self.editor.as_ref().map(|editor| editor.caret().clone());
-        let Some(editor) = self.editor.as_mut() else {
-            return false;
-        };
+        let editor = self.editor.as_mut()?;
         let outcome = editor.handle_events(&events, &input);
         let caret_after = editor.caret().clone();
         // 3.5 剪贴板：`Event::Copy`/`Cut` 的文本由编辑器给出（无头可测的纯方法），
@@ -1147,13 +1396,12 @@ impl MatiaApp {
                 if let Some(page) = self.editor.as_ref().and_then(|ed| ed.caret_page(&follow)) {
                     if page != self.page {
                         self.page = page;
-                        self.tex_key = (usize::MAX, 0, 0);
-                        self.sync_texture(ui, tw, th);
-                        return true;
+                        // 换页 = 换纹理，没有"局部"可谈（也不该丢内容）。
+                        return Some(RepaintPlan::Full);
                     }
                 }
             }
-            return false;
+            return None;
         }
         // 4. 文档改动 → 把编辑器的 `Tree`（真值）搬进引擎并重排。
         //    **T-E7 的一行切换**（规格 §6.1 T-E6 的"降级路径"）：
@@ -1191,14 +1439,94 @@ impl MatiaApp {
                         self.page = page;
                     }
                 }
-                true
+                Some(self.plan_after_edit(page_before, tw, th))
             }
             Err(e) => {
                 // 重排失败（MT-2002/3001）：旧版面还在，报错但不 panic。
                 self.note = Some(e);
-                false
+                None
             }
         }
+    }
+
+    /// 重排成功后的重绘判据（规格 §4.4 的 `repaint_page` 落地）。
+    ///
+    /// 走局部重绘的**全部前提**（缺一即退回整页）：
+    /// 1. 插入点没有换页（`page_before == self.page`）；
+    /// 2. 引擎给出了局部信息（`dirty_pages() != None`：增量且未升级，页数/页设置/块集合
+    ///    都没变——全量重排、改字号、块消失、表格通道非空都会让它返回 `None`）；
+    /// 3. 当前页确实变了；当前页没变 → `Skip`（连纹理都不用动）；
+    /// 4. 脏矩形换算成像素后非空，且面积 ≤ 页面面积的 35%。
+    ///
+    /// 任一条件不满足 → `RepaintPlan::Full`（整页重光栅化，结果永远正确）。
+    fn plan_after_edit(&self, page_before: usize, tw: u32, th: u32) -> RepaintPlan {
+        if self.page != page_before {
+            return RepaintPlan::Full;
+        }
+        let Some(pages) = self.engine.dirty_pages() else {
+            return RepaintPlan::Full;
+        };
+        if !pages.iter().any(|dirty| dirty.page == self.page) {
+            // 文档变了但当前页的可见像素没变（比如改动落在别的页）→ 不动纹理。
+            return RepaintPlan::Skip;
+        }
+        let Some((x, y, width, height)) = self.engine.dirty_rect_on_page(self.page) else {
+            // 自相矛盾（说这页变了却给不出矩形）→ 保守整页。
+            return RepaintPlan::Full;
+        };
+        let Some(rect) = self.dirty_to_px(x, y, width, height, tw, th) else {
+            return RepaintPlan::Full;
+        };
+        // 面积上限按**页面**面积算（画布可能有纸外留白，按画布算会低估脏区占比）。
+        let Ok(geom) = CanvasGeometry::for_canvas(self.engine.res(), tw, th) else {
+            return RepaintPlan::Full;
+        };
+        let page_area_px = (self.engine.res().setup.width.to_pt_f64() * geom.scale)
+            * (self.engine.res().setup.height.to_pt_f64() * geom.scale);
+        let dirty_area_px = f64::from(rect.width) * f64::from(rect.height);
+        if page_area_px <= 0.0
+            || dirty_area_px * 1000.0 > page_area_px * PARTIAL_REPAINT_MAX_AREA_PERMILLE as f64
+        {
+            return RepaintPlan::Full;
+        }
+        RepaintPlan::Partial(rect)
+    }
+
+    /// 脏矩形（L1 版心坐标，1/1000 pt）→ 画布像素矩形（向外取整 + 外扩 + 夹到画布）。
+    ///
+    /// 换算只走 [`CanvasGeometry`]（与光栅化同一份仿射参数）；向外取整保证
+    /// "脏矩形覆盖整页光栅化里变化的所有像素"不会因为取整被切掉半列。
+    fn dirty_to_px(
+        &self,
+        x: Length,
+        y: Length,
+        width: Length,
+        height: Length,
+        tw: u32,
+        th: u32,
+    ) -> Option<RasterRect> {
+        let res = self.engine.res();
+        let geom = CanvasGeometry::for_canvas(res, tw, th).ok()?;
+        let margin_pt = res.setup.margin.to_pt_f64();
+        let (px0, py0) = geom.page_pt_to_px(margin_pt + x.to_pt_f64(), margin_pt + y.to_pt_f64());
+        let (px1, py1) = geom.page_pt_to_px(
+            margin_pt + x.to_pt_f64() + width.to_pt_f64(),
+            margin_pt + y.to_pt_f64() + height.to_pt_f64(),
+        );
+        let pad = DIRTY_RECT_PAD_PX;
+        let x0 = (px0.floor() - pad).clamp(0.0, f64::from(tw)) as u32;
+        let y0 = (py0.floor() - pad).clamp(0.0, f64::from(th)) as u32;
+        let x1 = (px1.ceil() + pad).clamp(0.0, f64::from(tw)) as u32;
+        let y1 = (py1.ceil() + pad).clamp(0.0, f64::from(th)) as u32;
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        Some(RasterRect {
+            x: x0,
+            y: y0,
+            width: x1 - x0,
+            height: y1 - y0,
+        })
     }
 
     // ---------------------------------------------------------------- 命令面板浮层
@@ -2182,5 +2510,529 @@ mod tests {
             Theme::light().tokens().bg_panel
         );
         let _ = std::fs::remove_file(&conf);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // 局部重绘（repaint_page）：引擎脏矩形 + 矩形光栅化 + 纹理局部上传
+    // ─────────────────────────────────────────────────────────────────────
+
+    use matia_core::layout::{Block, LayoutResult};
+
+    /// 把整页灰度图的矩形子块拷出来（行主序；测试比对用）。
+    fn sub_gray(img: &RasterImage, rect: RasterRect) -> Vec<u8> {
+        let w = rect.width as usize;
+        let mut out = Vec::with_capacity(w * rect.height as usize);
+        for row in 0..rect.height as usize {
+            let start = (rect.y as usize + row) * img.width as usize + rect.x as usize;
+            out.extend_from_slice(&img.gray[start..start + w]);
+        }
+        out
+    }
+
+    /// 整页灰度图的矩形子块 → RGBA8（与 `RasterImage::to_rgba8` 同口径）。
+    fn sub_rgba(img: &RasterImage, rect: RasterRect) -> Vec<[u8; 4]> {
+        sub_gray(img, rect)
+            .into_iter()
+            .map(|a| {
+                let ink = 255u8.saturating_sub(a);
+                [ink, ink, ink, 255]
+            })
+            .collect()
+    }
+
+    /// 测试专用：行带 → 画布像素矩形（L1 baseline ± 2×(ascent+descent)，与引擎同口径）。
+    fn line_band_rect(
+        res: &LayoutResult,
+        block: &Block,
+        first: usize,
+        last: usize,
+        tw: u32,
+        th: u32,
+    ) -> RasterRect {
+        let geom = CanvasGeometry::for_canvas(res, tw, th).expect("画布几何");
+        let pad = 2.0 * (block.ascent.to_pt_f64() + block.descent.to_pt_f64());
+        let margin = res.setup.margin.to_pt_f64();
+        let y0 = geom
+            .page_pt_to_px(0.0, margin + block.lines[first].baseline.to_pt_f64() - pad)
+            .1;
+        let y1 = geom
+            .page_pt_to_px(0.0, margin + block.lines[last].baseline.to_pt_f64() + pad)
+            .1;
+        let y0 = y0.floor().clamp(0.0, f64::from(th)) as u32;
+        let y1 = y1.ceil().clamp(0.0, f64::from(th)) as u32;
+        RasterRect {
+            x: 0,
+            y: y0,
+            width: tw,
+            height: (y1.saturating_sub(y0)).max(1),
+        }
+    }
+
+    /// 两帧灰度图**不同像素**的包围盒 `(x0, y0, x1, y1)`（半开区间）；完全相同返回 `None`。
+    fn changed_bbox(old: &[u8], new: &[u8], width: u32) -> Option<(i64, i64, i64, i64)> {
+        assert_eq!(old.len(), new.len(), "比较的两张图尺寸必须相同");
+        let w = width as i64;
+        let mut bbox: Option<(i64, i64, i64, i64)> = None;
+        for (index, (a, b)) in old.iter().zip(new.iter()).enumerate() {
+            if a == b {
+                continue;
+            }
+            let x = index as i64 % w;
+            let y = index as i64 / w;
+            bbox = Some(match bbox {
+                None => (x, y, x + 1, y + 1),
+                Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1)),
+            });
+        }
+        bbox
+    }
+
+    /// 跑一帧但**不**交给 `FramePainter`：返回 `FullOutput`，测试检查本帧真正发给
+    /// egui 的纹理增量（`textures_delta`）——这是"局部上传"最硬的证据。
+    fn run_frame_output(
+        ctx: &egui::Context,
+        app: &mut MatiaApp,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            max_texture_side: Some(8192),
+            ..Default::default()
+        };
+        input.modifiers = events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                egui::Event::Key { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or_default();
+        input.events = events;
+        ctx.run_ui(input, |ui| app.draw(ui))
+    }
+
+    /// 让画布拿到键盘焦点（点击 = 请求焦点，焦点是编辑事件入口的开关）。
+    fn focus_canvas(
+        ctx: &egui::Context,
+        app: &mut MatiaApp,
+        painter: &mut crate::headless::FramePainter,
+    ) {
+        let pos = egui::pos2(500.0, 400.0);
+        run_frame(
+            ctx,
+            app,
+            painter,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_frame(
+            ctx,
+            app,
+            painter,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+    }
+
+    /// **不变量**：矩形光栅化 == 整页光栅化的同区域（逐字节），覆盖边界/跨行/多块三类矩形。
+    ///
+    /// 负控制价值：`rasterize_rect` 若在落点取整、行级粗筛或 `max` 合成上引入任何差异，
+    /// 这里会逐字节红；"全白相等"的空对空由"至少一个矩形有墨"堵住。
+    #[test]
+    fn test_partial_repaint_equals_full_repaint() {
+        let Some((app, _ctx, _painter)) = open_sample() else {
+            return;
+        };
+        let (tw, th) = (1024u32, 1448u32);
+        let res = app.engine().res();
+        let full = app.engine().rasterize(0, tw, th).expect("整页光栅化");
+        assert!(full.ink_pixels(16) > 0, "前提：第一页必须有墨");
+        let page = &res.pages[0];
+        assert!(!page.blocks.is_empty(), "前提：第一页必须有块");
+
+        let mut rects: Vec<(String, RasterRect)> = Vec::new();
+        // ① 画布边界：左上角起、覆盖首行行带（含纸外白边与"贴着画布顶"的字形裁剪）。
+        let first_band = line_band_rect(res, &page.blocks[0], 0, 0, tw, th);
+        rects.push((
+            "左上边界".to_string(),
+            RasterRect {
+                x: 0,
+                y: 0,
+                width: tw,
+                height: first_band.y + first_band.height,
+            },
+        ));
+        // ② 画布右下边界（贴边，纸外区域纯白也要逐字节相等）。
+        rects.push((
+            "右下边界".to_string(),
+            RasterRect {
+                x: tw - 101,
+                y: th - 77,
+                width: 101,
+                height: 77,
+            },
+        ));
+        // ③ 跨行：找同一块里至少 3 行的段落，取第 2~3 行的行带。
+        let multi_line = page
+            .blocks
+            .iter()
+            .find(|block| block.lines.len() >= 3)
+            .expect("A-10 样张应有 ≥3 行的段落");
+        rects.push((
+            "跨行".to_string(),
+            line_band_rect(res, multi_line, 1, 2, tw, th),
+        ));
+        // ④ 多块：从第 1 块首行到第 3 块末行的整段（跨块边界）。
+        if page.blocks.len() >= 3 {
+            let top = line_band_rect(res, &page.blocks[0], 0, 0, tw, th);
+            let last_block = &page.blocks[2];
+            let bottom = line_band_rect(
+                res,
+                last_block,
+                last_block.lines.len() - 1,
+                last_block.lines.len() - 1,
+                tw,
+                th,
+            );
+            rects.push((
+                "多块".to_string(),
+                RasterRect {
+                    x: 0,
+                    y: top.y,
+                    width: tw,
+                    height: bottom.y + bottom.height - top.y,
+                },
+            ));
+        }
+        assert!(rects.len() >= 4, "至少 4 种脏矩形（边界×2/跨行/多块）");
+
+        let mut inked = 0usize;
+        for (name, rect) in &rects {
+            let partial = app
+                .engine()
+                .rasterize_rect(0, tw, th, *rect)
+                .unwrap_or_else(|e| panic!("矩形光栅化失败（{name}）：{e}"));
+            assert_eq!(
+                (partial.width, partial.height),
+                (rect.width, rect.height),
+                "{name}：局部图尺寸必须等于矩形"
+            );
+            if partial.ink_pixels(16) > 0 {
+                inked += 1;
+            }
+            assert_eq!(
+                partial.gray,
+                sub_gray(&full, *rect),
+                "{name}：局部光栅化必须与整页光栅化的同区域逐字节相同"
+            );
+        }
+        assert!(inked > 0, "至少一个脏矩形必须真的含墨（否则相等是空对空）");
+    }
+
+    /// **判据**：改 1 字后走局部贴图更新——上传面积 < 整页 35%、`tex_key`（页/尺寸）不变、
+    /// 上传像素 == 整页重光栅化的同区域，且 CPU 镜像 == 整页重光栅化（纹理其余区域没坏）。
+    #[test]
+    fn test_edit_frame_uses_partial_texture_update() {
+        let Some((mut app, ctx, mut painter)) = open_sample() else {
+            return;
+        };
+        // 预热两帧：面板尺寸在首帧后才稳定（同 `test_drag_select_does_not_rerasterize`）。
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        assert_eq!(app.page, 0, "夹具前提：打开文档停在第 1 页");
+        focus_canvas(&ctx, &mut app, &mut painter);
+        // Ctrl/Cmd+End → 末页（换页本身必须整页重绘；这里也顺带预热末页纹理）。
+        run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![key_event(egui::Key::End, egui::Modifiers::COMMAND)],
+        );
+        let (page, tw, th) = app.tex_key;
+        assert_eq!(page, app.page, "Ctrl/Cmd+End 后纹理页必须跟到插入点所在页");
+        let old_full = app.engine().rasterize(page, tw, th).expect("编辑前整页");
+
+        // 改 1 字（删掉文档末尾一个字；只影响末行，页数/页布局不变）。
+        let out = run_frame_output(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::Backspace, egui::Modifiers::NONE)],
+        );
+        let stats = *app
+            .last_repaint()
+            .expect("编辑帧必须记录重绘统计（RepaintStats）");
+        assert_eq!(
+            stats.plan,
+            RepaintPlanKind::Partial,
+            "改 1 字应走局部重绘；实际 {:?}（relayout={} ms）",
+            stats.plan,
+            stats.relayout_ms
+        );
+        let rect = stats.rect.expect("局部重绘必须带上传矩形");
+        assert_eq!(
+            app.tex_key,
+            (page, tw, th),
+            "局部重绘不得换纹理：页/尺寸必须不变"
+        );
+        // 上传面积上限：画布像素数的 35%（用显式 limit 变量比较，面积上限是
+        // 由策略常量算出来的值，不在断言里重复魔法数）。
+        let upload_limit = stats.canvas_pixels * PARTIAL_REPAINT_MAX_AREA_PERMILLE as usize / 1000;
+        assert!(
+            stats.upload_pixels <= upload_limit,
+            "上传面积必须 ≤ 画布 35%：{} 像素 > 上限 {} 像素",
+            stats.upload_pixels,
+            upload_limit
+        );
+
+        // egui 这一帧真的收到"局部"纹理增量：pos = 脏矩形左上，图尺寸 = 矩形尺寸。
+        let page_tex = app.tex.as_ref().expect("画布纹理必须存在").id();
+        let delta = out
+            .textures_delta
+            .set
+            .iter()
+            .find(|(id, _)| *id == page_tex)
+            .map(|(_, delta)| delta)
+            .expect("编辑帧必须向画布纹理上传像素（否则屏幕不会更新）");
+        assert_eq!(
+            delta.pos,
+            Some([rect.x as usize, rect.y as usize]),
+            "必须是局部上传（pos=脏矩形左上角），不是整页 set"
+        );
+        // egui 0.34.3 的 `ImageData` 只有 Color 一个变体（epaint-0.34.3/src/image.rs）。
+        let egui::ImageData::Color(image) = &delta.image;
+        assert_eq!(
+            image.size,
+            [rect.width as usize, rect.height as usize],
+            "上传子图尺寸必须等于脏矩形尺寸"
+        );
+
+        // 上传内容 == 整页重光栅化的同区域；CPU 镜像 == 整页重光栅化（逐字节）。
+        let new_full = app.engine().rasterize(page, tw, th).expect("编辑后整页");
+        let expected = sub_rgba(&new_full, rect);
+        for (index, pixel) in image.pixels.iter().enumerate() {
+            assert_eq!(
+                pixel.to_array(),
+                expected[index],
+                "上传的第 {index} 个像素与整页光栅化不一致"
+            );
+        }
+        assert_eq!(
+            app.page_image().expect("整页 CPU 镜像").gray,
+            new_full.gray,
+            "局部重绘后的纹理内容必须与整页重光栅化逐字节相同"
+        );
+
+        // 完整性：真正的像素变化必须全部落在脏矩形内（否则纹理某处是旧像素）。
+        let (x0, y0, x1, y1) = changed_bbox(&old_full.gray, &new_full.gray, old_full.width)
+            .expect("删 1 字必须改变像素");
+        let (rx0, ry0) = (i64::from(rect.x), i64::from(rect.y));
+        let (rx1, ry1) = (rx0 + i64::from(rect.width), ry0 + i64::from(rect.height));
+        assert!(
+            x0 >= rx0 && y0 >= ry0 && x1 <= rx1 && y1 <= ry1,
+            "像素变化范围 [{x0},{y0}..{x1},{y1}] 越出脏矩形 [{rx0},{ry0}..{rx1},{ry1}]"
+        );
+    }
+
+    /// **判据**：编辑导致页数变化 → 必须整页重光栅化（不吃局部路径），且结果正确（不丢内容）。
+    #[test]
+    fn test_edit_frame_falls_back_on_page_change() {
+        let Some((mut app, ctx, mut painter)) = open_sample() else {
+            return;
+        };
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        focus_canvas(&ctx, &mut app, &mut painter);
+        let pages_before = app.engine().res().pages.len();
+        assert!(
+            pages_before >= 2,
+            "前提：A-10 样张 ≥2 页（否则页数变化测不出来）"
+        );
+        let tex_key_before = app.tex_key;
+
+        // Ctrl/Cmd+A → Backspace：清空全文（块集合消失 → 增量升级 → 页数必变）。
+        let out = run_frame_output(
+            &ctx,
+            &mut app,
+            vec![
+                key_event(egui::Key::A, egui::Modifiers::COMMAND),
+                key_event(egui::Key::Backspace, egui::Modifiers::NONE),
+            ],
+        );
+        let pages_after = app.engine().res().pages.len();
+        assert_ne!(
+            pages_before, pages_after,
+            "负控制前提：清空全文必须让页数变化（{pages_before} → {pages_after}）"
+        );
+        let stats = *app.last_repaint().expect("编辑帧必须记录重绘统计");
+        assert_eq!(
+            stats.plan,
+            RepaintPlanKind::Full,
+            "页数变化必须退回整页重光栅化；实际 {:?}",
+            stats.plan
+        );
+        // 页数变了 → 当前页/尺寸可能变（这里是页数变少，纹理尺寸不变）：
+        // 无论纹理键是否变化，内容必须等于新版面的整页光栅化（不丢内容）。
+        let (page, tw, th) = app.tex_key;
+        let expected = app.engine().rasterize(page, tw, th).expect("整页重光栅化");
+        assert_eq!(
+            app.page_image().expect("整页 CPU 镜像").gray,
+            expected.gray,
+            "回退整页后纹理内容必须等于新版面"
+        );
+        // 这一帧必须真的整页上传过（不是什么都没贴）。
+        let whole_page_delta = out.textures_delta.set.iter().any(|(_, delta)| {
+            delta.pos.is_none() && delta.image.size() == [tw as usize, th as usize]
+        });
+        assert!(whole_page_delta, "页数变化的帧必须整页上传画布纹理");
+        let _ = tex_key_before;
+    }
+
+    /// **判据**：b1 样张改 1 字的局部重绘性能——打印重排/光栅化/上传各阶段实测；
+    /// 断言局部光栅化显著快于整页、上传面积 < 35%；release 构建另断言总耗时 ≤ 16 ms
+    /// （`budget::INCREMENTAL_RELAYOUT`，不为达标放宽任何既有阈值）。
+    #[test]
+    fn test_partial_repaint_perf_budget() {
+        let doc = repo_path("bench/b1-stress-book/book.mta");
+        let font = repo_path("assets/fonts/SourceHanSerifSC-Regular.otf");
+        if !doc.exists() || !font.exists() {
+            eprintln!("跳过：bench/b1-stress-book 或字体缺失（scripts/bootstrap.sh 未拉）");
+            return;
+        }
+        // b1 是 v3 压力书，manifest 声明了 `crossref` 特性：桌面壳的**特性门**会按规范
+        // 拒绝打开（MT-1005）。性能测试要的是它的**真实语料与分页规模**，所以这里走
+        // core 的迁移入口（v3 → v4 Tree），绕开"本版本不支持 crossref"的门——排版/光栅化
+        // 路径与打开真实文档完全相同（`ShellEngine::new`），只是不进容器解码。
+        let bytes = std::fs::read(&doc).expect("读 b1 容器");
+        let tree = matia_core::migrate::v3_to_v4(&bytes).expect("b1 v3 → v4 迁移");
+        let font_bytes = std::fs::read(&font).expect("读字体");
+        let engine = ShellEngine::new(
+            crate::mtafile::MtaDoc {
+                path: doc.to_string_lossy().to_string(),
+                title: "B1 压力书".to_string(),
+                tree,
+            },
+            font_bytes,
+            font.to_string_lossy().to_string(),
+        )
+        .expect("b1 样张必须能排版");
+        let mut app = MatiaApp::new(engine, font.to_string_lossy().to_string());
+        let ctx = egui::Context::default();
+        MatiaApp::install_context(&ctx, app.engine().font_bytes());
+        let mut painter = crate::headless::FramePainter::new();
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        focus_canvas(&ctx, &mut app, &mut painter);
+        // 到文档尾（换页 → 整页重绘末页，作为"改前"的基线页）。
+        run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![key_event(egui::Key::End, egui::Modifiers::COMMAND)],
+        );
+        let (page, tw, th) = app.tex_key;
+        // 改前基线：**冷启动**整页光栅化（新 Renderer、无会话字形缓存）——
+        // 这正是"改前每次编辑都会付的 ~90ms 整页代价"。
+        let cold_renderer =
+            matia_core::raster::Renderer::new(app.engine().font_bytes()).expect("字体可解析");
+        let t_cold = std::time::Instant::now();
+        let cold_full = cold_renderer
+            .rasterize(app.engine().res(), page, tw, th)
+            .expect("冷启动整页光栅化");
+        let full_raster_us = t_cold.elapsed().as_micros();
+        // 会话缓存预热后的整页（说明缓存也顺带让"回退整页"变快，但不是本任务的判据）。
+        let t_warm = std::time::Instant::now();
+        let _warm_full = app
+            .engine()
+            .rasterize(page, tw, th)
+            .expect("整页（缓存热）");
+        let warm_raster_us = t_warm.elapsed().as_micros();
+
+        // 改 1 字：删掉文档末尾一个字（末行局部变化，页数不变）。
+        let out = run_frame_output(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::Backspace, egui::Modifiers::NONE)],
+        );
+        let stats = *app.last_repaint().expect("编辑帧必须记录重绘统计");
+        assert_eq!(
+            stats.plan,
+            RepaintPlanKind::Partial,
+            "b1 末页改 1 字应走局部重绘；实际 {:?}",
+            stats.plan
+        );
+        let _rect = stats.rect.expect("局部重绘必须带上传矩形");
+        let share = stats.upload_pixels as f64 / stats.canvas_pixels as f64;
+        let upload_limit = stats.canvas_pixels * PARTIAL_REPAINT_MAX_AREA_PERMILLE as usize / 1000;
+        assert!(
+            stats.upload_pixels <= upload_limit,
+            "上传面积必须 ≤ 画布 35%：{} 像素 > 上限 {} 像素",
+            stats.upload_pixels,
+            upload_limit
+        );
+        assert!(
+            stats.rasterize_us * 4 < full_raster_us,
+            "局部光栅化必须显著快于整页：局部 {}µs vs 整页（冷）{full_raster_us}µs",
+            stats.rasterize_us
+        );
+        // 编辑帧里真的有局部上传（不是"算完没用"）。
+        let page_tex = app.tex.as_ref().expect("画布纹理").id();
+        assert!(
+            out.textures_delta
+                .set
+                .iter()
+                .any(|(id, delta)| *id == page_tex && delta.pos.is_some()),
+            "性能路径必须真的走局部纹理上传"
+        );
+        // 结果正确（局部贴图后的纹理 == 整页重光栅化）。
+        let new_full = app.engine().rasterize(page, tw, th).expect("编辑后整页");
+        assert_eq!(
+            app.page_image().expect("整页 CPU 镜像").gray,
+            new_full.gray,
+            "局部重绘后的纹理内容必须与整页重光栅化逐字节相同"
+        );
+
+        let total_us = stats.rasterize_us
+            + stats.upload_us
+            + stats.mirror_us
+            + u128::from(stats.relayout_ms) * 1000;
+        println!(
+            "partial-repaint perf（b1，1 字编辑）：重排 {} ms · 光栅化 {} µs · 上传 {} µs · 镜像 {} µs · 合计 {} µs · 上传面积 {:.1}%\n  整页光栅化（冷）{} µs /（缓存热）{} µs · debug={}",
+            stats.relayout_ms,
+            stats.rasterize_us,
+            stats.upload_us,
+            stats.mirror_us,
+            total_us,
+            share * 100.0,
+            full_raster_us,
+            warm_raster_us,
+            cfg!(debug_assertions),
+        );
+        // debug 构建下绝对毫秒数受未优化影响，只做"显著优于整页"的断言；
+        // release 构建断言任务目标：改 1 字总耗时 ≤ 16 ms（一帧预算）。
+        if cfg!(debug_assertions) {
+            // debug 无优化：给 2× 预算的余量（量级判据），实测约 4 ms（见报告）。
+            assert!(
+                total_us <= 32_000,
+                "debug 下改 1 字总耗时 {total_us} µs 必须 ≤ 32 ms（2× 预算，量级判据）"
+            );
+        } else {
+            assert!(
+                total_us <= 16_000,
+                "release 下改 1 字总耗时 {total_us} µs 必须 ≤ 16 ms（INCREMENTAL_RELAYOUT）"
+            );
+        }
+        // 负控制：整页基线确实远大于局部（避免"样张本来就是空页"导致假绿）。
+        assert!(cold_full.ink_pixels(16) > 0, "前提：基线页必须有墨");
     }
 }

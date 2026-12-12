@@ -116,6 +116,86 @@ impl RasterImage {
     }
 }
 
+/// 画布几何：纸张等比缩放后**居中**放在画布上（整页与局部光栅化共用同一份仿射参数）。
+///
+/// 这是 L2（页面坐标，pt）→ L3（画布像素）的唯一来源：`rasterize` / `rasterize_rect`
+/// 内部用它，壳层的"脏矩形 → 上传像素矩形"换算也必须用它，不许另算一套
+/// （`docs/dev/coordinate-contract.md`、编辑层规格 §1.5 的同一条纪律）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CanvasGeometry {
+    /// 缩放：像素 / 磅（= DPI / 72）
+    pub scale: f64,
+    /// 纸张左上角在画布中的 x（px）
+    pub origin_x: f64,
+    /// 纸张左上角在画布中的 y（px）
+    pub origin_y: f64,
+}
+
+impl CanvasGeometry {
+    /// 由排版结果与画布尺寸求几何参数。
+    ///
+    /// 错误：`width`/`height` 为 0 → MT-5001（调用方参数没校验）。纸张尺寸为 0 的
+    /// 病态 setup 本该在 `PageSetup::validate` 被拦，这里再兜一次底，防除零。
+    pub fn for_canvas(res: &LayoutResult, width: u32, height: u32) -> Result<Self> {
+        if width == 0 || height == 0 {
+            return Err(MatiaError::new(
+                Code::InternalInvariant,
+                "光栅化目标尺寸为 0",
+            ));
+        }
+        let setup = &res.setup;
+        let page_w = {
+            let v = setup.width.to_pt_f64();
+            if v > 0.0 {
+                v
+            } else {
+                1.0
+            }
+        };
+        let page_h = {
+            let v = setup.height.to_pt_f64();
+            if v > 0.0 {
+                v
+            } else {
+                1.0
+            }
+        };
+        let scale = (width as f64 / page_w).min(height as f64 / page_h);
+        Ok(Self {
+            scale,
+            origin_x: (width as f64 - page_w * scale) * 0.5,
+            origin_y: (height as f64 - page_h * scale) * 0.5,
+        })
+    }
+
+    /// 纸张坐标（pt，纸张左上、y 向下）→ 画布像素（f64，未取整）。
+    ///
+    /// 取整口径由调用方决定：字形落点用 `round`（见模块文档），脏矩形边界用
+    /// `floor`/`ceil` 向外取整（宁可多画一行，不可漏像素）。
+    pub fn page_pt_to_px(&self, x_pt: f64, y_pt: f64) -> (f64, f64) {
+        (
+            self.origin_x + x_pt * self.scale,
+            self.origin_y + y_pt * self.scale,
+        )
+    }
+}
+
+/// 画布上的整数像素矩形（局部光栅化的输出区域）。
+///
+/// 坐标是 L3 画布像素、原点 = 画布左上、y 向下；`x + width <= 画布宽` 等越界
+/// 输入由 [`Renderer::rasterize_rect`] 拒绝（MT-5001），不静默裁剪。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RasterRect {
+    /// 左边界（px）
+    pub x: u32,
+    /// 上边界（px）
+    pub y: u32,
+    /// 宽（px，必须 > 0）
+    pub width: u32,
+    /// 高（px，必须 > 0）
+    pub height: u32,
+}
+
 /// 排版 + 光栅化器（**零拷贝**借用字体字节，不做 IO）。
 ///
 /// 使用顺序就是壳层的调用顺序：
@@ -168,6 +248,97 @@ impl<'a> Renderer<'a> {
         width: u32,
         height: u32,
     ) -> Result<RasterImage> {
+        self.rasterize_in_region(res, page, width, height, None, None)
+    }
+
+    /// 同 [`Renderer::rasterize`]，但复用调用方持有的字形位图缓存。
+    ///
+    /// **会话级缓存**（壳层跨帧持有一份）：同一份字体、同一缩放下的字形位图只栅格化
+    /// 一次；编辑后的局部重绘只需要栅格化"新出现的字形"（通常 1–2 个），这是把
+    /// 改 1 字的总耗时压到一帧内的关键。缓存键含 `scale` 的位模式，跨缩放不会串味。
+    pub fn rasterize_with_cache(
+        &self,
+        res: &LayoutResult,
+        page: usize,
+        width: u32,
+        height: u32,
+        cache: &mut GlyphCache,
+    ) -> Result<RasterImage> {
+        self.rasterize_in_region(res, page, width, height, None, Some(cache))
+    }
+
+    /// **局部光栅化**：只画与 `rect`（画布像素矩形）相交的字形。
+    ///
+    /// 返回的 [`RasterImage`] 以 `rect` 为画布大小（`width = rect.width`,
+    /// `height = rect.height`），`scale/origin_*` 已平移到子画布坐标系；`rect` 之外的
+    /// 区域是纯白（与整页光栅化的纸外一致）。
+    ///
+    /// **不变量（逐字节）**：对任意合法 `rect`，
+    /// `rasterize_rect(..).gray == rasterize(..).gray 的同一矩形子块`。
+    /// 原因是字形位图只由 `(gid, 字号, scale)` 决定、落点是整像素，`blit_glyph` 的
+    /// `max` 合成与画布位置无关——局部路径只是把同一批写入平移到子画布，并跳过
+    /// 明显不相交的行/字形（跳过判据用块的行度量外扩，见实现）。
+    ///
+    /// 错误：尺寸为 0 / 矩形越界 → MT-5001；`page` 越界同 [`Renderer::rasterize`]。
+    pub fn rasterize_rect(
+        &self,
+        res: &LayoutResult,
+        page: usize,
+        width: u32,
+        height: u32,
+        rect: RasterRect,
+    ) -> Result<RasterImage> {
+        self.rasterize_rect_in_region(res, page, width, height, rect, None)
+    }
+
+    /// 同 [`Renderer::rasterize_rect`]，但复用调用方持有的字形位图缓存。
+    pub fn rasterize_rect_with_cache(
+        &self,
+        res: &LayoutResult,
+        page: usize,
+        width: u32,
+        height: u32,
+        rect: RasterRect,
+        cache: &mut GlyphCache,
+    ) -> Result<RasterImage> {
+        self.rasterize_rect_in_region(res, page, width, height, rect, Some(cache))
+    }
+
+    /// `rasterize_rect(_with_cache)` 的共同实现：参数校验 + 调共同区域实现。
+    fn rasterize_rect_in_region(
+        &self,
+        res: &LayoutResult,
+        page: usize,
+        width: u32,
+        height: u32,
+        rect: RasterRect,
+        cache: Option<&mut GlyphCache>,
+    ) -> Result<RasterImage> {
+        let x_end = u64::from(rect.x) + u64::from(rect.width);
+        let y_end = u64::from(rect.y) + u64::from(rect.height);
+        if rect.width == 0
+            || rect.height == 0
+            || x_end > u64::from(width)
+            || y_end > u64::from(height)
+        {
+            return Err(MatiaError::new(
+                Code::InternalInvariant,
+                "局部光栅化矩形为空或越过画布边界",
+            ));
+        }
+        self.rasterize_in_region(res, page, width, height, Some(rect), cache)
+    }
+
+    /// `rasterize` / `rasterize_rect` 的共同实现：`region == None` 即整页。
+    fn rasterize_in_region(
+        &self,
+        res: &LayoutResult,
+        page: usize,
+        width: u32,
+        height: u32,
+        region: Option<RasterRect>,
+        cache: Option<&mut GlyphCache>,
+    ) -> Result<RasterImage> {
         if width == 0 || height == 0 {
             return Err(MatiaError::new(
                 Code::InternalInvariant,
@@ -180,36 +351,20 @@ impl<'a> Renderer<'a> {
                 "页码越界（page >= pages.len()）",
             ));
         }
-        let setup = &res.setup;
-        // 纸张尺寸为 0 的病态 setup 已在 validate 里被拦；这里再兜一次底，防除零。
-        let page_w = {
-            let v = setup.width.to_pt_f64();
-            if v > 0.0 {
-                v
-            } else {
-                1.0
-            }
+        let geom = CanvasGeometry::for_canvas(res, width, height)?;
+        // 子画布尺寸与整画布内的平移量（整页时是恒等）。
+        let (cw, ch, off_x, off_y) = match region {
+            None => (width, height, 0u32, 0u32),
+            Some(r) => (r.width, r.height, r.x, r.y),
         };
-        let page_h = {
-            let v = setup.height.to_pt_f64();
-            if v > 0.0 {
-                v
-            } else {
-                1.0
-            }
-        };
-        let scale = (width as f64 / page_w).min(height as f64 / page_h);
-        let origin_x = (width as f64 - page_w * scale) * 0.5;
-        let origin_y = (height as f64 - page_h * scale) * 0.5;
-
-        let mut gray = vec![0u8; (width as usize).saturating_mul(height as usize)];
+        let mut gray = vec![0u8; (cw as usize).saturating_mul(ch as usize)];
         let mut image = RasterImage {
-            width,
-            height,
+            width: cw,
+            height: ch,
             gray: Vec::new(),
-            scale,
-            origin_x,
-            origin_y,
+            scale: geom.scale,
+            origin_x: geom.origin_x - f64::from(off_x),
+            origin_y: geom.origin_y - f64::from(off_y),
         };
 
         let Some(pg) = res.pages.get(page) else {
@@ -217,15 +372,46 @@ impl<'a> Renderer<'a> {
             image.gray = gray;
             return Ok(image);
         };
+        // 该区域在**整页画布**里的像素范围（决定哪些行需要光栅化；整页时是恒真）。
+        let (rx0, ry0, rx1, ry1) = match region {
+            None => (0i64, 0i64, i64::from(width), i64::from(height)),
+            Some(r) => (
+                i64::from(r.x),
+                i64::from(r.y),
+                i64::from(r.x) + i64::from(r.width),
+                i64::from(r.y) + i64::from(r.height),
+            ),
+        };
         let font = self.font()?;
-        let mut cache = GlyphCache::default();
+        // 没有会话缓存时用一次性的（整页/局部各自的现有调用方语义不变）。
+        let mut local_cache = GlyphCache::default();
+        let cache = match cache {
+            Some(cache) => cache,
+            None => &mut local_cache,
+        };
+        let margin_pt = res.setup.margin.to_pt_f64();
         for block in &pg.blocks {
+            // 行带外扩量：`2 × (ascent + descent)` 覆盖字体 head bbox 的绝大多数越界
+            // （样张 SourceHanSerifSC：hhea = 1.151/−0.286 em，head.yMax/yMin = 1.809/−1.049 em）。
+            let pad_pt = 2.0 * (block.ascent.to_pt_f64() + block.descent.to_pt_f64());
             for line in &block.lines {
+                // 行级粗筛：与区域不相交的行整个跳过，不构造任何字形位图。
+                // 这**只是跳过**，不参与像素生成；精确判据在下面的字形包围盒。
+                if region.is_some() {
+                    let baseline_pt = margin_pt + line.baseline.to_pt_f64();
+                    let (_, top_px) = geom.page_pt_to_px(0.0, baseline_pt - pad_pt);
+                    let (_, bottom_px) = geom.page_pt_to_px(0.0, baseline_pt + pad_pt);
+                    let top = top_px.floor() as i64;
+                    let bottom = bottom_px.ceil() as i64;
+                    if bottom < ry0 || top >= ry1 {
+                        continue;
+                    }
+                }
                 for g in &line.glyphs {
                     let (px, py) = crate::layout::page_point(res, g.x, line.baseline);
                     // 字形原点（基线左端）在画布上的落点；四舍五入到整像素（见模块文档）
-                    let ox = (origin_x + px * scale).round();
-                    let oy = (origin_y + py * scale).round();
+                    let ox = (geom.origin_x + px * geom.scale).round();
+                    let oy = (geom.origin_y + py * geom.scale).round();
                     if !(ox.is_finite() && oy.is_finite()) {
                         continue;
                     }
@@ -233,8 +419,27 @@ impl<'a> Renderer<'a> {
                     if !(-1.0e6..=1.0e6).contains(&ox) || !(-1.0e6..=1.0e6).contains(&oy) {
                         continue;
                     }
-                    let bmp = cache.get(&font, g.gid, g.size, scale);
-                    blit_glyph(&mut gray, width, height, bmp, ox as i32, oy as i32);
+                    let bmp = cache.get(&font, g.gid, g.size, geom.scale);
+                    // 字形包围盒（整页画布坐标）与区域不相交 → 它一个像素也写不进区域。
+                    if region.is_some() && !bmp.is_empty() {
+                        let bx0 = ox as i64 + i64::from(bmp.left);
+                        let by0 = oy as i64 + i64::from(bmp.top);
+                        let bx1 = bx0 + i64::from(bmp.width);
+                        let by1 = by0 + i64::from(bmp.height);
+                        if bx1 <= rx0 || bx0 >= rx1 || by1 <= ry0 || by0 >= ry1 {
+                            continue;
+                        }
+                    }
+                    // 平移到子画布坐标系；`blit_glyph` 自身对子画布边界裁剪，
+                    // 因此区域内的写入与整页路径逐像素相同。
+                    blit_glyph(
+                        &mut gray,
+                        cw,
+                        ch,
+                        bmp,
+                        (ox as i64 - i64::from(off_x)) as i32,
+                        (oy as i64 - i64::from(off_y)) as i32,
+                    );
                 }
             }
         }
@@ -292,15 +497,26 @@ impl GlyphBitmap {
     }
 }
 
-/// 字形位图缓存：键 = `(字形 ID, 字号毫点)`。
+/// 字形位图缓存：键 = `(字形 ID, 字号毫点, scale 位模式)`。
 ///
-/// **只在一次 `rasterize` 内有效**（缩放是常量），所以键里不必带 scale。
+/// **可跨 `rasterize` 调用复用**（会话级，见 [`Renderer::rasterize_with_cache`]），
+/// 所以键里必须带 `scale`：同一个字形在 100% 与 150% 缩放下的位图不同。
+///
 /// 中文正文字符重复率极高（一页 1568 个字形里常常只有 300 多个不同字形），
-/// 这层缓存把轮廓展平 + 填充的活砍掉约 80%。
+/// 这层缓存把轮廓展平 + 填充的活砍掉约 80%；会话级复用时，编辑后的局部重绘
+/// 只需栅格化"新出现的字形"（通常 1–2 个），而不是整行/整页。
+///
+/// 内存有界：条目数到 [`MAX_GLYPH_CACHE_ENTRIES`] 时整体清空（不引 LRU 依赖）。
 #[derive(Default)]
-struct GlyphCache {
-    map: HashMap<(u32, i32), GlyphBitmap>,
+pub struct GlyphCache {
+    map: HashMap<(u32, i32, u64), GlyphBitmap>,
 }
+
+/// 会话级字形缓存的最大条目数（每条约几百字节；8192 条约数 MiB）。
+///
+/// 上限触发时**整体清空**而不是 LRU：清空后下一帧重新栅格化，正确性不受影响；
+/// 正常会话（一套字体、一两个缩放档）远达不到这个数量。
+const MAX_GLYPH_CACHE_ENTRIES: usize = 8192;
 
 impl GlyphCache {
     fn get(
@@ -311,7 +527,11 @@ impl GlyphCache {
         scale: f64,
     ) -> &GlyphBitmap {
         use std::collections::hash_map::Entry;
-        match self.map.entry((gid.to_u32(), size.milli())) {
+        let key = (gid.to_u32(), size.milli(), scale.to_bits());
+        if !self.map.contains_key(&key) && self.map.len() >= MAX_GLYPH_CACHE_ENTRIES {
+            self.map.clear();
+        }
+        match self.map.entry(key) {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(v) => v.insert(rasterize_glyph(font, gid, size, scale)),
         }

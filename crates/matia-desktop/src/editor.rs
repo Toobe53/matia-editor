@@ -65,9 +65,12 @@
 //!
 //! # 还是没做的（写进报告，不硬塞半截代码）
 //!
-//! - **单页重绘**：规格 §4.4 的 `EditorOutcome.repaint_page` 未落地——当前是"改了就全量
-//!   重排 + 重光栅化"（正确性优先）；T-E7 的 `LayoutCache` 落地后一起加。选区/光标/
-//!   预编辑串是矢量叠层，**不**触发重光栅化（§4.2）。
+//! - ~~单页重绘~~ **已落地**（见 `app.rs::RepaintPlan` / `engine.rs::dirty_rect_on_page`）：
+//!   编辑器只产出"树 + 脏块集"，**不知道页与像素矩形**（那要等重排完成），所以
+//!   `EditorOutcome` 不新增 `repaint_page` 字段；判据由壳在重排后按"新旧
+//!   `LayoutResult` 差分出的脏矩形"算（规格 §4.4 的 `repaint_page` 语义落在
+//!   `app.rs::edit_frame` → `plan_after_edit`）。选区/光标/预编辑串仍是矢量叠层，
+//!   **不**触发重光栅化（§4.2）。
 //! - **跨块的节点合并删除**：Backspace 在块首删除前一块的最后一个单元，但**不合并**
 //!   两个节点/块（设计上 `delete_selection` 不改节点结构，§3.2/§4.6）；主流编辑器
 //!   会合并段落，那是"改结构"的功能，不在本任务。
@@ -110,8 +113,8 @@ pub(crate) struct InputInfo<'a> {
 
 /// 一次事件处理的产出：上层据此决定要不要重排/重光栅化。
 ///
-/// 本轮只有 `relayout`（规格 §4.4 的 `repaint_page` 随 T-E7 的 `LayoutCache` 一起加，
-/// 见模块文档"本轮没做的"）。
+/// 只有 `relayout`：编辑器不知道"哪一页/哪块像素变了"（页号是重排后的派生量，
+/// 见模块文档）；局部重绘的页/矩形由壳层在重排后按 `LayoutResult` 差分决定。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct EditorOutcome {
     /// 文档是否被改动（= 必须重排）。IME 的 `Preedit` 事件**不**置位（还没上屏）。
