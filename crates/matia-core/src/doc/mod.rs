@@ -157,6 +157,32 @@ pub fn is_readable(version: u16) -> bool {
     version <= SUPPORTED_FORMAT && version + 2 >= SUPPORTED_FORMAT
 }
 
+/// 本引擎当前能**真正排出来**的特性名（取自 `manifest.json` 的 `features_required`）。
+///
+/// 与 [`crate::render::Capabilities`] 是两层不同的东西：`Capabilities` 描述「某种输出格式
+/// 能承载什么」，本常量描述「这一版引擎做不做得到」。规范 §2 要求：`features_required`
+/// 里任一特性读者不支持时**必须拒绝打开，不得静默降级**——判定依据就是这张表。
+///
+/// 现阶段是**空集**，因为 `layout` 只把 `Heading` / `Paragraph` / `Exercise` / `Text`
+/// 四类节点真正排进页面，表格、图、公式、脚注、目录、分栏、交叉引用一律被丢弃。
+/// 空集是诚实的：每往这里加一项，都必须先有一条测试证明它真的排出来了。
+pub const SUPPORTED_FEATURES: &[&str] = &[];
+
+/// 检查 `manifest.json` 的 `features_required` 是否全部被本引擎支持。
+///
+/// 返回 `MT-1005` 表示文档要求了本版本做不到的特性，调用方**必须拒绝打开/导出**。
+pub fn check_features(required: &[String]) -> crate::error::Result<()> {
+    for name in required {
+        if !SUPPORTED_FEATURES.iter().any(|s| s == name) {
+            return Err(MatiaError::new(
+                Code::DocFeatureUnsupported,
+                format!("unsupported feature: {name}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +271,24 @@ mod tests {
         let t = Tree::from_canonical(v2).expect("v2 文档必须可读");
         assert_eq!(t.nodes.len(), 1);
         assert_eq!(t.nodes[0].text, "", "v2 无 text 字段，迁移后为空串");
+    }
+
+    #[test]
+    fn test_doc_features_unsupported_is_refused() {
+        // mta-spec §2：文档要求的特性本版本做不到时必须拒绝，不得静默降级。
+        let err = check_features(&["table".to_string()]).unwrap_err();
+        assert_eq!(err.code, Code::DocFeatureUnsupported);
+        assert!(
+            err.to_string().contains("MT-1005"),
+            "错误必须带稳定编号：{err}"
+        );
+        assert!(err.detail.contains("table"), "detail 要指出是哪个特性");
+    }
+
+    #[test]
+    fn test_doc_features_empty_requirement_always_ok() {
+        // 没声明必需特性的文档一律放行（老文档 / 纯段落文档走这条）。
+        assert!(check_features(&[]).is_ok());
     }
 
     #[test]

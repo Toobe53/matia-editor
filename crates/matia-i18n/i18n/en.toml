@@ -242,6 +242,7 @@
 "error.MT-1002" = "Malformed document: not a valid .mta file"
 "error.MT-1003" = "Unsupported document version: too new, or older than the supported range"
 "error.MT-1004" = "Corrupted document container: missing archive entry or checksum mismatch"
+"error.MT-1005" = "The document requires a feature this version does not support"
 "error.MT-2001" = "No valid breakpoint found: the paragraph does not fit the given column width"
 "error.MT-2002" = "Page text area too short to hold a single line"
 "error.MT-2003" = "A single block exceeds one page: table or image too large"

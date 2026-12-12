@@ -15,7 +15,7 @@
 //! 校验项（任一不满足 → 编译失败）：
 //! 1. 五份表都存在、都可解析；
 //! 2. 同一份表内键不重复；
-//! 3. 必需键（230 命令标题 + 13 错误码 + 5 错误分类 + 8 壳文案）在**每一种**语言里都有；
+//! 3. 必需键（230 命令标题 + 14 错误码 + 5 错误分类 + 8 壳文案）在**每一种**语言里都有；
 //! 4. 每种语言的值去空白后非空；
 //! 5. 五份表的键集合完全相等（多出来的键也必须五份都写，不许只在一种语言里加）。
 
@@ -50,10 +50,10 @@ const GROUPS: &[(&str, usize)] = &[
     ("help", 12),
 ];
 
-/// 13 个错误码（编号一旦发布不得复用：`crates/matia-core/src/error.rs`）。
-const ERROR_CODES: [&str; 13] = [
-    "MT-1001", "MT-1002", "MT-1003", "MT-1004", "MT-2001", "MT-2002", "MT-2003", "MT-3001",
-    "MT-3002", "MT-3003", "MT-4001", "MT-4002", "MT-5001",
+/// 14 个错误码（编号一旦发布不得复用：`crates/matia-core/src/error.rs`）。
+const ERROR_CODES: [&str; 14] = [
+    "MT-1001", "MT-1002", "MT-1003", "MT-1004", "MT-1005", "MT-2001", "MT-2002", "MT-2003",
+    "MT-3001", "MT-3002", "MT-3003", "MT-4001", "MT-4002", "MT-5001",
 ];
 
 /// 5 个错误分类键的后缀（`matia-core` 的 `Code::category_key()` 返回值）。
@@ -274,7 +274,7 @@ fn main() {
         fail(msg);
     }
 
-    // 计数护栏：必需集的形状必须正好是 230 命令标题 + 13 错误码（生成前先卡住）。
+    // 计数护栏：必需集的形状必须正好是 230 命令标题 + 14 错误码（生成前先卡住）。
     let titles = required.iter().filter(|k| k.ends_with(".title")).count();
     let codes = required
         .iter()
@@ -282,7 +282,7 @@ fn main() {
         .count();
     if titles != 230 || codes != ERROR_CODES.len() {
         fail(format!(
-            "计数护栏未过：命令标题 {titles} 条（应 230）、错误码 {codes} 条（应 13）"
+            "计数护栏未过：命令标题 {titles} 条（应 230）、错误码 {codes} 条（应 14）"
         ));
     }
 
@@ -319,8 +319,13 @@ fn main() {
             .join(", "),
     );
     out.push_str("];\n\n");
-    out.push_str("/// 13 个错误码（`error.MT-xxxx` 的编号部分）。\n");
-    out.push_str("pub const ERROR_CODES: [&str; 13] = [");
+    out.push_str("/// 14 个错误码（`error.MT-xxxx` 的编号部分）。\n");
+    // 长度用 `ERROR_CODES.len()` 而不是字面量：写死数字会让「加一个错误码」
+    // 变成两处同步（这里 + `src/lib.rs` 的 want_codes），必然漂移一次。
+    out.push_str(&format!(
+        "pub const ERROR_CODES: [&str; {}] = [",
+        ERROR_CODES.len()
+    ));
     out.push_str(&ERROR_CODES.map(|c| format!("\"{c}\"")).join(", "));
     out.push_str("];\n\n");
     out.push_str("/// 文案表（键 + 五语言，顺序与 [`ALL`] 一致）。\n");

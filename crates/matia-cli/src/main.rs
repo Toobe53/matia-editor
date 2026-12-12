@@ -65,13 +65,26 @@ fn cmd_build(args: &[String]) -> ExitCode {
         eprintln!("MT-1001 不是有效的 .mta（zip）容器");
         return ExitCode::FAILURE;
     }
-    let title = match zipread::read_entry(&bytes, "manifest.json") {
-        Ok(m) => extract_json_str(&m, "\"title\"").unwrap_or_else(|| "Matia 文档（未命名）".into()),
-        Err(e) => {
-            eprintln!("MT-1001 读取 manifest.json 失败：{e}（按未命名文档处理）");
-            "Matia 文档（未命名）".into()
+    let manifest = zipread::read_entry(&bytes, "manifest.json").unwrap_or_default();
+    let title =
+        extract_json_str(&manifest, "\"title\"").unwrap_or_else(|| "Matia 文档（未命名）".into());
+
+    // TD-12 / mta-spec §2：`features_required` 里任一特性本引擎做不到时**必须拒绝打开**，
+    // 不得静默降级。这条此前全仓没人读，于是表格/图/公式/目录/分栏被无声丢弃。
+    // 注意与 `render::Capabilities` 分层：那边说「输出格式能承载什么」，这里说
+    // 「这份文档要求的东西这一版引擎做不做得到」。
+    let required = extract_json_str_array(&manifest, "\"features_required\"");
+    if let Err(e) = matia_core::doc::check_features(&required) {
+        eprintln!("{e}");
+        let supported = matia_core::doc::SUPPORTED_FEATURES;
+        if supported.is_empty() {
+            eprintln!("本版本支持的特性：（暂无）——只有段落/标题能真正排出来");
+        } else {
+            eprintln!("本版本支持的特性：{}", supported.join("、"));
         }
-    };
+        eprintln!("这是规范要求的行为：拒绝打开，而不是丢掉排不出来的内容。");
+        return ExitCode::FAILURE;
+    }
     let body = [
         "skeleton build：真实排版在 M1 实现".to_string(),
         format!("input: {}", short(&input)),
@@ -631,6 +644,31 @@ fn parse_io(args: &[String]) -> Option<(String, String)> {
         }
     }
     Some((input?, output?))
+}
+
+/// 从 `manifest.json` 里取出一个**字符串数组**（只处理 `[ "a", "b" ]` 这种平铺形式；
+/// 规范里 `features_required` 就是这个形状，够用即可，不引 JSON 依赖）。
+fn extract_json_str_array(json: &[u8], key: &str) -> Vec<String> {
+    let Ok(s) = std::str::from_utf8(json) else {
+        return Vec::new();
+    };
+    let Some(idx) = s.find(key) else {
+        return Vec::new();
+    };
+    let rest = &s[idx + key.len()..];
+    let Some(open) = rest.find('[') else {
+        return Vec::new();
+    };
+    let Some(close) = rest[open..].find(']') else {
+        return Vec::new();
+    };
+    rest[open + 1..open + close]
+        .split(',')
+        .filter_map(|item| {
+            let item = item.trim();
+            Some(item.strip_prefix('"')?.strip_suffix('"')?.to_string())
+        })
+        .collect()
 }
 
 fn extract_json_str(json: &[u8], key: &str) -> Option<String> {

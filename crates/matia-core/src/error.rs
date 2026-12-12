@@ -21,6 +21,8 @@ pub enum Code {
     DocVersionUnsupported = 1003,
     /// MT-1004 容器损坏（zip 条目缺失/CRC 错）
     DocContainerBroken = 1004,
+    /// MT-1005 文档要求了本版本不支持的特性（mta-spec §2：必须拒绝打开）
+    DocFeatureUnsupported = 1005,
 
     // ---- MT-2xxx 排版 ----
     /// MT-2001 找不到任何可用断点（段落无法排入给定栏宽）

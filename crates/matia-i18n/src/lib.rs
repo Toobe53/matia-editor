@@ -99,7 +99,7 @@ mod tests {
     /// 期望值来自两处、且互相独立：
     /// - 命令侧来自 `matia_presenter::commands`（只作 dev-dependency：`matia-i18n` 是叶子
     ///   crate，普通依赖会让它反向依赖功能层，也会把 presenter 的编译拖进文案层）；
-    /// - 错误码侧是下面写死的 13 个编号（不许从 `ERROR_CODES` 反推，否则把常量改小
+    /// - 错误码侧是下面写死的 14 个编号（不许从 `ERROR_CODES` 反推，否则把常量改小
     ///   断言就自己变绿了）。
     #[test]
     fn test_i18n_covers_all_command_title_keys() {
@@ -150,11 +150,11 @@ mod tests {
             "必须覆盖 230 × 5 个格子"
         );
 
-        // 3) 13 个错误码 × 5 语言。类型 `[&str; 13]` 是编译期的条数钉死：
-        //    与生成的 `ERROR_CODES: [&str; 13]` 长度不同会直接编译失败。
-        let want_codes: [&str; 13] = [
-            "MT-1001", "MT-1002", "MT-1003", "MT-1004", "MT-2001", "MT-2002", "MT-2003", "MT-3001",
-            "MT-3002", "MT-3003", "MT-4001", "MT-4002", "MT-5001",
+        // 3) 14 个错误码 × 5 语言。类型 `[&str; 14]` 是编译期的条数钉死：
+        //    与生成的 `ERROR_CODES: [&str; 14]` 长度不同会直接编译失败。
+        let want_codes: [&str; 14] = [
+            "MT-1001", "MT-1002", "MT-1003", "MT-1004", "MT-1005", "MT-2001", "MT-2002", "MT-2003",
+            "MT-3001", "MT-3002", "MT-3003", "MT-4001", "MT-4002", "MT-5001",
         ];
         assert_eq!(ERROR_CODES, want_codes, "ERROR_CODES 与错误模型不一致");
         for code in want_codes {
