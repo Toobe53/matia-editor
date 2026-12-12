@@ -49,7 +49,9 @@ bash scripts/worker.sh gate w3
 bash scripts/worker.sh status          # 谁在跑、领先/落后、未提交数
 ```
 
-**为什么 worker 现在可以跑全门**：`make gates` 实测 32.5s（macOS / 5 核），而独立 worktree 里只有你自己的改动，所以「全绿」是有意义的。再退回子集反而是浪费。
+**为什么 worker 现在可以跑全门**：独立 worktree 里只有你自己的改动，所以「全绿」是有意义的；再退回子集反而是浪费。
+
+`worker.sh gate` 的门清单**只认 `Makefile` 的 `gates:` recipe**（解析 tab 缩进逐条执行），不在脚本里另抄一份。这条是踩坑换来的：早先脚本抄了 8 道、`make gates` 是 12 道，worker 报绿而清单锁/G6 红——正是要消灭的假绿。改 Makefile 就等于改所有人的门，不会漂移。
 
 `--fast` 只跑 fmt / code-rules / verify-list（约 3s），用于改到一半的自查。
 
@@ -59,7 +61,7 @@ bash scripts/worker.sh status          # 谁在跑、领先/落后、未提交�
 bash scripts/integrate.sh list            # 谁在排队（*/work 领先 main 的分支）
 bash scripts/integrate.sh land --dry-run  # 预演：合到临时树、跑全门，但不落地
 bash scripts/integrate.sh land            # 真落地：绿则 ff，红则退回
-bash scripts/integrate.sh selftest        # 正/负控制：证明能落、能挡、冲突能退
+bash scripts/integrate.sh selftest        # 4 组控制：能落 / 能挡 / 冲突能退 / 分叉造合并提交
 ```
 
 `land` 的每一步都可回滚：
@@ -68,6 +70,12 @@ bash scripts/integrate.sh selftest        # 正/负控制：证明能落、能�
 2. `git merge --no-ff <候选>` —— 冲突则 `merge --abort` + 退回，main 未动
 3. 在临时树跑 `make gates`（`CARGO_TARGET_DIR=target/integ`，与任何 worker 不抢锁）
 4. 绿 → `git merge --ff-only <合并 sha>` 让 main 前进；红 → 打印门日志末 20 行并退回
+
+`land` 的三条健壮性约定（都有 selftest 覆盖）：
+
+- **能快进就快进**：候选包含 main 时走 `--ff-only`，历史保持线性；只有真分叉才 `--no-ff`，合并消息写成 `Merge <分支> (<sha>): <主题>`。
+- **脏主干早退**：preflight 发现主干树有未提交改动直接 exit 2，不白跑一整轮全门（实测踩过一次：主干脏 → `--ff-only` 在最后一步才失败，错误信息还误指向"main 被并发改动"）。
+- **冲突必退**：`merge --abort` + 退回，main 不动。
 
 **green main 的代价**：队列是串行的（一次一个候选）。这是 bors/homu 的原始设计——用排队换主干可信。想并行验证多个候选，用 `land --dry-run` 批跑，再按顺序真落。
 
@@ -111,7 +119,9 @@ hook 只查**暂存区**（这是 Chromium presubmit / Rust tidy 的形状）：
 | `cargo clippy --workspace -D warnings` | 10.0s |
 | `cargo test --workspace`（138 个测试） | 20.5s |
 | `tools/gate-g6-typeset.sh` | 2.7s |
-| `make gates` 全条 | **32.5s** |
+| `make gates` 全条（cold target） | **32.5s** |
+| `worker.sh gate`（warm target） | **13s** |
+| `integrate.sh land`（含合并 + 全门） | **18–33s** |
 | `scripts/integrate.sh selftest` | 4s |
 
 **磁盘**：worktree 共享 `.git`（几乎不额外占），但每个 worker 一个 `target/<name>`。实测 5 个 worker = **2.9 GB**（w1 809M / w2 875M / w4 237M / w5 653M / w6 353M）。
@@ -126,7 +136,8 @@ hook 只查**暂存区**（这是 Chromium presubmit / Rust tidy 的形状）：
 | worker 说"绿了"但没绑 commit | 收据里没有 `commit=xxxxxxx` | 不认；让他跑 `worker.sh gate <name>` |
 | `make gates` 在 integrator 树里红，在 worker 树里绿 | 两边 commit 不同 | 以 integrator 的 commit 为准（队列就是这么设计的） |
 | 队列连续退回同一个候选 | 同一门连续红 3 次 | 停止重试，把门日志交给该 worker；按 work-split «3 次无新证据即登记死路» 处理 |
-| `--ff-only` 失败 | main 在集成期间被手工改动 | 不要强推；重跑 `land` |
+| 队列报「主干树有未提交改动」并 exit 2 | 有人在 main 树上直接改了文件 | 把改动搬进 worktree 或 `git stash`；**不要** `MATIA_ALLOW_DIRTY=1` 绕过 |
+| `--ff-only` 失败 | main 在集成期间被手工改动，或工作树有冲突的未提交改动 | 不要强推；清理干净后按提示 `git merge --ff-only <sha>` |
 | worktree 删不掉 | 树是脏的 | `worker.sh rm <name> --force`（分支保留） |
 | 磁盘吃紧 | `du -sh target/*` 合计 > 4 GB | `worker.sh rm` 掉已交接的树 + 删 `target/<name>` |
 | presubmit 挡住但你觉得没错 | 跨区混装 | 拆成两个 commit（正确做法）；只有 integrator 收口时 `MATIA_ALLOW_MIXED=1` |
@@ -140,7 +151,7 @@ hook 只查**暂存区**（这是 Chromium presubmit / Rust tidy 的形状）：
 ## 8. 自检
 
 ```bash
-bash scripts/integrate.sh selftest      # 队列：能落 / 能挡 / 冲突能退
+bash scripts/integrate.sh selftest      # 队列：能落 / 能挡 / 冲突能退 / 分叉造合并提交
 bash scripts/worker.sh status           # 谁在跑、领先多少、target 占多大
 bash scripts/precommit.sh               # 对当前暂存区干跑一次 presubmit
 ```
