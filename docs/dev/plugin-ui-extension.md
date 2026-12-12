@@ -2,7 +2,8 @@
 
 > 版本：2026-12-13　状态：**[实现中] 第一阶段已落地**：presenter 侧描述符类型、严格校验器与
 > 主题合并已在 `crates/matia-presenter/src/ui_desc.rs`（T-V2 前置，commit `0c3f27b`，11 条测试）；
-> **仍未实现**：manifest `[ui]` 文件解析（`matia-plugin` owner）、egui/ArkTS 双端渲染器、
+> **第一阶段**：presenter `ui_desc.rs`（`0c3f27b`，11 条测试）+ `matia-plugin` manifest `[ui]` 段/`PluginBundle::load`（`28e777c`，11 条测试）。
+> **仍未实现**：egui/ArkTS 双端渲染器、
 > 主题启用/禁用生命周期、`when` 求值（宿主侧）。
 > 上游决策：[ADR-0022](../adr/0022-plugin-ui-extension.md)（声明式优先、宿主渲染、H4 边界、权限语义）
 > 复用（不重复定义）：[`plugin-spec.md`](plugin-spec.md) §8.1（插件命令表）、§8.2（面板描述符 10 widget / ≤64 KiB）、

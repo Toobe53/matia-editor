@@ -30,6 +30,12 @@
 
 - [ ] **目录条目 == Heading 节点，且逐条同序同级**：`TOC` 解析出的 `TocEntry` 数 == 语义树 `Heading` 节点数；第 i 条的 `target` == 文档顺序里第 i 个 `Heading` 的 id，`level` == 该 `Heading` 的 `props.level`（1–3）。多一条 / 少一条 / 换序 / 层级错位都算失败；负控制：把某个 `Heading` 降级的文档，目录必须随之少一条二级项（test_toc_entries_match_headings_in_order）
 - [ ] **目录页码 == 目标标题所在页，且目录自身占页后仍收敛**：重排到目录条目不再变化（最多 5 轮；第 5 轮仍变化即判失败，防"目录撑页→页码全错"的不动点缺失）；收敛后每条条目的**页码标签**必须 == 目标页页脚上实际印出的页码标签（同一个标签，逐字相等），且该标签所属页 == 该 `Heading` 首个 `Block` 在 `LayoutResult.pages` 里的下标 + 1。判据按**标签**而非整数写，因此前置罗马数字分段（T1 模板）与阿拉伯分段都适用；仅在通篇阿拉伯数字时额外断言标签数值 == 页下标 + 1。负控制：故意把某条条目的页码标签加 1，断言必须红（test_toc_page_matches_heading_page）
+
+## 目录/页码实现判据（T-019，`41fef1e`）
+- [ ] 两 pass 不动点：迭代轮数 1..=5（`TOC_MAX_ROUNDS=5`）、`converged`、同一文档排两次结果逐字段相同（test_toc_converges_within_five_rounds）
+- [ ] `PageNumber` 行文本 == 所在页实际标签（通篇阿拉伯时 == 页下标+1）（test_page_number_label_matches_page）
+- [ ] `facade::layout_tree` 对含 TOC/PageNumber 文档与 `layout::layout` 逐字段相等（非 TOC 文档行为不变）（test_toc_facade_layout_tree_matches_layout）
+- [ ] 含 TOC 文档增量缓存：`cache.result() == layout()`、编辑后 `escalated == true`、目录标题随新文本更新（不许缓存陈旧）（test_toc_incremental_cache_escalates_and_matches_full）
 - [ ] **奇偶页眉各自取源、互不串页**：从 PDF 文本层按页抽出的页眉行满足——奇数页 == 该页所属章（最近的 `Heading(level=1)` 解析文本），偶数页 == 书名（`manifest.title`，缺省取首个 `Heading(level=1)`）；且偶数页页眉里 0 处出现章名、奇数页页眉 0 处等于书名。书名与章名相同时该子比较标注跳过（不假装通过）。**章首页例外（D-12，2026-12-13 裁决）：章起始页不印页眉**（书籍惯例）；该条测试需相应更新。负控制：节属性清空时页眉必须为空的文档，断言不得出现任何页眉文本（test_header_odd_even_follows_section）
 - [ ] **「章起始页」判据（D-12 落地口径）**：某页是章起始页 ⟺ 该页**第一个块**是 `BlockKind::Heading1`（= `Heading` 且 `props.heading_level = 1`）的**首片段**（`fragment == 0`），实现为 `layout::is_chapter_start_page`（规格见 `docs/mta-spec.md` §3.3）。渲染器**不得**另写一遍"这页开头是不是标题"。判据是**按页**判的、不是按文档数标题：5 页两章的语料里只有 1 个章首页（第二章标题接着正文排在同一页中间）。负例：越界页返回 false；只有二级标题的文档任何页都不是章首页。**页眉本身仍未实现**（`layout/`、`render/` 无页眉逻辑，`grep -rn header` 只命中 zlib/CFF 头字段），所以奇偶页眉那条仍挂 `tools/known-missing.txt`（TD-16）（test_chapter_start_page_rule）
 - [ ] **图与题注同页且相邻**：每个 `Figure` 在文档顺序里的下一个可排版兄弟必须是其 `FigureCaption`（中间夹任何块即失败）；两者在 `LayoutResult` 里页号相同——通用式 `page(首片段) == page(末片段)` 对 figure/caption 各自成立，且 `page(figure 末片段) == page(caption 首片段)`（跨页拆分时这一条最严）。子图（`FigureGroup` 的 a/b/c）同规则下移一级：每个子图的子题注与其子图同页且相邻，逐对判定（b1 有 28 个 `FigureSub`）。负控制：把题注节点换成普通 `Paragraph` 的文档，本断言必须红（test_figure_caption_same_page_and_adjacent）

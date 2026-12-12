@@ -15,8 +15,8 @@
 | tp68 | `crates/matia-core/src/lib.rs`（+1 行 `pub mod compute;`） | 2026-12-13T04:45+08:00 | — | T-068 | **done**（32ec241，经 d91559e 进 main） |
 | tgate | `crates/matia-cli/src/main.rs` | 2026-12-13T04:45+08:00 | — | T-032/T-E9 | **done**（14f70e5 + 97ee6ee，经 97ee6ee/2d01370 进 main） |
 | ttab | `crates/matia-core/src/layout.rs` · `crates/matia-core/src/doc/mod.rs` | 2026-12-13T05:15+08:00 | — | T-015 | **done**（caeb30d + 677dade，经 c0756bb 进 main） |
-| ttoc | `crates/matia-core/src/layout.rs` | 2026-12-13T05:45+08:00 | 2026-12-13T08:30+08:00 | T-019 | **open** |
-| tpdf | `crates/matia-core/src/render/pdf.rs` | 2026-12-13T05:45+08:00 | 2026-12-13T08:30+08:00 | R-07/R-11 | **open** |
+| ttoc | `crates/matia-core/src/layout.rs` | 2026-12-13T05:45+08:00 | — | T-019 | **done**（41fef1e，经 e27a73a 进 main） |
+| tpdf | `crates/matia-core/src/render/pdf.rs` | 2026-12-13T05:45+08:00 | — | R-07/R-11 | **done**（6ca25d8，经 6ca25d8/0cd9799 进 main） |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |

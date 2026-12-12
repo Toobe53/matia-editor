@@ -35,3 +35,7 @@
 - [ ] **书签层级深度 == 标题层级**：从 `/Outlines /First` 沿 `/Next`（同级）与 `/First`（下级）遍历整棵书签树，`/Parent` 链深度最大值 == 文档 `Heading` 的最大 `level`；每个 level=n 条目的父链长度 == n-1；父子归属 == 文档顺序里最近的上一级标题（章→节→小节）。负控制：把某章标题降为节（level 2）后，该章的书签必须挂到上一章下、深度不变（test_pdf_outlines_nesting_matches_heading_levels）
 - [ ] **书签可点且标题正确**：每个条目都有 `/Dest` 或 `/A` 的 GoTo 动作，解析到的页对象引用号 == 该 `Heading` 所在页的 `/Type /Page` 对象；`/Title` 含非 ASCII 时必须是 UTF-16BE 且以 BOM `FE FF` 开头（纯 ASCII 允许字面串），解码后 == 该 `Heading` 的解析文本（逐条相等，0 处差异，不比 `contains`）。负控制：页数 ≥ 2 的文档里，若某条目 `/Dest` 恒指第 1 页（"能点但点错"），本条必须红（test_pdf_outlines_dest_and_title_match_heading）
 - [ ] **每页必须有 `/TrimBox`（成品裁切框）且值与页面尺寸一致**：每条 `/Type /Page` 对象含 `/TrimBox [0 0 w h]`，w/h 逐值等于 `PageSetup` 的页面尺寸（pt 三位小数）；负控制：换 180×240mm 后框值必须跟着变（test_pdf_page_has_trimbox）
+
+## 导出门禁与出血（R-11/R-07，`6ca25d8`）
+- [ ] **`PageItem` 非空必须拒绝导出（MT-4001）**：构造带 `PageItem` 的 `LayoutResult` → PDF/SVG/HTML 全部 `Err`（code `ExportUnsupported`、文案含 MT-4001/PageItem/页面元素未实现）；清空 items → `Ok`（负控制：拒的是 items 而非别的原因）（test_render_rejects_unrenderable_page_items）
+- [ ] 出血框开关：`ExportOpts.bleed = Some(3mm)` 时 PDF 两条页对象路径都写精确 `/BleedBox [-8.504 -8.504 603.780 850.394]`（逐字符、每页一次），`/TrimBox`/`/MediaBox` 值不变；`None` 时产物**不含** `/BleedBox`（默认逐字节不变）（test_render_bleed_box）

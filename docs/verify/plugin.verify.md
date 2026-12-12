@@ -57,3 +57,11 @@
 - [ ] 锚点白名单：未知锚点拒该条；合法锚点过（test_ui_when_and_anchor_whitelist）
 - [ ] 主题随安装授权不依赖 `ui.menu`；菜单无 `ui.menu` → 7003（test_ui_theme_base_and_grant）
 - [ ] 手写 JSON 子集严格性：非法 JSON 7 例全拒、`\uXXXX`+代理对解码、id 形状/重复、i18n 缺 en/"*" 拒（test_ui_json_subset_is_strict）
+
+## 插件加载与 `[ui]` 段（`28e777c`）
+- [ ] `PluginBundle::load` 合法插件：命令 id、菜单 id/slot/命令引用、主题 `ui.accent` 生效值逐项内容等式；`ui.rejected` 为空（test_plugin_loader_validates_ui_contributions）
+- [ ] 非法主题 JSON（未知 token / 非法颜色）→ `Err`，码 7001、detail 含文件名与原因（test_plugin_loader_rejects_invalid_theme_json）
+- [ ] 路径穿越 `../outside.json` → `Err`（路径形状即拒），包根外"诱饵"文件未被读取（test_plugin_loader_rejects_path_traversal）
+- [ ] manifest `[ui]` 段三字段逐字解析；缺 `[ui]` → `None`；部分字段 → 其余 `None`（test_plugin_manifest_parses_ui_section）
+- [ ] 无 `[ui]` 的旧插件向后兼容：加载成功、UI 贡献为空、commands 不变（test_plugin_loader_absent_ui_is_backwards_compatible）
+- [ ] UI 文件 >64KiB → `Err`（detail 含 MT-7025/65536 上限，按实际字节数二次复查）（test_plugin_loader_rejects_oversized_ui_file）

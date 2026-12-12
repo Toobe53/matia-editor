@@ -163,6 +163,7 @@ test_outline_pt_keeps_sign_below_one_pt	docs/verify/render.verify.md
 test_outline_quad_to_cubic_is_correct	docs/verify/render.verify.md
 test_outline_quantization_roundtrip	docs/verify/render.verify.md
 test_outline_vertical_metrics_follow_hhea	docs/verify/font.verify.md
+test_page_number_label_matches_page	docs/verify/page.verify.md
 test_page_occupancy_fits_measure	docs/verify/typeset.verify.md
 test_page_point_follows_contract	docs/verify/line.verify.md
 test_paginate_deterministic	docs/verify/page.verify.md
@@ -191,8 +192,14 @@ test_plugin_command_id_prefixed	docs/verify/plugin.verify.md
 test_plugin_command_title_fallback	docs/verify/plugin.verify.md
 test_plugin_commands_never_enter_builtin_registry	docs/verify/plugin.verify.md
 test_plugin_lifecycle_rejects_illegal_transition	docs/verify/plugin.verify.md
+test_plugin_loader_absent_ui_is_backwards_compatible	docs/verify/plugin.verify.md
+test_plugin_loader_rejects_invalid_theme_json	docs/verify/plugin.verify.md
+test_plugin_loader_rejects_oversized_ui_file	docs/verify/plugin.verify.md
+test_plugin_loader_rejects_path_traversal	docs/verify/plugin.verify.md
+test_plugin_loader_validates_ui_contributions	docs/verify/plugin.verify.md
 test_plugin_manifest_commands_become_presenter_descriptors	docs/verify/plugin.verify.md
 test_plugin_manifest_parses_full_fields	docs/verify/plugin.verify.md
+test_plugin_manifest_parses_ui_section	docs/verify/plugin.verify.md
 test_plugin_manifest_rejects_bad_plugin_id	docs/verify/plugin.verify.md
 test_plugin_manifest_rejects_missing_field	docs/verify/plugin.verify.md
 test_plugin_manifest_rejects_non_declarative_when	docs/verify/plugin.verify.md
@@ -230,6 +237,7 @@ test_render_bleed_box	docs/verify/render.verify.md
 test_render_bookmarks_plan	docs/verify/render.verify.md
 test_render_font_embed_required	docs/verify/render.verify.md
 test_render_pdf_text_searchable	docs/verify/render.verify.md
+test_render_rejects_unrenderable_page_items	docs/verify/render.verify.md
 test_retreat_budget_exhaustion_hard_cuts	docs/verify/page.verify.md
 test_retreat_rollback_preserves_content	docs/verify/page.verify.md
 test_reverse_selection_text_order	docs/verify/edit.verify.md
@@ -263,7 +271,10 @@ test_theme_persist_roundtrip	docs/verify/ui.verify.md
 test_theme_switch_does_not_rerasterize_paper	docs/verify/ui.verify.md
 test_theme_tokens_light_dark_differ	docs/verify/ui.verify.md
 test_three_line_block_over_two_page_capacity_terminates	docs/verify/page.verify.md
+test_toc_converges_within_five_rounds	docs/verify/page.verify.md
 test_toc_entries_match_headings_in_order	docs/verify/page.verify.md
+test_toc_facade_layout_tree_matches_layout	docs/verify/page.verify.md
+test_toc_incremental_cache_escalates_and_matches_full	docs/verify/page.verify.md
 test_toc_page_matches_heading_page	docs/verify/page.verify.md
 test_top_invariants_hold_under_widow_rollback	docs/verify/typeset.verify.md
 test_top_is_page_absolute_in_slide_layout_too	docs/verify/typeset.verify.md
