@@ -23,3 +23,10 @@
 - [ ] 聚合块的分隔符字节不可落光标：`caret_at` 必须吸附到前一段末尾（test_doc_map_caret_never_lands_on_separator）
 - [ ] 排版结果里出现的每个 `BlockId` 都能被 DocMap 解析出归属节点与文本（test_doc_map_block_ids_cover_layout）
 - [ ] 聚合块中在子节点区间内取 caret → `node_ranges` 只给出该子节点的区间（写回不串节点）（test_doc_map_child_edit_lands_in_child）
+
+## 两 pass 盒通道（T-008，`918a1a2`）
+- [ ] **I2 黄金判据**：`Page.items` 为空时 `LayoutResult` 与改前逐字段相同（规范串摘要等式，不是抽样）（test_sample_layout_identical_to_pre_change）
+- [ ] 分页结果里没有空页（test_no_blank_pages）
+- [ ] 页内块占高 ≤ 版心（唯一例外：单块高于整页）（test_page_occupancy_fits_measure）
+- [ ] `build_blocks` 内部转调 `build_flows`：items + grid 逐字段相同（test_build_blocks_forwards_to_build_flows）
+- [ ] `stack_blocks` 内部转调 `stack_items`：页逐字段相同、字形数相等、items 全空（test_stack_blocks_forwards_to_stack_items）

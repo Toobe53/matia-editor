@@ -15,3 +15,13 @@
 - [ ] 未授权调用必须报 MT-7003；空授权集合对 7 个权限全拒（test_plugin_permission_denied_without_grant）
 - [ ] 非法生命周期转移必须报 MT-7007（test_plugin_lifecycle_rejects_illegal_transition）
 - [ ] 同一 manifest + 同一宿主代码在两种运行时端口上都能启动并产生同形状 HookOutcome（test_plugin_skeleton_boots_under_both_backends）
+
+## 插件命令表（T-064 / R-09，`a97f12d`）
+- [ ] 命令 ID 一律 `plugin.<plugin_id>.<name>` 且形状受正则约束；非法形状逐个按完整错误结构拒绝（test_plugin_command_id_prefixed）
+- [ ] 插件命令永不进内置 registry：注册前后内置表同指针且仍是 230 条，内置 ID 无 `plugin.` 前缀（test_plugin_commands_never_enter_builtin_registry）
+- [ ] `when` 只接受声明式谓词：合法 AST 内容相等（test_plugin_when_accepts_declarative_predicates）
+- [ ] `when` 非法谓词按错误种类+偏移拒绝（test_plugin_when_rejects_non_declarative_predicates）
+- [ ] 标题按 locale → 语言主标签 → en → `*` → id 的顺序回落（test_plugin_command_title_fallback）
+- [ ] 卸载插件后其命令干净消失（test_plugin_unload_removes_commands）
+- [ ] manifest 的命令声明转成 presenter 描述符（带 plugin_id 与 `plugin.*` 前缀）（test_plugin_manifest_commands_become_presenter_descriptors）
+- [ ] manifest 里非声明式 `when` 在安装前被拒（MT-7001）（test_plugin_manifest_rejects_non_declarative_when）

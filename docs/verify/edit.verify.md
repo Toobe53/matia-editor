@@ -45,3 +45,16 @@
 - [ ] 跨页块 caret 落在正确页/片段，其余页 `None`（test_caret_rect_page_and_fragment）
 - [ ] 光标闪烁周期 530 ms（0/529 亮、530/1059 暗、1060 亮）（test_caret_blink_uses_530ms_cycle）
 - [ ] 空文档 / 坏 zoom 返回 `None` 不 panic（test_caret_rect_empty_doc_and_bad_zoom_are_none）
+
+## 预编辑串（T-E6，`61293b5`）
+- [ ] 预编辑串按版心宽换行：每行宽 ≤ 版心、各行字符区间拼接 == 源串、换行点在合法字符边界（test_preedit_lines_wrap_at_content_width）
+- [ ] 首行可用宽变小 → 首行不变长、行数不减；每行宽 ≤ 该行可用宽（test_preedit_lines_first_available_monotonic）
+- [ ] 预编辑换行遵守行首禁则（test_preedit_lines_kinsoku_not_at_line_start）
+
+## IME 编辑闭环（T-E6，`61293b5`）
+- [ ] IME 提交恰好一步撤销：text +3 字节、`undo.human_len() == 1`、撤销后 Tree 逐字段回到改前、caret 前移 3（test_ime_commit_roundtrip）
+- [ ] Preedit 存在时 `Event::Text` 被忽略（同帧不双计，只插入一次）（test_ime_does_not_double_count_text_event）
+- [ ] 点击 → `hit_test` → `DocMap` caret，结果逐字段相等（test_click_sets_caret_via_hit_test）
+- [ ] Right / Shift+Right / End / Home 的 caret 移动与选区扩展（test_keyboard_moves_caret_and_shift_extends）
+- [ ] 5 次上屏后文本恰好 +15 字节（test_type_to_relayout_latency_measured）
+- [ ] app 端到端无头：点画布 → IME 锚点置位 → Commit → `ShellEngine` 收到编辑后的树并重光栅化（test_app_ime_commit_roundtrip_headless）

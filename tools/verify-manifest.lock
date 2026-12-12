@@ -1,8 +1,10 @@
+test_app_ime_commit_roundtrip_headless	docs/verify/edit.verify.md
 test_block_carries_vertical_metrics	docs/verify/typeset.verify.md
 test_break_to_line_identity_on_production_corpora	docs/verify/typeset.verify.md
 test_break_to_line_zero_height_break	docs/verify/typeset.verify.md
 test_budget_limits_match_prd	docs/verify/verify.verify.md
 test_budget_verdict_boundary	docs/verify/verify.verify.md
+test_build_blocks_forwards_to_build_flows	docs/verify/typeset.verify.md
 test_capability_gap_is_reported_before_export	docs/verify/render.verify.md
 test_caret_blink_uses_530ms_cycle	docs/verify/edit.verify.md
 test_caret_rect_at_cluster_start_and_end	docs/verify/edit.verify.md
@@ -11,6 +13,7 @@ test_caret_rect_empty_doc_and_bad_zoom_are_none	docs/verify/edit.verify.md
 test_caret_rect_page_and_fragment	docs/verify/edit.verify.md
 test_chapter_start_page_rule	docs/verify/page.verify.md
 test_cjk_latin_spacing	docs/verify/line.verify.md
+test_click_sets_caret_via_hit_test	docs/verify/edit.verify.md
 test_collapsed_selection_is_empty	docs/verify/edit.verify.md
 test_command_ids_unique	docs/verify/presenter.verify.md
 test_command_registry_is_platform_independent	docs/verify/presenter.verify.md
@@ -91,6 +94,9 @@ test_hit_test_zoom_invariant	docs/verify/edit.verify.md
 test_i18n_covers_all_command_title_keys	docs/verify/verify.verify.md
 test_i18n_key_sets_equal	docs/verify/i18n.verify.md
 test_i18n_lookup	docs/verify/i18n.verify.md
+test_ime_commit_roundtrip	docs/verify/edit.verify.md
+test_ime_does_not_double_count_text_event	docs/verify/edit.verify.md
+test_keyboard_moves_caret_and_shift_extends	docs/verify/edit.verify.md
 test_kinsoku_whitespace_edge_cases	docs/verify/line.verify.md
 test_kinsoku_whitespace_never_starts_line	docs/verify/line.verify.md
 test_kp_forbidden_break_is_respected	docs/verify/line.verify.md
@@ -117,6 +123,7 @@ test_line_thin_space_is_one_fifth_em	docs/verify/line.verify.md
 test_line_tokenize_items_boxes_match_tokens_and_kinsoku	docs/verify/line.verify.md
 test_line_width_tolerance	docs/verify/line.verify.md
 test_multicolumn_balance	docs/verify/page.verify.md
+test_no_blank_pages	docs/verify/typeset.verify.md
 test_numbering_is_contiguous_per_chapter	docs/verify/verify.verify.md
 test_orphan_levels	docs/verify/page.verify.md
 test_orphan_rule_pushes_whole_paragraph	docs/verify/page.verify.md
@@ -126,6 +133,7 @@ test_outline_pt_keeps_sign_below_one_pt	docs/verify/render.verify.md
 test_outline_quad_to_cubic_is_correct	docs/verify/render.verify.md
 test_outline_quantization_roundtrip	docs/verify/render.verify.md
 test_outline_vertical_metrics_follow_hhea	docs/verify/font.verify.md
+test_page_occupancy_fits_measure	docs/verify/typeset.verify.md
 test_page_point_follows_contract	docs/verify/line.verify.md
 test_paginate_deterministic	docs/verify/page.verify.md
 test_patch_txn_rollback	docs/verify/presenter.verify.md
@@ -136,14 +144,25 @@ test_pdf_outlines_dest_and_title_match_heading	docs/verify/render.verify.md
 test_pdf_outlines_nesting_matches_heading_levels	docs/verify/render.verify.md
 test_pdf_output_is_deterministic	docs/verify/cli.verify.md
 test_pdf_page_has_trimbox	docs/verify/render.verify.md
+test_plugin_command_id_prefixed	docs/verify/plugin.verify.md
+test_plugin_command_title_fallback	docs/verify/plugin.verify.md
+test_plugin_commands_never_enter_builtin_registry	docs/verify/plugin.verify.md
 test_plugin_lifecycle_rejects_illegal_transition	docs/verify/plugin.verify.md
+test_plugin_manifest_commands_become_presenter_descriptors	docs/verify/plugin.verify.md
 test_plugin_manifest_parses_full_fields	docs/verify/plugin.verify.md
 test_plugin_manifest_rejects_bad_plugin_id	docs/verify/plugin.verify.md
 test_plugin_manifest_rejects_missing_field	docs/verify/plugin.verify.md
+test_plugin_manifest_rejects_non_declarative_when	docs/verify/plugin.verify.md
 test_plugin_manifest_rejects_unknown_permission	docs/verify/plugin.verify.md
 test_plugin_manifest_rejects_unknown_runtime	docs/verify/plugin.verify.md
 test_plugin_permission_denied_without_grant	docs/verify/plugin.verify.md
 test_plugin_skeleton_boots_under_both_backends	docs/verify/plugin.verify.md
+test_plugin_unload_removes_commands	docs/verify/plugin.verify.md
+test_plugin_when_accepts_declarative_predicates	docs/verify/plugin.verify.md
+test_plugin_when_rejects_non_declarative_predicates	docs/verify/plugin.verify.md
+test_preedit_lines_first_available_monotonic	docs/verify/edit.verify.md
+test_preedit_lines_kinsoku_not_at_line_start	docs/verify/edit.verify.md
+test_preedit_lines_wrap_at_content_width	docs/verify/edit.verify.md
 test_prop_length_add_sub_saturate	docs/verify/geom.verify.md
 test_prop_length_from_pt_saturates	docs/verify/geom.verify.md
 test_prop_length_within_ratio_matches_definition	docs/verify/geom.verify.md
@@ -171,6 +190,7 @@ test_robust_canonical_length_bounds	docs/verify/doc.verify.md
 test_robust_canonical_random_input_never_panics	docs/verify/doc.verify.md
 test_robust_version_gate	docs/verify/doc.verify.md
 test_run_split_mixed	docs/verify/font.verify.md
+test_sample_layout_identical_to_pre_change	docs/verify/typeset.verify.md
 test_selection_spans_two_pages	docs/verify/edit.verify.md
 test_selection_text_equals_source	docs/verify/edit.verify.md
 test_selection_text_skips_aggregation_separator	docs/verify/edit.verify.md
@@ -179,6 +199,7 @@ test_shift_click_extends_reverse	docs/verify/edit.verify.md
 test_slide_one_block_per_page	docs/verify/line.verify.md
 test_slide_preset_sizes	docs/verify/line.verify.md
 test_split_at_two_lines_is_allowed_control	docs/verify/page.verify.md
+test_stack_blocks_forwards_to_stack_items	docs/verify/typeset.verify.md
 test_table_span_min_rows	docs/verify/page.verify.md
 test_toc_entries_match_headings_in_order	docs/verify/page.verify.md
 test_toc_page_matches_heading_page	docs/verify/page.verify.md
@@ -186,6 +207,7 @@ test_top_invariants_hold_under_widow_rollback	docs/verify/typeset.verify.md
 test_top_is_page_absolute_in_slide_layout_too	docs/verify/typeset.verify.md
 test_top_is_row_box_top_of_first_line_on_sample	docs/verify/typeset.verify.md
 test_triple_click_selects_whole_block	docs/verify/edit.verify.md
+test_type_to_relayout_latency_measured	docs/verify/edit.verify.md
 test_undo_does_not_merge_across_window_or_nodes	docs/verify/verify.verify.md
 test_undo_memory_is_bounded_per_patch	docs/verify/verify.verify.md
 test_undo_merges_consecutive_keystrokes	docs/verify/verify.verify.md

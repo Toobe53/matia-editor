@@ -5,6 +5,47 @@
 ## [Unreleased]
 
 ### Added
+- **T-E6：IME + 编辑闭环 —— 里程碑"能打字"打通（2026-12-13）**。
+  新增 `matia-core/edit/preedit.rs`（预编辑串按版心宽断行、遵守禁则）与
+  `matia-desktop/editor.rs`（编辑状态机：Tree 真值 + `DocMap` + `Selection` + `UndoStack` +
+  `caret` + 预编辑串）。事件链路：点击 → `hit_test_mapped` → `DocMap::caret_at` → 插入点
+  （D-15 空白吸附）；键盘 Left/Right/Home/End/Shift+方向；**IME**：`Preedit` 画在光标处、
+  `Commit` 插入文本（Preedit 存在时忽略 `Event::Text`，同帧不双计）、`output.ime` 锚定候选窗；
+  一次改动 = 一个 `Patch`（`PatchSource::Human`）+ 一步撤销（Ctrl/Cmd+Z、Shift+Ctrl/Cmd+Z），
+  撤销用 `apply_patch` 回放，**Tree 逐字段回到改前**；改动后全量 `ShellEngine::relayout`
+  （代码注释标好 T-E7 的一行切换点）+ 重光栅化。证据：core `tests/preedit.rs` 3 条 +
+  desktop 28 条（含 `test_ime_commit_roundtrip`、`test_ime_does_not_double_count_text_event`、
+  `test_click_sets_caret_via_hit_test`、端到端无头 `test_app_ime_commit_roundtrip_headless`）；
+  `cargo run -p matia-desktop -- --smoke-test` PASS。性能（debug，A-10 2 页）：一次上屏
+  ≈ **102.8 ms**（编辑器 0.06 ms + 全量重排 12.5 ms + 整页重光栅化 90.3 ms）——这是
+  T-E7 之前的降级路径，正确性优先。**本轮明确未做**：选区高亮绘制、双击/三击/Shift+点击
+  交互接线、Backspace/Delete、Up/Down 视觉行移动、滚动跟随（见报告与 `edit.verify.md`）。
+  产物字节不变（编辑态不进导出）。
+- **T-008：盒的和类型（P3 通道）——表格/图/目录的共同前置（2026-12-13）**。
+  `layout.rs` 新增 `PageItem`（`Page.items`，只增字段）、`Footprint` trait、
+  `BuiltItem`/`FixedBox`/`TableBox` 和类型；`build.rs` 新增 `build_flows`（`build_blocks`
+  内部转调）；`stack.rs` 新增 `stack_items`（`stack_blocks` 内部转调）与 `PageCursor`
+  （`page_empty`/`has_content`/`frag_lines`/`advance_block_tail` 等）。**I2 黄金判据实测**：
+  改前后 `sample.sh` 的 PDF/SVG/HTML 三份 sha256 **逐字节相同**（`a0b20265…`/`294ff18f…`/
+  `53dfe105…`），两份二进制导出产物也相同；`LayoutResult` 规范串摘要
+  `0xafde_d0b8_2943_edd6` 与改前一致。证据：`tests/two_pass_identity.rs` 1 条、
+  `tests/page_fill.rs` 2 条、build/stack 转发与 Footprint 契约单测。
+  已知缺口：`PageItem` 非空时渲染器的 MT-4001 门禁未做（R-11）；`FixedPayload` 的
+  Image/Math 变体延后（等 T-017/T-018）。
+- **T-064 + R-09：插件命令描述符下沉 + 动态命令表（2026-12-13）**。
+  按依赖方向把插件命令/UI 描述符从 `matia-plugin` 下沉到 `matia-presenter`
+  （`plugin_desc.rs`），`matia-plugin` 单向依赖 presenter（`grep matia_plugin presenter/src`
+  = 0）；新增 `presenter/plugin_cmds.rs`：`PluginCommandTable`（注册/卸载/查询/枚举）、
+  命令 id 形状校验、`when` 声明式谓词解析（AST，非 eval；合法 9 例 / 非法 12 例逐个拒绝）、
+  标题 locale 回落链。**内置 230 条命令零污染**：`commands.rs` 0 行改动、
+  `COMMAND_COUNT=230` 不变、内置表与插件表为两张独立表（同指针断言）。
+  证据：presenter 9 单测 + 7 集成、matia-plugin 12 条（原 10 条仍绿）。
+- **文档：前 50 条命令候选表 + ADR-0022 插件 UI 扩展点 + 规格（2026-12-13）**。
+  `docs/dev/command-catalog-50.md`（50 条候选：id/中文标题/双列快捷键/现状；
+  D-08 落地方式与 7 个待确认点）；`docs/adr/0022-plugin-ui-extension.md`（声明式 UI 扩展：
+  插件只交数据、宿主渲染，H4 逐面映射，自绘 UI 留 M2，权限沿用现有 `ui.menu`）；
+  `docs/dev/plugin-ui-extension.md`（菜单/工具栏/主题描述符字段表、校验、权限生命周期、
+  Tier B 限制、16 条待实现测试清单）。
 - **T-E4：选区（跨块/跨页复制与删除）+ 双击分词（2026-12-13）**。
   填 `edit/selection.rs`/`edit/word.rs`：`Selection{anchor,focus}`、`selection_range`、
   `selection_text`、`delete_selection`（只在 `Node.text` 上切片，聚合块的合成 `' '` 跳过）、

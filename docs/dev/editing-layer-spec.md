@@ -1,8 +1,10 @@
 # 编辑层规格（D-07 方案 A：引擎像素缓冲 + 自研 `hit_test`）
 
-> **状态**：规格 + 大部分落地。**2026-12-13 已完成：T-E1（`99f2bb2`）、T-E3（`5007284`）、
-> T-E2（`b698828`）、T-E4（`8d430ed`）、T-E5（`bf097fd`）**；剩 T-E6（IME + 编辑闭环）、
-> T-E7（增量重排）、T-E9（可选门禁），见 §6。
+> **状态**：规格 + 主体落地。**2026-12-13 已完成：T-E1（`99f2bb2`）、T-E3（`5007284`）、
+> T-E2（`b698828`）、T-E4（`8d430ed`）、T-E5（`bf097fd`）、T-E6（`61293b5`）**；剩 T-E7
+> （增量重排）、T-E9（可选门禁）。T-E6 的**已做/未做**边界：能打字+撤销+点击定位已通；
+> 选区高亮、双击/三击/Shift+点击接线、Backspace/Delete、Up/Down 视觉行、滚动跟随**未做**
+> （留下一波，见 `edit.verify.md` 与 T-E6 报告）。
 > **上位决定**：`Matia-开工决策台账.md:150`（D-07 = 方案 A）、验收判据在同文件 `:157`–`:161` 四条。
 > **本文件同时关闭两份"不可派活"的规格缺口**：`product-boundary.md:641`（**S-02** `hit_test` 契约）、
 > `product-boundary.md:643`（**S-04** 增量重排 dirty 契约）。派工前读 §6 的所有权表。
@@ -1152,7 +1154,7 @@ cargo test -p matia-core test_incremental_relayout_under_budget -- --nocapture
 - **上层能不能先用假数据**：不需要（它是叶子）。
 - **估时**：3 人日。
 
-#### T-E6　IME + 编辑闭环（打字 → Patch → 重排 → 重光栅化）
+#### T-E6　IME + 编辑闭环（打字 → Patch → 重排 → 重光栅化）（✅ 已落地 `61293b5`；未覆盖部分下一波）
 
 - **改**：新建 `crates/matia-desktop/src/editor.rs`、`crates/matia-core/src/edit/preedit.rs`；
   改 `app.rs` 画布（约 80 行）、`main.rs`（+1 mod）。
