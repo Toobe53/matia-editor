@@ -15,6 +15,7 @@ gates:
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
 	bash tools/check-code-rules.sh
+	bash tools/fixtures/r3-continuation/run.sh
 	cargo test --workspace
 	bash tools/check-verify-list.sh
 	python3 tools/check-standards.py
