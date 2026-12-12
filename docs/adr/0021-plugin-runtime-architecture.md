@@ -13,10 +13,14 @@
 | **F1** | **numpy 在 PyPI 上没有任何 wasm32-wasi 构建**（2387 个 wheel，平台标签里 `wasm`/`wasi` 均为 0） | 本次实测，`pypi.org/pypi/numpy/json` |
 | **F2** | `wasmi`（纯 Rust WASM 解释器）**交叉编译到 `aarch64-unknown-linux-ohos` 通过**（52.85s） | 本次实测 |
 | **F3** | b1 全书 2363 节点 / 301KB，Python 侧**全量解析 1.92 ms**；而导出一次 3 页 PDF 是 250–260 ms | K2 实测 |
+| **F4** | **`wasmtime` 无法交叉到 ohos**：它的 build script 要编 `src/runtime/vm/helpers.c`，同样死在缺 C 交叉编译器上（与 `harfbuzz_rs` 同一类问题）。**`wasmi` 是纯 Rust，能过** | 本次实测 |
 
 **F1 决定了**：「鸿蒙上能用 numpy」今年做不到——不是工程问题，是生态问题。
 **F2 决定了**：WASM 是鸿蒙上唯一可行的语言运行时载体。
 **F3 决定了**：**解释器的速度根本不是瓶颈**（1.92ms vs 250ms），所以"为了性能选原生"这个理由不成立。
+**F4 决定了**：鸿蒙上的 WASM 运行时**只能是 `wasmi`**（纯 Rust 解释器），
+`wasmtime` 的 AOT 快路径被排除——除非装上 OHOS NDK 再试。
+但因为 F3，这个性能损失不重要：瓶颈在 IPC 粒度与导出，不在解释器。
 
 ## 2. 核心设计：三层解耦，让运行时成为可替换件
 
@@ -143,3 +147,5 @@ harmony  = "reduced"       # 用 matia.compute 代替 numpy 的版本
 2. 若 `wasmi` 在真实插件上的启动时间 **> 500ms**（每次导出重开），则改为**常驻 WASM 实例**
    （预热一次，后续复用）
 3. 若 N1 验出**有可用的 numpy wasm 构建**，则 Tier B 的承诺从"纯 Python"升到"含 numpy"
+4. 若装上 OHOS NDK 后 `wasmtime` 能交叉过去，则 Tier B 可换 AOT 快路径
+   （预期提速 5–10×，但按 F3 判断用户感知不到，属优化不属必需）
