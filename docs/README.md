@@ -15,7 +15,7 @@
 | 看架构图 | [`Matia-架构图.md`](../Matia-架构图.md)（9 张，Mermaid + ASCII） | 360 |
 | 看交付切片与当前状态 | [`docs/dev/architecture-review-2026-12.md`](dev/architecture-review-2026-12.md) | 200 |
 | 看代码规范 | [`Matia-开发规范.md`](../Matia-开发规范.md)（13 组正反例） | 460 |
-| 看所有决策的来龙去脉 | [`Matia-开工决策-12条.md`](../Matia-开工决策-12条.md)（32 条 G/H/I/K/L/M/N） | 170 |
+| 看所有决策的来龙去脉 | [`Matia-开工决策台账.md`](../Matia-开工决策台账.md)（32 条 G/H/I/K/L/M/N） | 170 |
 | **查错误码含义** | 开发文档 §28 + `crates/matia-core/src/error.rs` | — |
 | **查性能上限** | 开发文档 §29 + `crates/matia-core/src/budget.rs` | — |
 | **查某文件的兼容版本** | 开发文档 §30 版本矩阵 | — |

@@ -19,6 +19,7 @@ fn main() -> ExitCode {
         Some("bench-check") => cmd_bench_check(&args[1..]),
         Some("lines") => cmd_lines(&args[1..]),
         Some("typeset") => cmd_typeset(&args[1..]),
+        Some("bench") => cmd_bench(&args[1..]),
         Some("gates") => cmd_gates(),
         Some("--help") | Some("-h") | None => {
             print_help();
@@ -41,6 +42,7 @@ fn print_help() {
     println!("  matia bench-check [measurements.env]      性能绝对阈值门（G8）");
     println!("  matia lines <text.txt> --width <pt> --em <pt>  查看断行结果（KP）");
     println!("  matia typeset <text.txt> --font <otf> [--outdir out]  一次排版 → PDF + HTML + SVG");
+    println!("  matia bench --font <otf> [--size N] [--rounds N]  性能预算实测（G8）");
     println!("  matia gates                               打印 8 道质量门命令");
 }
 
@@ -472,6 +474,116 @@ fn cmd_typeset(args: &[String]) -> ExitCode {
     println!("  {p_html:<28} {:>9} 字节", html.len());
     println!("  {p_svg:<28} {:>9} 字节", svg.len());
     println!("\n三份输出来自**同一次 layout**（同一字形位置），可直接对比。");
+    ExitCode::SUCCESS
+}
+
+/// 性能预算实测（开发文档 §29：预算必须有测点，否则形同虚设）。
+fn cmd_bench(args: &[String]) -> ExitCode {
+    let mut font_path = None;
+    let mut size = 40usize; // 每次测量的块数（≈页数）
+    let mut rounds = 5usize;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--font" => {
+                font_path = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--size" => {
+                size = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(size);
+                i += 2;
+            }
+            "--rounds" => {
+                rounds = args
+                    .get(i + 1)
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(rounds);
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    let Some(fp) = font_path else {
+        eprintln!("用法：matia bench --font <otf> [--size 40] [--rounds 5]");
+        return ExitCode::from(2);
+    };
+    let bytes = match std::fs::read(&fp) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("MT-3001 读不到字体：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let font = match skrifa::FontRef::new(&bytes) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("MT-3001 字体解析失败：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let setup = matia_core::layout::PageSetup::a4_default();
+    // 构造 size 个段落，模拟 100 页量级
+    let para = "二次函数的图像是一条抛物线，顶点决定最值，对称轴决定单调性。这一段用于性能测量，长度接近真实正文。";
+    let blocks: Vec<(matia_core::layout::BlockKind, String)> = (0..size)
+        .map(|k| {
+            if k % 10 == 0 {
+                (
+                    matia_core::layout::BlockKind::Heading1,
+                    format!("第 {} 节 标题", k / 10 + 1),
+                )
+            } else {
+                (matia_core::layout::BlockKind::Paragraph, para.to_string())
+            }
+        })
+        .collect();
+
+    let mut samples = Vec::with_capacity(rounds);
+    for _ in 0..rounds {
+        let t = std::time::Instant::now();
+        let res = matia_core::layout::layout_blocks(&blocks, &font, &setup);
+        samples.push((
+            t.elapsed().as_micros() as u64,
+            res.glyph_count,
+            res.pages.len(),
+        ));
+    }
+    samples.sort_by_key(|s| s.0);
+    let median_us = samples[samples.len() / 2].0;
+    let (_, glyphs, pages) = samples[samples.len() / 2];
+    let total_ms = median_us / 1000;
+
+    // 按页数线性外推到 100 页，与本预算 B1_100P_TOTAL 比较
+    let per_page_ms = total_ms as f64 / pages.max(1) as f64;
+    let proj_100p = (per_page_ms * 100.0) as u64;
+
+    use matia_core::budget::{check, BudgetVerdict, B1_100P_TOTAL, PAGE_LAYOUT};
+    let page_ms = per_page_ms.round() as u64;
+    println!("测量：{pages} 页 / {glyphs} 字形 / 中位耗时 {total_ms} ms（{rounds} 轮）");
+    println!(
+        "  page-layout        实测 {page_ms} ms / 上限 {} ms  {}",
+        PAGE_LAYOUT.limit_ms,
+        if check(PAGE_LAYOUT, page_ms) == BudgetVerdict::Pass {
+            "✅"
+        } else {
+            "❌ 超预算"
+        }
+    );
+    println!(
+        "  b1-100p-total      外推 {proj_100p} ms / 上限 {} ms  {}",
+        B1_100P_TOTAL.limit_ms,
+        if check(B1_100P_TOTAL, proj_100p) == BudgetVerdict::Pass {
+            "✅"
+        } else {
+            "❌ 超预算"
+        }
+    );
+
+    if check(PAGE_LAYOUT, page_ms) == BudgetVerdict::Exceeded
+        || check(B1_100P_TOTAL, proj_100p) == BudgetVerdict::Exceeded
+    {
+        eprintln!("\n超预算属于 bug（开发文档 §29）：不得改阈值了事。");
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 

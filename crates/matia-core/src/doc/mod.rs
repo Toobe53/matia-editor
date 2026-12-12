@@ -3,6 +3,8 @@
 //! 文档模型（.mta 语义树 + 版本迁移）。
 #![deny(missing_docs)]
 
+use crate::error::{Code, MatiaError};
+
 /// 一个文档节点（扁平化存储：父节点用下标表示）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
@@ -58,16 +60,21 @@ impl Tree {
     }
 
     /// 从 `to_canonical` 的输出还原。
-    pub fn from_canonical(s: &str) -> Result<Tree, String> {
+    pub fn from_canonical(s: &str) -> crate::error::Result<Tree> {
         let mut lines = s.lines();
-        let head = lines.next().ok_or("缺少头部")?;
+        let head = lines
+            .next()
+            .ok_or_else(|| MatiaError::new(Code::DocMalformed, "缺少头部"))?;
         let ver: u16 = head
             .strip_prefix("format_version\t")
-            .ok_or("头部格式错误")?
+            .ok_or_else(|| MatiaError::new(Code::DocMalformed, "头部格式错误"))?
             .parse()
-            .map_err(|_| "版本号解析失败")?;
+            .map_err(|_| MatiaError::new(Code::DocMalformed, "版本号解析失败"))?;
         if ver > SUPPORTED_FORMAT {
-            return Err(format!("文档格式版本过高：{ver}"));
+            return Err(MatiaError::new(
+                Code::DocVersionUnsupported,
+                format!("文档格式版本过高：{ver}（本机最高支持 {SUPPORTED_FORMAT}）"),
+            ));
         }
         let mut nodes = Vec::new();
         for line in lines {
@@ -76,25 +83,35 @@ impl Tree {
             }
             let f: Vec<&str> = line.split('\t').collect();
             if f.len() != 4 && f.len() != 5 {
-                return Err(format!("节点行格式错误: {line}"));
+                return Err(MatiaError::new(
+                    Code::DocMalformed,
+                    format!("节点行格式错误: {line}"),
+                ));
             }
             // 严格解析：任何字段不合法都必须报错，不得静默丢数据（开发规范 §3）
             let parent = if f[2] == "-" {
                 None
             } else {
-                Some(
-                    f[2].parse::<usize>()
-                        .map_err(|_| format!("父节点下标非法: {}", f[2]))?,
-                )
+                Some(f[2].parse::<usize>().map_err(|_| {
+                    MatiaError::new(Code::DocMalformed, format!("父节点下标非法: {}", f[2]))
+                })?)
             };
             let unknown = match f[3] {
                 "0" => false,
                 "1" => true,
-                other => return Err(format!("unknown 字段非法: {other}")),
+                other => {
+                    return Err(MatiaError::new(
+                        Code::DocMalformed,
+                        format!("unknown 字段非法: {other}"),
+                    ))
+                }
             };
             if let Some(p) = parent {
                 if p >= nodes.len() {
-                    return Err(format!("父节点下标越界: {p}"));
+                    return Err(MatiaError::new(
+                        Code::DocMalformed,
+                        format!("父节点下标越界: {p}"),
+                    ));
                 }
             }
             // v2 只有 4 列（无 text）；v3 起 5 列

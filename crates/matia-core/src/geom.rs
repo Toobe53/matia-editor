@@ -23,8 +23,11 @@ impl Length {
         Length(milli)
     }
     /// 由毫米构造（1mm ≈ 2.8346pt）。
-    pub const fn from_mm(mm: i32) -> Self {
-        Length(mm * 2835)
+    pub fn from_mm(mm: i32) -> Self {
+        // 精确换算：1mm = 72/25.4 pt = 2.8346456692… pt
+        // 定点实现：milli-pt = mm × 720000 / 254，四舍五入（+127）
+        // 用 2835 近似会让 A4 变成 210.026×297.11mm，印刷不可接受。
+        Length(((mm as i64 * 720_000 + 127) / 254) as i32)
     }
     /// 由 em 的千分值构造：`per_mille=250` 表示 0.25em，`em` 为字号。
     pub const fn from_em_per_mille(em: Length, per_mille: i32) -> Self {
@@ -80,7 +83,8 @@ mod tests {
     #[test]
     fn test_geom_pt_mm_conversion() {
         assert_eq!(Length::from_pt(12), Length::from_milli(12_000));
-        assert_eq!(Length::from_mm(25), Length::from_milli(70_875));
+        // 25mm = 25 × 720000/254 = 70866.14 → 70866 milli-pt（旧近似 70875 偏差 0.009pt）
+        assert_eq!(Length::from_mm(25), Length::from_milli(70_866));
     }
 
     #[test]

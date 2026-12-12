@@ -10,3 +10,9 @@
 - [ ] 字段非法时必须报错而非静默丢数据（test_doc_rejects_malformed_fields）
 - [ ] v2 四列文档必须可读且 text 迁移为空串（test_doc_v2_four_columns_migrates_with_empty_text）
 - [ ] text 含制表符/换行/反斜杠时往返一致（test_doc_v3_text_roundtrip_with_special_chars）
+
+## 契约测试（开发文档 §24，改契约前必须先绿）
+- [ ] 版面参数契约（test_contract_page_setup_fields）
+- [ ] 格式版本范围契约（test_contract_format_version_range）
+- [ ] 断行语义契约（test_contract_break_semantics）
+- [ ] 坐标转换契约（test_contract_page_point）

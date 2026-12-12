@@ -2,7 +2,7 @@
 
 - **日期 / Date**：2026-12-12
 - **状态 / Status**：已接受（Accepted）
-- **关联 / Related**：ADR-0002（定点数）、PRD §10.1、`Matia-开工决策-12条.md` H3
+- **关联 / Related**：ADR-0002（定点数）、PRD §10.1、`Matia-开工决策台账.md` H3
 
 ## 1. 背景 / Context
 
