@@ -12,8 +12,11 @@
 //! 引擎内部的节点下标会随文档编辑抖动（插入节点会重排后面所有下标），
 //! 字符串 id 才是可存档、可跨事务的稳定锚。
 
+pub mod caret;
 pub mod doc_map;
 pub mod hit;
+pub mod selection;
+pub mod word;
 
 use crate::geom::Length;
 use crate::layout::LayoutResult;

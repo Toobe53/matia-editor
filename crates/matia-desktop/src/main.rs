@@ -22,6 +22,7 @@
 // 公开面（本 crate 的公开面就是命令行）。
 
 mod app;
+mod edit_view;
 mod engine;
 mod headless;
 mod mtafile;
