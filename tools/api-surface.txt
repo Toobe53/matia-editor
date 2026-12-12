@@ -33,6 +33,8 @@ matia-core/doc/mod.rs	from_canonical	契约
 matia-core/doc/mod.rs	is_default	非契约
 matia-core/doc/mod.rs	is_readable	契约
 matia-core/doc/mod.rs	to_canonical	契约
+matia-core/edit/caret.rs	caret_blink_visible	非契约
+matia-core/edit/caret.rs	caret_rect	非契约
 matia-core/edit/doc_map.rs	block	非契约
 matia-core/edit/doc_map.rs	block_byte	非契约
 matia-core/edit/doc_map.rs	build	非契约
@@ -229,6 +231,11 @@ matia-desktop/app.rs	new	非契约
 matia-desktop/app.rs	regions_drawn	非契约
 matia-desktop/app.rs	request_window_screenshot	非契约
 matia-desktop/app.rs	status_text	非契约
+matia-desktop/edit_view.rs	canvas_to_screen	非契约
+matia-desktop/edit_view.rs	draw_caret	非契约
+matia-desktop/edit_view.rs	next_blink_wait_ms	非契约
+matia-desktop/edit_view.rs	rect_px	非契约
+matia-desktop/edit_view.rs	screen_to_canvas	非契约
 matia-desktop/engine.rs	doc	非契约
 matia-desktop/engine.rs	draft	非契约
 matia-desktop/engine.rs	draft_mut	非契约
