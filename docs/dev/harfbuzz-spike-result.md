@@ -48,11 +48,20 @@ release 重建 `matia-core` 并重链全部下游 = **62.9 s**（debug 首次跑
 ADR-0018 写的是"优先 `harfbuzz_rs`，若构建/分发受限则退 `harfrust`"。spike 的判定是
 **推翻条件已经命中**，理由按权重排序：
 
-1. **鸿蒙交叉编译是硬阻塞。** `harfbuzz-sys` 走 `cc` 现场编 C++；`aarch64-unknown-linux-ohos`
-   的交叉 C++ 工具链本机不存在（`rustup target list --installed` 里有该 target，但只有 Rust
-   编译器，没有 `ohos` 的 clang/libc++ sysroot）。ADR-0018 的推翻条件第一行就是这一条。
-   第 2 候选 `harfrust` 是纯 Rust，`cargo build --target aarch64-unknown-linux-ohos` 只受
-   Rust 工具链本身约束。
+1. **鸿蒙交叉编译是硬阻塞——已实测，不是推论。** 两个候选各跑一次
+   `cargo check --target aarch64-unknown-linux-ohos`（`RUSTUP_TOOLCHAIN=1.92.0`）：
+
+   - `harfbuzz_rs 3.0.1`：**失败**。`harfbuzz-sys` 的 build.rs 用 `cc` 现场编 C++，
+     交叉编译必然撞在缺 OHOS sysroot 上：
+     ```
+     cargo:warning=.../clang/17/include/inttypes.h:24:15: fatal error: 'inttypes.h' file not found
+     error occurred in cc-rs: ... "c++" ... "--target=aarch64-unknown-linux-ohos" ...
+                         "-c" "harfbuzz/src/harfbuzz.cc"
+     ```
+   - `harfrust 0.16.2`（**整个 `matia-core`**）：**通过**，
+     `Finished dev profile ... in 11.41s`（read-fonts / skrifa / harfrust / matia-core 全部 check 通过）。
+
+   ADR-0018 §"推翻条件"第一行就是这一条，判定命中。
 2. **不引入第二套字体解析栈。** `harfrust 0.16.2` 依赖 `read-fonts ^0.47` —— 与本 crate
    已钉的 `read-fonts 0.47` / `skrifa 0.50` **同一份**（`cargo tree` 里 read-fonts 只出现一次）。
    `harfbuzz_rs` 和 `rustybuzz` 都会带进第二套（前者 C++ 自己解析，后者 `ttf-parser`）。
