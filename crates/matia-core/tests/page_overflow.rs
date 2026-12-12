@@ -357,3 +357,131 @@ fn test_normal_document_unaffected() {
         "新旧入口的字形数必须一致"
     );
 }
+
+/// 5) **T-009 撤回额度用尽 → 硬切兜底**：病态输入必须**仍能成功排版**，且内容一行不丢。
+///
+/// ## 构造（几何可独立复算）
+///
+/// - 版心高 = 正文首行的**行底** → 每页容量恰 **1 行**（`capacity == 1`，闸 1 不触发）；
+/// - 正文 = 4 行（用大页面独立测出行数，不写死）；
+/// - `para_split_allowed(4, 2, 2, 2) == true`：4 行块**可以**合法切成 2+2 —— 所以这条输入
+///   不是 TD-23 那种"孤寡行无解"的形状，它只是几何病态：每页 1 行时，孤寡行的首次断点
+///   要求 `at ≥ 2`、末次断点要求 `total−at ≥ 2`，两次断点之间的页必然"退无可退"。
+///
+/// ## 旧行为 vs T-009
+///
+/// 旧实现：第 1 页放 1 行 → 溢出 → 孤寡行撤回（整块下推）→ 新页重复同一决策 →
+/// 靠闸 2（`2·total+2` 次换页）报 `MT-2002`，**整篇排版失败**（页面全丢）。
+/// T-009：撤回额度（每块 1 次）在第 1 页用尽；第 2 次撞上时改走**硬切**：本页已放的行
+/// 全部收下、换页继续放剩下的行。分页决策是有限步的（撤回 ≤ 1 次/块 + 硬切后每页至少
+/// 前进 1 行），所以必然返回。
+///
+/// ## 断言（三条）
+///
+/// 1. **返回且成功**（不挂死、不整篇报错）——牌面上看"排版成功"就是 T-009 要的行为：
+///    额度用尽的病态输入不该把整篇文档变成空结果；
+/// 2. **内容不丢失**：总行数 == 独立测出的行数、字形数 == 源字符数、按页序拼回的字形
+///    序列与源文本逐字相同（硬切只挪分页点，不许丢/重行）；
+/// 3. **硬切生效的可机检签名**：被切开的块**所有**片段都只有 1 行。正常路径（孤寡行
+///    撤回）不可能产出这种形状（它会为保住阈值而整块下推，然后报 MT-2002），所以这条
+///    形状只可能来自硬切兜底。
+///
+/// 注：MT-2003 在这里**不是**可取信号——`Code::LayoutBlockOverflow` 是 `Err`，一旦返回
+/// 它，`LayoutResult`（页面/内容）就没了，与"仍成功 + 内容守恒"矛盾；而给 `LayoutResult`
+/// 加诊断字段会破坏其它 owner 的测试文件里对它的结构体字面量构造（T-009 写域不含）。
+/// 详见 T-009 报告的"偏离规格"第 2 条。
+#[test]
+fn test_retreat_budget_exhaustion_hard_cuts() {
+    let Some(bytes) = load_font() else { return };
+    let Ok(font) = FontRef::new(&bytes) else {
+        return;
+    };
+
+    let a4 = PageSetup::a4_default();
+    // 版心 = 首行行底：容量恰好 1 行（再矮 1 毫点就是 capacity 0 的闸 1 档了）。
+    let setup = setup_with_content(first_line_bottom(&a4, &font));
+    assert_eq!(setup.validate(), Ok(()), "前提：一页一行的版式本身合法");
+    assert_eq!(
+        capacity(&setup, &font),
+        1,
+        "前提：这一档的每页容量必须是 1 行"
+    );
+
+    // 4 行的正文（行数由大页面独立测出，不写死字形数）。
+    let text = "排".repeat(150);
+    let n = total_lines(&setup, &font, &text);
+    assert_eq!(n, 4, "前提：15 字 × 10 行/页 的文本应断成 4 行（实测 {n}）");
+    assert!(
+        matia_core::page::para_split_allowed(n, 2, WIDOW, ORPHAN),
+        "前提：4 行块在阈值 2/2 下**可以**合法切成 2+2（不是 TD-23 的无解形状）"
+    );
+
+    let started = Instant::now();
+    let res = Flow
+        .layout_flow(&blocks_of(&text), &font, &setup)
+        .unwrap_or_else(|e| {
+            panic!("额度耗尽应走硬切兜底并成功排版，实际返回 {e}（旧实现的闸 2 行为）")
+        });
+    let elapsed = started.elapsed();
+    assert!(elapsed < BUDGET, "硬切兜底必须快速返回（实测 {elapsed:?}）");
+
+    // ---- 内容守恒：一行不丢、一字不重 ----
+    let lines: usize = res
+        .pages
+        .iter()
+        .flat_map(|p| &p.blocks)
+        .map(|b| b.lines.len())
+        .sum();
+    assert_eq!(lines, n, "硬切只挪分页点，总行数必须等于 pass 1 的行数");
+    assert_eq!(
+        res.glyph_count,
+        text.chars().count(),
+        "字形总数必须等于源字符数（硬切不许吞字）"
+    );
+    let mut got = String::new();
+    for page in &res.pages {
+        for block in &page.blocks {
+            for line in &block.lines {
+                for g in &line.glyphs {
+                    got.push(g.ch);
+                }
+            }
+        }
+    }
+    assert_eq!(got, text, "按页序拼回的字形序列必须与源文本逐字相同");
+
+    // ---- 硬切生效的可机检签名 ----
+    // 收集每个块的片段行数（按页序）。单块文档：块被切成 4 个片段、每片 1 行。
+    let mut fragments: Vec<usize> = Vec::new();
+    for page in &res.pages {
+        for block in &page.blocks {
+            fragments.push(block.lines.len());
+        }
+    }
+    assert!(
+        fragments.len() > 1,
+        "4 行 / 每页 1 行的输入必须跨页（实际页数 {}）",
+        res.pages.len()
+    );
+    assert!(
+        fragments.iter().all(|n| *n < WIDOW.min(ORPHAN)),
+        "硬切签名：被切开的块的所有片段都只有 1 行（正常孤寡行撤回会整块下推并报 MT-2002，\
+         产不出这种形状）；实际片段行数 {fragments:?}"
+    );
+    // 反空转：这条输入若"根本没切块"（整块一页）就不是硬切。
+    let per_page: Vec<usize> = res
+        .pages
+        .iter()
+        .map(|p| p.blocks.iter().map(|b| b.lines.len()).sum())
+        .collect();
+    assert!(
+        res.pages.len() >= 2 && res.pages.len() <= n,
+        "每页容量 1 行 → 4 行内容应落在 2..=4 页内（实际 {} 页，每页行数 {per_page:?}）",
+        res.pages.len()
+    );
+    println!(
+        "[T-009] 额度耗尽硬切：{} 页 / {} 行 / 耗时 {elapsed:?}",
+        res.pages.len(),
+        lines
+    );
+}

@@ -30,7 +30,7 @@ use crate::page::{self, Grid};
 use super::build::{BreakToLine, BuiltBlock, KindMetrics};
 use super::{
     first_baseline, Block, BlockId, BlockKind, BuiltItem, FixedBox, FixedPayload, Footprint, Line,
-    Page, PageCursor, PageItem, PageSetup, TableBox, TableSlice,
+    Page, PageCursor, PageItem, PageMark, PageSetup, RetreatBudget, TableBox, TableSlice,
 };
 
 // TD-01a：孤寡行阈值。模板规格未定，先写死 2/2——**不改 `PageSetup`**
@@ -125,22 +125,29 @@ struct Placement {
 
 /// 阶段 A：算出每一行的落点。**不动任何字形数据**。
 ///
-/// # 为什么这个循环需要两道熔断（TD-23，2026-12-12 P0 死循环）
+/// # 终止性（TD-23 / E-6）：T-009 起是**结构保证**，不是补丁
 ///
-/// 换页分支里的"孤寡行回退"允许把 `bi` 一路退到片段起点，于是存在这样的状态：
-/// 回退之后 `bi`/`frag_lines`/`cursor_y`/`page_has_block` 与上一轮**逐位相同**，
-/// 只有 `fragment` 变了。下一轮必然把同样的行再放一遍、再撞同样的溢出、再退到同样的位置
-/// ——**零进展的无限换页**。release 下 `fragment`（u16）静默回绕 → 进程挂死；
-/// debug 下先 `attempt to add with overflow` panic（`fragment += 1`）。
+/// 换页分支里的"孤寡行回退"允许把 `bi` 退回片段起点，于是存在这样的状态：回退之后
+/// `bi`/`frag_lines`/`cursor_y`/`has_content` 与上一轮**逐位相同**，只有 `fragment` 变了。
+/// 下一轮必然把同样的行再放一遍、再撞同样的溢出、再退到同样的位置——**零进展的无限换页**。
+/// release 下 `fragment`（u16）静默回绕 → 进程挂死。
 ///
-/// 两道闸分别挡住两种"零进展"来源：
-/// 1. **容量为 0**（[`lines_per_page`]）：版心高度连一行的行底都装不下。循环里
-///    `page_empty` 的豁免会把这唯一一行硬放上去（那是为了不出空页），第二行必然溢出，
-///    而回退只能退到 0 → 死循环。这里在**进循环前**就拒绝，一次都不进。
-/// 2. **换页次数上限**：容量 ≥ 1 但仍退不到可接受断点时（典型：3 行段落、
-///    版心只放得下 2 行、`para_split_allowed(3, at, 2, 2)` 对任意 `at` 都false），
-///    同样零进展。合法的换页一定让 `bi` 前进（或紧接着放下一行），所以一个
-///    `total` 行的块换页不会超过 `total + 1` 次；给到 `2·total + 2` 仍超限即证明卡死。
+/// T-009 把"回退"从散落的四条赋值改成**事务**（[`PageMark`] 五项快照 → 整块恢复），
+/// 并用 [`RetreatBudget`] 给每个块**一次**撤回额度，于是分页决策只有三条出口：
+///
+/// 1. 断点合法 → 正常换页（不撤回，额度重置）；
+/// 2. 断点不合法且额度还在 → 打 `PageMark` → 断点前移 → **五项全还** → 换页重试；
+/// 3. 额度用尽 → **硬切兜底**：本页已落进计划的行全部收下、换页继续放剩下的行（不撤回）。
+///    若该块**根本没有任何合法断点且高于一整页**，硬切也切不出合法片段（3 行块 / 2 行容量
+///    只能切 2+1 或 1+2，必留 1 行片段），此时按既有契约报 `MT-2002`，文案逐字沿用 TD-23。
+///
+/// 两道既有熔断保留为**第二道防线**（额度逻辑失效时的最后保险，不是主判据）：
+/// 1. [`lines_per_page`]：容量为 0（版心连一行的行底都装不下）时进循环前就拒绝；
+/// 2. 换页次数上限 `2·total + 2`：任何合法换页都让 `bi` 前进，超限即证明零进展。
+///
+/// 终止上界：每块撤回 ≤ `RETREAT_BUDGET_PER_BLOCK`（= 1）次；每次硬切后换页，新页至少落下
+/// 一行（容量 ≥ 1 由闸 1 保证）→ 总循环步数 ≤ `O(总行数 + 换页次数)`，不可能退化到
+/// 旧实现的最多 65536 轮。
 fn plan_placements(items: &[BuiltItem], setup: &PageSetup, grid: Grid) -> Result<Vec<Placement>> {
     let content_height = setup.content_height();
     let mut plan: Vec<Placement> = Vec::new();
@@ -161,6 +168,8 @@ fn plan_placements(items: &[BuiltItem], setup: &PageSetup, grid: Grid) -> Result
         // 原实现把 `fragment`/`frag_lines` 声明在块循环内（每块从 0 起算）；
         // 这里显式建模同一条语义，页级状态（`used`/`has_content`）跨块保留。
         pc.begin_block();
+        // T-009：撤回额度是**块级**状态（跨页累计，正常换页时由分页循环重置）。
+        let mut retreat = RetreatBudget::new();
         let m = b.metrics;
         // 段前距（D-11 的 `props.space_before`；0 = v3 行为）。
         // 页首不叠加：换页后 `cursor_y == 0`，此时段前距会被版心顶部吃掉——
@@ -196,11 +205,11 @@ fn plan_placements(items: &[BuiltItem], setup: &PageSetup, grid: Grid) -> Result
         let mut frag_start = 0usize;
         let mut bi = 0usize;
         while bi < total {
-            // **先判后放**：这一行放进来会超出版心时，先换页。
+            // **先判后放**：这一行放进来会超出版心时，先做分页决策。
             // 判据用 T2 的"行底"（基线 + descent），不用行框顶 + 名义行高。
             let baseline = grid.snap_up(first_baseline(pc.used, m.pitch, m.ascent, m.descent));
-            if baseline + m.descent > content_height && !pc.page_empty() {
-                // ---- 闸 2：换页必须推进，否则证明零进展 → MT-2002 ----
+            if pc.overflows(baseline + m.descent, content_height) {
+                // ---- 闸 2（第二道防线）：换页次数上限 ----
                 breaks += 1;
                 if breaks > max_breaks {
                     return Err(MatiaError::new(
@@ -219,30 +228,76 @@ fn plan_placements(items: &[BuiltItem], setup: &PageSetup, grid: Grid) -> Result
                 // （零行为变化是**结构性**的）；等号将来破了，它给的仍是真实行数——
                 // 判据不会判在错的行上，也不需要在 release 下降级成错误码。
                 let split = b.break_to_line.split_point(bi);
+                if page::para_split_allowed(total, split, WIDOW_LINES, ORPHAN_LINES) {
+                    // ---- 出口 1：合法断点，正常换页。不撤回、不消耗额度，
+                    // 新页重新获得一次额度（§2.5 规则 1 的块级实现）。
+                    pc.open_page();
+                    retreat.reset();
+                    at_page_start = true;
+                    frag_start = bi;
+                    continue;
+                }
+                // ---- 断点不合法：事务化撤回（额度内）或硬切兜底（额度用尽）----
+                // 快照必须在任何截断之前打：五项里的 `plan_len` 就是"截回哪里"。
+                let mark = PageMark::new(&pc, plan.len(), frag_start, bi);
                 // 不满足阈值就把断点**前移**：撤回的行重新排到下一页；撤到一行不剩时，
                 // 效果就是「整块推下页」——这正是孤行/寡行的标准处置。
-                if !page::para_split_allowed(total, split, WIDOW_LINES, ORPHAN_LINES) {
-                    // 断点**只能在本片段内前移**：片段之前的行早就落在前几页上了，
-                    // 把它们一起回退会重复排版（实测：样张文本层少 107 字、保真 97.8%）。
-                    let mut at = split;
-                    while at > frag_start
-                        && !page::para_split_allowed(total, at, WIDOW_LINES, ORPHAN_LINES)
-                    {
-                        at -= 1;
+                // 断点**只能在本片段内前移**：片段之前的行早就落在前几页上了，
+                // 把它们一起回退会重复排版（实测：样张文本层少 107 字、保真 97.8%）。
+                let mut at = split;
+                while at > frag_start
+                    && !page::para_split_allowed(total, at, WIDOW_LINES, ORPHAN_LINES)
+                {
+                    // 额度用尽就不再往下找：再退只会重复同一裁决（零进展）。
+                    if retreat.exhausted() {
+                        break;
                     }
-                    // 撤回的行不丢数据，只从"计划"里摘掉；换页后按原顺序重放。
-                    // （旧实现是 `block.lines.pop()`：一行只被排一次，所以摘掉的行数
-                    //   就等于 `bi - at`；`min` 只是防御。）
-                    let back = (bi - at).min(pc.frag_lines);
-                    plan.truncate(plan.len() - back);
-                    pc.frag_lines -= back;
-                    bi = at;
+                    at -= 1;
                 }
-                // 旧片段由阶段 B 收进旧页；新页是空的（游标回版心顶、片段号 +1）
+                if at < bi && retreat.try_spend() {
+                    // ---- 出口 2：事务化撤回。**五项全还**，再把本片段尾部退到 `at` ----
+                    // 少还一项就是 TD-23 的"半回滚"：`plan` 截了、`frag_lines` 减了，
+                    // 但游标没退 → 下一轮同样溢出、同样回退 → 零进展。
+                    mark.restore(&mut plan, &mut pc, &mut frag_start, &mut bi);
+                    // 撤回的行不丢数据，只从"计划"里摘掉；换页后按原顺序重放。
+                    // `bi - at` 一定 ≤ 本页片段行数（`at >= frag_start` 是回退下界）。
+                    let back = bi - at;
+                    debug_assert!(
+                        back <= pc.frag_lines,
+                        "撤回行数不得超过本页片段行数（at 必须 ≥ frag_start）"
+                    );
+                    // `min` 在 release 下只是防御；`withdraw_lines` 内部另有 debug 断言。
+                    let back = back.min(pc.frag_lines);
+                    // 计划截断 + 片段记账必须**成对**（§2.5 里 plan 与 pc 是同一笔账）。
+                    plan.truncate(mark.plan_len - back);
+                    pc.withdraw_lines(back);
+                    bi = at;
+                    // 后继 (a)：换页（"留本页"的后继 (b) 属 T-016 注区，本轮不做）。
+                    pc.open_page();
+                    at_page_start = true;
+                    frag_start = bi;
+                    continue;
+                }
+                // ---- 出口 3：硬切兜底（额度用尽 / 已到片段起点退不动）----
+                // 先判"能不能硬切"：块没有任何合法断点、又高于一整页时，任何切片都必然
+                // 违反孤寡行（3 行块 / 2 行容量只能 2+1 或 1+2），按既有契约报 MT-2002。
+                // 文案逐字沿用 TD-23（`tests/page_overflow.rs` 钉着两个数字与阈值）。
+                if !has_legal_split(total) && total > capacity {
+                    return Err(MatiaError::new(
+                        Code::LayoutPageTooShort,
+                        format!(
+                            "分页零进展：{total} 行，版心高 {} 毫点只能放 {capacity} 行，\
+                             孤寡行阈值 {ORPHAN_LINES}/{WIDOW_LINES} 找不到可用断点",
+                            content_height.milli()
+                        ),
+                    ));
+                }
+                // 按"能放下的行数"硬切：本页已落进计划的行**全部收下**（不撤回），
+                // 换页后从 `bi` 继续。与正常换页的唯一差别是：断点不合法也照切。
+                // 新页是空的且容量 ≥ 1（闸 1）→ 下一轮至少落一行 → 必然前进。
                 pc.open_page();
                 at_page_start = true;
                 frag_start = bi;
-                // 回循环顶部：用新页的游标重新判本行
                 continue;
             }
             debug_assert!(
@@ -270,9 +325,10 @@ fn plan_placements(items: &[BuiltItem], setup: &PageSetup, grid: Grid) -> Result
             pc.place_line(baseline + m.descent);
             bi += 1;
         }
-        if pc.frag_lines > 0 {
+        if pc.has_fragment_lines() {
             // 片段在块末收进当前页（`place_line` 已把 `has_content` 置真）
             // 段后距 = 一整行行距（v3 的硬编码行为）+ `props.space_after`（v4，默认 0）
+            // T-011 会把它换成 `grid.pitch * m.space_rows`（本轮**不做**，见 T-009 报告）。
             pc.advance_block_tail(setup.line_height(m.size) + b.space_after);
         }
     }
@@ -307,6 +363,16 @@ fn lines_per_page(m: KindMetrics, grid: Grid, content_height: Length) -> usize {
     1 + ((content_height - first_bottom).milli() / step.milli()) as usize
 }
 
+/// `total` 行的块是否存在**任何**合法断点（两侧都满足孤寡行阈值）。
+///
+/// 只用于硬切兜底前的"能不能切"判定：没有任何合法断点的块（在阈值 2/2 下即
+/// `total <= 3`）如果还高于一整页，任何切片都必然留下 1 行片段——那是排版事故而不是
+/// 分页结果，此时按既有契约报 `MT-2002`（TD-23 的 3 行块 / 2 行容量就是这个形状）。
+fn has_legal_split(total: usize) -> bool {
+    // `para_split_allowed` 对 `at == 0` / `at >= total` 恒为假，这里从 1 扫到 total-1。
+    (1..total).any(|at| page::para_split_allowed(total, at, WIDOW_LINES, ORPHAN_LINES))
+}
+
 /// 阶段 B：按计划把行搬进 `Page`，每行只搬一次（不 clone）。
 ///
 /// 本轮 `items` 里只有行盒（`plan_placements` 已拒绝其他变体），所以这里把行盒的
@@ -330,12 +396,19 @@ fn materialize(items: Vec<BuiltItem>, plan: Vec<Placement>, grid: Grid) -> (Vec<
     for p in plan {
         if p.page_break {
             close_fragment(&mut current, &mut frag);
-            pages.push(current);
-            current = Page {
-                blocks: Vec::new(),
-                grid,
-                items: Vec::new(),
-            };
+            // 换页点必须真的"有内容可换"才落页：孤寡行撤回把整片段退回后，计划里可能出现
+            // "前一个换页点之后一行都没落"的连续换页标记——此时 `current` 是空页。
+            // 空页是 §2.3 验收 a 明确禁止的产物（唯一例外是强制分页），所以这里跳过它，
+            // 而不是把一张白纸塞进 `LayoutResult`。T-009 的硬切兜底会放大这种连续换页
+            // （撤回/硬切都发生在"本页一行未落"的时刻），故一并在此收口。
+            if !current.blocks.is_empty() || !current.items.is_empty() {
+                pages.push(current);
+                current = Page {
+                    blocks: Vec::new(),
+                    grid,
+                    items: Vec::new(),
+                };
+            }
         }
         let need_new = match &frag {
             Some(f) => f.id != p.id || f.fragment != p.fragment,
