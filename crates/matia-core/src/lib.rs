@@ -7,6 +7,7 @@
 #![deny(missing_docs)]
 
 pub mod budget;
+pub mod compute;
 pub mod container;
 pub mod doc;
 pub mod edit;
