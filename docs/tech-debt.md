@@ -346,3 +346,21 @@ ToUnicode 少还原一个 `—`（样张 5 处 = 5 个字符）。
 
 **修法**：`render/pdf_text.rs` 支持"一字形 → 多字符"的 ToUnicode 映射。
 `make gates` 与 `sample.sh` 默认口径不受影响（保真默认只警告），但 `STRICT_TEXT=1` 会红。
+
+## TD-26（✅ 已修复并验证，2026-12-12，我引入的）
+
+**`scripts/precommit.sh` 的退出码被尾部函数定义吃掉 → 预提交守卫只打印不拦人。**
+
+我加门禁互斥锁时，把 `matia_gate_lock`/`matia_gate_unlock` 两个函数**追加在 `case` 分发之后**。
+`cmd_hook` 里的 `return 1` 之后，脚本继续执行两个函数定义，而**函数定义本身返回 0**
+→ 脚本最终退出码恒为 0 → `git commit` 与 `autocommit.sh` 全都放行。
+
+**影响面**（Q1 报告）：`rustfmt --check` / python 语法 / `bash -n` / R9 变量吞噬 / F3 跨域混装，
+**全部五类检查都只是打印**，从未真正拦住任何提交。持续时间：从加锁那次提交到我修复。
+
+**修复**：① 分发处改成 `cmd_hook; exit $?`；② 把锁函数移到 `case` 之前（定义先于使用）。
+**负控制**：造未格式化的 `.rs` → `precommit exit=1` ✅、`git commit exit=1` ✅；
+干净暂存 → `exit=0` ✅。
+
+**教训**：shell 脚本的退出码是**最后一个命令**的退出码。凡在 `case`/`exec` 之后追加代码，
+必须显式 `exit $?`。这条已加进 `UNATTENDED-PROTOCOL` 的反面教材。

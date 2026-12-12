@@ -211,14 +211,6 @@ HOOK
   note "临时跳过：git commit --no-verify"
 }
 
-case "${1:-}" in
-  --install) cmd_install ;;
-  --hook|'') cmd_hook ;;
-  *)
-    sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'
-    exit 2 ;;
-esac
-
 # ---------------------------------------------------------------- 门禁互斥锁
 # 负控制夹具会往 crates/ 里注入探针文件，这段时间里**任何其他进程**跑
 # check-code-rules 都会看到探针而假红（J2 与 lead 都实测撞到过）。
@@ -243,3 +235,11 @@ matia_gate_unlock() {
   [ "${MATIA_GATE_LOCK_HELD:-0}" = 1 ] && rmdir "$lockfile.d" 2>/dev/null
   MATIA_GATE_LOCK_HELD=0
 }
+
+case "${1:-}" in
+  --install) cmd_install; exit $? ;;
+  --hook|'') cmd_hook; exit $? ;;   # 必须显式 exit：文件尾部还有函数定义，它们返回 0 会吃掉失败码
+  *)
+    sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2 ;;
+esac
