@@ -15,8 +15,8 @@
 # 注意：从本表消失（降级 pub(crate)/删除）不算红，只打提示——因为 §32 R1 的收窄
 #       工作（docs/dev/api-narrowing-plan.md S2–S8）正在把 pub fn 一批批降级。
 #
-# 条目数：123（其中契约 42，非契约 81）
-# 按 crate：matia-cli 3 / matia-core 95 / matia-ffi 7 / matia-i18n 2 / matia-presenter 16
+# 条目数：136（其中契约 49，非契约 87）
+# 按 crate：matia-cli 3 / matia-core 101 / matia-ffi 14 / matia-i18n 2 / matia-presenter 16
 matia-cli/pdfwrite.rs	one_page_pdf	非契约
 matia-cli/pdfwrite.rs	sanitize_ascii	非契约
 matia-cli/zipread.rs	read_entry	非契约
@@ -89,6 +89,12 @@ matia-core/page/mod.rs	paginate	非契约
 matia-core/page/mod.rs	para_split_allowed	非契约
 matia-core/page/mod.rs	snap_up	非契约
 matia-core/page/mod.rs	table_split_allowed	非契约
+matia-core/raster.rs	ink_pixels	非契约
+matia-core/raster.rs	layout	非契约
+matia-core/raster.rs	new	非契约
+matia-core/raster.rs	page_to_px	非契约
+matia-core/raster.rs	rasterize	非契约
+matia-core/raster.rs	to_rgba8	非契约
 matia-core/render/html.rs	to_single_html	非契约
 matia-core/render/pdf.rs	layout_to_pdf	非契约
 matia-core/render/pdf_text.rs	bank_count	非契约
@@ -116,11 +122,18 @@ matia-core/verify/mod.rs	citation_ids_from_node_ids	非契约
 matia-core/verify/mod.rs	rule_heading_style	非契约
 matia-core/verify/mod.rs	rule_ref_order	非契约
 matia-ffi/lib.rs	matia_acquire_frame	契约
+matia-ffi/lib.rs	matia_doc_len	契约
 matia-ffi/lib.rs	matia_free	契约
+matia-ffi/lib.rs	matia_last_error	契约
 matia-ffi/lib.rs	matia_layout	契约
 matia-ffi/lib.rs	matia_open	契约
+matia-ffi/lib.rs	matia_open_font	契约
+matia-ffi/lib.rs	matia_page_count	契约
+matia-ffi/lib.rs	matia_page_size_px	契约
 matia-ffi/lib.rs	matia_present	契约
 matia-ffi/lib.rs	matia_release_frame	契约
+matia-ffi/lib.rs	matia_set_font	契约
+matia-ffi/lib.rs	matia_set_page	契约
 matia-ffi/lib.rs	matia_version	契约
 matia-i18n/lib.rs	is_rtl	非契约
 matia-i18n/lib.rs	t	非契约

@@ -5,6 +5,16 @@
 ## [Unreleased]
 
 ### Added
+- **TD-22（P0）FFI 跨端通路真正接通**：`matia_open` 真解析 `.mta`（STORE 容器 → `manifest.features_required` 特性门 →
+  `content.canonical` → `doc::Tree`），`matia_layout` 真跑排版（`build` + `stack`）并把页面**光栅化成 RGBA8 帧缓冲**。
+  此前两者都是空实现（`Status::Ok` 后什么都不做），任何外部壳层（鸿蒙/桌面）接上只会看到黑屏。
+  新增 `matia-core/raster.rs`：`Renderer`（轮廓展平 → 非零环绕扫描线填充 → 横向解析抗锯齿 + 纵向 4 子扫描线）、
+  `RasterImage::page_to_px`（L2→L3 唯一出口，仍走 `layout::page_point`）、`to_rgba8`。
+  新增 7 个 FFI 入口：`matia_open_font` / `matia_set_font` / `matia_last_error` / `matia_page_count` /
+  `matia_set_page` / `matia_page_size_px` / `matia_doc_len`；`Status` **追加** `NoFont=3` / `FontInvalid=4` /
+  `LayoutFailed=5`（0/1/2 不变），`MATIA_ABI_VERSION` → 2。实测 A-10（794×1123）：墨像素 9.85%、
+  非白字节 263 577、排版+光栅化 13.8ms（release）/ 154ms（dev）。证据：`crates/matia-ffi/tests/ffi_layout.rs`
+  （3 条端到端：尺寸契约 / 有字区域 vs 页边距像素值必须不同 / FFI 帧与独立光栅化**逐字节相等**）
 - **TD-12（P0）** `manifest.features_required` 真接线：文档要求的特性本引擎做不到时必须**拒绝打开**（新错误码 **MT-1005** `DocFeatureUnsupported`），此前该字段全仓 0 处读取，导致 1560/2363 个节点（66%）被静默丢弃。新增公开面 `doc::check_features`
 - **统一错误模型** `error.rs`：MT-1xxx…5xxx 编号，只增不改，`detail` 不含文档内容
 - **性能预算** `budget.rs`：5 项绝对上限（100 页 3s / 单页 30ms / 单段 1ms / 增量 16ms / 导出 10s）

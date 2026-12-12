@@ -16,6 +16,7 @@ pub mod layout;
 pub mod line;
 pub mod outline;
 pub mod page;
+pub mod raster;
 pub mod render;
 pub mod verify;
 

@@ -1,0 +1,867 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Matia Authors
+//! 光栅化：`LayoutResult` → 8bit 墨覆盖率 → RGBA8 帧缓冲（FFI/壳层的最后一步）。
+//!
+//! # 为什么这一层必须存在
+//!
+//! PDF/SVG/HTML 三个导出器都能"自己画"，但**跨端壳层（鸿蒙/桌面）只能拿一块像素**。
+//! 没有这一层，`matia_layout` 交了 `LayoutResult` 也没人能把它变成可见的墨——
+//! 帧缓冲永远是全零，外部接上就是黑屏（TD-22）。
+//!
+//! # 坐标（`docs/dev/coordinate-contract.md`）
+//!
+//! 本模块是 **L3 设备坐标**的落点：
+//!
+//! ```text
+//! L1 排版坐标（版心左上、y 向下、1/1000pt 定点）  ← layout
+//!   ↓ layout::page_point()          ← 唯一允许的换算入口
+//! L2 页面坐标（纸张左上、y 向下、pt）
+//!   ↓ × scale + origin               ← 本模块（只缩放/平移，不翻页）
+//! L3 像素坐标（画布左上、y 向下、px）
+//! ```
+//!
+//! 两个容易混淆的 y：
+//! - **轮廓** `outline::PathCmd` 的 y **向上**（字体坐标，原点在基线左端）；
+//!   落点时取 `baseline_px − y_pt × scale`，这是"相对基线的偏移取反"，不是翻页；
+//! - **页面** L2 的 y 向下；本模块从不写 `page_height − y`（那是 `render/pdf.rs`
+//!   `to_pdf_space` 的事，PDF 原点在左下才需要）。
+//!
+//! 本模块因此不出现"页高减 y"的写法，R6 的同一套纪律照样成立。
+//!
+//! # 算法（最小可信版本，不是最终质量版）
+//!
+//! 1. **展平**：`MoveTo/LineTo/QuadTo/CurveTo/Close` → 折线多边形，
+//!    弦高上限 [`FLATTEN_TOLERANCE_PX`]（二次/三次各自按控制多边形长度定段数并夹上限）；
+//! 2. **填充**：非零环绕（nonzero winding）扫描线；
+//!    纵向 [`SUBSAMPLES_Y`] 条子扫描线、横向**解析**覆盖率（区间与像素列的重叠长度），
+//!    等效于 `N×∞` 超采样，比纯 2×2 更干净且不慢；
+//! 3. **合成**：字形按 `(gid, 字号)` 缓存位图，逐字形 `max` 合成（覆盖率不是透明度，
+//!    重叠不应越叠越黑）；
+//! 4. **输出**：灰度覆盖率 → RGBA8（白纸黑字，alpha 恒 255）。
+//!
+//! 已知边界（**诚实清单**，M1 之前不修）：
+//! - 不做 hinting/gamma/subpixel，只有覆盖率抗锯齿；
+//! - 不做裁剪路径（clip）、复合轮廓（COLR）、彩色字体；
+//! - 一份画布一次只画一页（多页由调用方按页调用）；
+//! - 位图按整数像素落点（亚像素定位误差 ≤ 0.5px，肉眼不可见）。
+#![deny(missing_docs)]
+
+use crate::doc::Tree;
+use crate::error::{Code, MatiaError, Result};
+use crate::geom::Length;
+use crate::layout::{LayoutResult, PageSetup};
+use crate::outline::PathCmd;
+use skrifa::FontRef;
+use std::collections::HashMap;
+
+/// 纵向子扫描线数（抗锯齿的 y 向分辨率）。
+const SUBSAMPLES_Y: usize = 4;
+/// 曲线展平的弦高上限（px）：越小越圆，代价是段数变多。
+const FLATTEN_TOLERANCE_PX: f64 = 0.35;
+/// 单段曲线展平的最大段数（防病态字体把 CPU 打满）。
+const MAX_FLATTEN_STEPS: usize = 64;
+/// 单字形位图的最大边长（px）：超过就**放弃**该字形，不分配巨块内存。
+const MAX_GLYPH_PX: i64 = 4096;
+
+/// 一页的光栅化结果：灰度覆盖率 + 页 → 像素的仿射参数。
+///
+/// 画布（`width`×`height`）里纸张等比缩放后**居中**放置，纸外区域是纯白。
+#[derive(Debug, Clone, PartialEq)]
+pub struct RasterImage {
+    /// 画布宽（px）
+    pub width: u32,
+    /// 画布高（px）
+    pub height: u32,
+    /// 墨覆盖率，行主序，长度 = `width × height`；0 = 纸白，255 = 全墨
+    pub gray: Vec<u8>,
+    /// 缩放：像素 / 磅（= DPI / 72）
+    pub scale: f64,
+    /// 纸张左上角在画布中的 x（px）
+    pub origin_x: f64,
+    /// 纸张左上角在画布中的 y（px）
+    pub origin_y: f64,
+}
+
+impl RasterImage {
+    /// 页内坐标 → 画布像素坐标（**唯一**的 L2→L3 换算出口，命中测试也走这里）。
+    ///
+    /// `x`/`baseline` 走的是与排版、PDF、SVG 同一个 [`crate::layout::page_point`]，
+    /// 所以"字形画在哪里"与"指针点到了哪个字"永远是同一套坐标。
+    pub fn page_to_px(&self, res: &LayoutResult, x: Length, baseline: Length) -> (f64, f64) {
+        let (px, py) = crate::layout::page_point(res, x, baseline);
+        (
+            self.origin_x + px * self.scale,
+            self.origin_y + py * self.scale,
+        )
+    }
+
+    /// 灰度覆盖率 → RGBA8 帧缓冲（白纸黑字，alpha 恒 255）。
+    ///
+    /// 输出长度 = `width × height × 4`，行步长 = `width × 4`（与 FFI 的
+    /// `FrameView::stride` 同口径）。
+    pub fn to_rgba8(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.gray.len().saturating_mul(4));
+        for &a in &self.gray {
+            let ink = 255u8.saturating_sub(a);
+            out.extend_from_slice(&[ink, ink, ink, 255]);
+        }
+        out
+    }
+
+    /// 墨覆盖率高于 `threshold` 的像素数（0..=255 的阈值，`128` = 半覆盖）。
+    ///
+    /// 壳层用它做"这一帧到底有没有内容"的冒烟判断；测试用它证明不是黑屏。
+    pub fn ink_pixels(&self, threshold: u8) -> usize {
+        self.gray.iter().filter(|v| **v > threshold).count()
+    }
+}
+
+/// 排版 + 光栅化器（**零拷贝**借用字体字节，不做 IO）。
+///
+/// 使用顺序就是壳层的调用顺序：
+///
+/// ```ignore
+/// let r = Renderer::new(&font_bytes)?;      // MT-3001
+/// let res = r.layout(&tree, &setup)?;       // MT-2002/5001
+/// let img = r.rasterize(&res, 0, 1024, 1448)?;
+/// let rgba = img.to_rgba8();
+/// ```
+pub struct Renderer<'a> {
+    font_bytes: &'a [u8],
+}
+
+impl<'a> Renderer<'a> {
+    /// 校验字体字节能否解析（失败 → MT-3001，不是 panic）。
+    pub fn new(font_bytes: &'a [u8]) -> Result<Self> {
+        if FontRef::new(font_bytes).is_err() {
+            return Err(MatiaError::new(Code::FontUnreadable, "字体解析失败"));
+        }
+        Ok(Self { font_bytes })
+    }
+
+    /// 语义树 → 布局结果。
+    ///
+    /// **先** [`PageSetup::validate`]：`margin*2 >= width` 这类输入必须报错
+    /// （MT-2002），不得静默产出空白页（门面层 `LayoutEngine::validate_setup`
+    /// 同一条纪律）。
+    pub fn layout(&self, tree: &Tree, setup: &PageSetup) -> Result<LayoutResult> {
+        setup.validate()?;
+        let font = self.font()?;
+        let res = crate::layout::layout(tree, &font, setup);
+        // `layout::layout` 是 infallible 的（失败退回空结果）。有文字却一个字形都没排出来
+        // 时，这里必须**说出来**——否则壳层拿到的是一张白纸，正是 TD-22 的黑屏模式。
+        ensure_laid_out(tree, &res)?;
+        Ok(res)
+    }
+
+    /// 第 `page` 页 → `width`×`height` 画布的灰度光栅化。
+    ///
+    /// 等比缩放：`scale = min(宽比, 高比)`，纸张居中（纸外纯白）。
+    ///
+    /// 错误：
+    /// - `width`/`height` 为 0 → MT-5001（调用方参数没校验）；
+    /// - `page` 越界 → MT-5001；**空文档**（`pages` 为空）不算越界，画白纸。
+    pub fn rasterize(
+        &self,
+        res: &LayoutResult,
+        page: usize,
+        width: u32,
+        height: u32,
+    ) -> Result<RasterImage> {
+        if width == 0 || height == 0 {
+            return Err(MatiaError::new(
+                Code::InternalInvariant,
+                "光栅化目标尺寸为 0",
+            ));
+        }
+        if !res.pages.is_empty() && page >= res.pages.len() {
+            return Err(MatiaError::new(
+                Code::InternalInvariant,
+                "页码越界（page >= pages.len()）",
+            ));
+        }
+        let setup = &res.setup;
+        // 纸张尺寸为 0 的病态 setup 已在 validate 里被拦；这里再兜一次底，防除零。
+        let page_w = {
+            let v = setup.width.to_pt_f64();
+            if v > 0.0 {
+                v
+            } else {
+                1.0
+            }
+        };
+        let page_h = {
+            let v = setup.height.to_pt_f64();
+            if v > 0.0 {
+                v
+            } else {
+                1.0
+            }
+        };
+        let scale = (width as f64 / page_w).min(height as f64 / page_h);
+        let origin_x = (width as f64 - page_w * scale) * 0.5;
+        let origin_y = (height as f64 - page_h * scale) * 0.5;
+
+        let mut gray = vec![0u8; (width as usize).saturating_mul(height as usize)];
+        let mut image = RasterImage {
+            width,
+            height,
+            gray: Vec::new(),
+            scale,
+            origin_x,
+            origin_y,
+        };
+
+        let Some(pg) = res.pages.get(page) else {
+            // 空文档：交付一张白纸，而不是报错（打开空文件不该是错误）
+            image.gray = gray;
+            return Ok(image);
+        };
+        let font = self.font()?;
+        let mut cache = GlyphCache::default();
+        for block in &pg.blocks {
+            for line in &block.lines {
+                for g in &line.glyphs {
+                    let (px, py) = crate::layout::page_point(res, g.x, line.baseline);
+                    // 字形原点（基线左端）在画布上的落点；四舍五入到整像素（见模块文档）
+                    let ox = (origin_x + px * scale).round();
+                    let oy = (origin_y + py * scale).round();
+                    if !(ox.is_finite() && oy.is_finite()) {
+                        continue;
+                    }
+                    // 落点离谱（字体数据异常/坐标溢出）时整字形跳过，不做巨量越界裁剪
+                    if !(-1.0e6..=1.0e6).contains(&ox) || !(-1.0e6..=1.0e6).contains(&oy) {
+                        continue;
+                    }
+                    let bmp = cache.get(&font, g.gid, g.size, scale);
+                    blit_glyph(&mut gray, width, height, bmp, ox as i32, oy as i32);
+                }
+            }
+        }
+        image.gray = gray;
+        Ok(image)
+    }
+
+    fn font(&self) -> Result<FontRef<'a>> {
+        FontRef::new(self.font_bytes)
+            .map_err(|_| MatiaError::new(Code::FontUnreadable, "字体解析失败"))
+    }
+}
+
+/// 把"排版把错误吞掉了"这种状态判成错误（MT-2002）。
+///
+/// `layout::layout` 保持 infallible 签名（TD-23 的修法在排版模块，不在这里），
+/// 所以失败会退回 `pages: [] / glyph_count: 0`。**有文字却 0 字形**只有三种可能：
+/// 版心放不下一行（MT-2002）、字体缺字形（MT-3003）、排版 bug（MT-5001）；
+/// 一律按"排不出来"报错，不交付白纸。
+fn ensure_laid_out(tree: &Tree, res: &LayoutResult) -> Result<()> {
+    let has_text = tree.nodes.iter().any(|n| !n.text.trim().is_empty());
+    if has_text && res.glyph_count == 0 {
+        return Err(MatiaError::new(
+            Code::LayoutPageTooShort,
+            "排版未产出任何字形（版心放不下一行，或字体缺字形）",
+        ));
+    }
+    Ok(())
+}
+
+/// 一个字形在**设备像素**里的覆盖率位图。
+///
+/// 坐标约定：`left`/`top` 是位图左上角**相对字形原点（基线左端）**的像素偏移，
+/// y 向下为正（与 L3 一致）。
+struct GlyphBitmap {
+    left: i32,
+    top: i32,
+    width: u32,
+    height: u32,
+    alpha: Vec<u8>,
+}
+
+impl GlyphBitmap {
+    fn empty() -> Self {
+        Self {
+            left: 0,
+            top: 0,
+            width: 0,
+            height: 0,
+            alpha: Vec::new(),
+        }
+    }
+    fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+}
+
+/// 字形位图缓存：键 = `(字形 ID, 字号毫点)`。
+///
+/// **只在一次 `rasterize` 内有效**（缩放是常量），所以键里不必带 scale。
+/// 中文正文字符重复率极高（一页 1568 个字形里常常只有 300 多个不同字形），
+/// 这层缓存把轮廓展平 + 填充的活砍掉约 80%。
+#[derive(Default)]
+struct GlyphCache {
+    map: HashMap<(u32, i32), GlyphBitmap>,
+}
+
+impl GlyphCache {
+    fn get(
+        &mut self,
+        font: &FontRef<'_>,
+        gid: skrifa::GlyphId,
+        size: Length,
+        scale: f64,
+    ) -> &GlyphBitmap {
+        use std::collections::hash_map::Entry;
+        match self.map.entry((gid.to_u32(), size.milli())) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(v) => v.insert(rasterize_glyph(font, gid, size, scale)),
+        }
+    }
+}
+
+/// 一个字形 → 设备像素覆盖率位图。
+fn rasterize_glyph(
+    font: &FontRef<'_>,
+    gid: skrifa::GlyphId,
+    size: Length,
+    scale: f64,
+) -> GlyphBitmap {
+    if !(scale.is_finite() && scale > 0.0) {
+        return GlyphBitmap::empty();
+    }
+    let cmds = crate::outline::glyph_path(font, gid, size);
+    if cmds.is_empty() {
+        return GlyphBitmap::empty();
+    }
+    let polys = flatten_path(&cmds, scale);
+    if polys.is_empty() {
+        return GlyphBitmap::empty();
+    }
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (x, y) in polys.iter().flatten() {
+        if !(x.is_finite() && y.is_finite()) {
+            continue;
+        }
+        if *x < min_x {
+            min_x = *x;
+        }
+        if *y < min_y {
+            min_y = *y;
+        }
+        if *x > max_x {
+            max_x = *x;
+        }
+        if *y > max_y {
+            max_y = *y;
+        }
+    }
+    if !(min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()) {
+        return GlyphBitmap::empty();
+    }
+    // 外扩 1px 给抗锯齿留边
+    let left = min_x.floor() as i64 - 1;
+    let top = min_y.floor() as i64 - 1;
+    let right = max_x.ceil() as i64 + 1;
+    let bottom = max_y.ceil() as i64 + 1;
+    let w = right - left;
+    let h = bottom - top;
+    if w <= 0 || h <= 0 || w > MAX_GLYPH_PX || h > MAX_GLYPH_PX {
+        return GlyphBitmap::empty();
+    }
+    let alpha = fill_polygons(&polys, left as f64, top as f64, w as u32, h as u32);
+    GlyphBitmap {
+        left: left as i32,
+        top: top as i32,
+        width: w as u32,
+        height: h as u32,
+        alpha,
+    }
+}
+
+/// 轮廓指令 → 设备像素折线多边形（闭合子路径各一个 `Vec`）。
+///
+/// 字体坐标 y 向上、原点基线左端；换算到"相对字形原点的设备像素、y 向下"：
+/// `x_px = x_pt × scale`、`y_px = −y_pt × scale`。
+fn flatten_path(cmds: &[PathCmd], scale: f64) -> Vec<Vec<(f64, f64)>> {
+    let dev = |p: &crate::outline::Point| (p.x.to_pt_f64() * scale, -(p.y.to_pt_f64()) * scale);
+    let mut polys: Vec<Vec<(f64, f64)>> = Vec::new();
+    let mut cur: Vec<(f64, f64)> = Vec::new();
+    let mut pen = (0.0f64, 0.0f64);
+    let mut start = (0.0f64, 0.0f64);
+    for c in cmds {
+        match c {
+            PathCmd::MoveTo(p) => {
+                if cur.len() >= 2 {
+                    polys.push(std::mem::take(&mut cur));
+                }
+                cur.clear();
+                let q = dev(p);
+                cur.push(q);
+                pen = q;
+                start = q;
+            }
+            PathCmd::LineTo(p) => {
+                let q = dev(p);
+                cur.push(q);
+                pen = q;
+            }
+            PathCmd::QuadTo(cp, end) => {
+                let a = dev(cp);
+                let b = dev(end);
+                let n = flatten_steps(pen, &[a, b]);
+                for i in 1..=n {
+                    let t = i as f64 / n as f64;
+                    cur.push(quad_at(pen, a, b, t));
+                }
+                pen = b;
+            }
+            PathCmd::CurveTo(c0, c1, end) => {
+                let a = dev(c0);
+                let b = dev(c1);
+                let c2 = dev(end);
+                let n = flatten_steps(pen, &[a, b, c2]);
+                for i in 1..=n {
+                    let t = i as f64 / n as f64;
+                    cur.push(cubic_at(pen, a, b, c2, t));
+                }
+                pen = c2;
+            }
+            PathCmd::Close => {
+                if cur.len() >= 2 {
+                    polys.push(std::mem::take(&mut cur));
+                }
+                cur.clear();
+                cur.push(start);
+                pen = start;
+            }
+        }
+    }
+    if cur.len() >= 2 {
+        polys.push(cur);
+    }
+    polys
+}
+
+/// 按控制多边形长度定展平段数（弦高近似），并夹在 `1..=MAX_FLATTEN_STEPS`。
+fn flatten_steps(from: (f64, f64), ctrl: &[(f64, f64)]) -> usize {
+    let mut len = 0.0;
+    let mut prev = from;
+    for &p in ctrl {
+        len += ((p.0 - prev.0).powi(2) + (p.1 - prev.1).powi(2)).sqrt();
+        prev = p;
+    }
+    if !len.is_finite() || len <= 0.0 {
+        return 1;
+    }
+    let n = (len / FLATTEN_TOLERANCE_PX).ceil();
+    if !n.is_finite() || n < 1.0 {
+        return 1;
+    }
+    if n > MAX_FLATTEN_STEPS as f64 {
+        MAX_FLATTEN_STEPS
+    } else {
+        n as usize
+    }
+}
+
+/// 二次贝塞尔在 `t` 处的点。
+fn quad_at(p0: (f64, f64), c: (f64, f64), p1: (f64, f64), t: f64) -> (f64, f64) {
+    let mt = 1.0 - t;
+    (
+        mt * mt * p0.0 + 2.0 * mt * t * c.0 + t * t * p1.0,
+        mt * mt * p0.1 + 2.0 * mt * t * c.1 + t * t * p1.1,
+    )
+}
+
+/// 三次贝塞尔在 `t` 处的点。
+fn cubic_at(p0: (f64, f64), c0: (f64, f64), c1: (f64, f64), p1: (f64, f64), t: f64) -> (f64, f64) {
+    let mt = 1.0 - t;
+    let a = mt * mt * mt;
+    let b = 3.0 * mt * mt * t;
+    let c = 3.0 * mt * t * t;
+    let d = t * t * t;
+    (
+        a * p0.0 + b * c0.0 + c * c1.0 + d * p1.0,
+        a * p0.1 + b * c0.1 + c * c1.1 + d * p1.1,
+    )
+}
+
+/// 非零环绕扫描线填充：纵向 `SUBSAMPLES_Y` 子扫描线 + 横向解析覆盖率。
+///
+/// `origin_x`/`origin_y` 是位图左上角在设备空间的位置（`polys` 的坐标减去它即像素列）。
+fn fill_polygons(
+    polys: &[Vec<(f64, f64)>],
+    origin_x: f64,
+    origin_y: f64,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let mut cov = vec![0f32; w.saturating_mul(h)];
+    if cov.is_empty() {
+        return Vec::new();
+    }
+
+    // 边表：统一成 y 向下、y0 < y1，并用 ±1 记录方向（非零环绕）
+    let mut edges: Vec<(f64, f64, f64, f64, i32)> = Vec::new();
+    for poly in polys {
+        let n = poly.len();
+        if n < 2 {
+            continue;
+        }
+        for i in 0..n {
+            let (x0, y0) = poly[i];
+            let (x1, y1) = poly[(i + 1) % n];
+            if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+                continue;
+            }
+            if (y1 - y0).abs() < 1e-12 {
+                continue; // 水平边不参与扫描线
+            }
+            if y1 > y0 {
+                edges.push((x0, y0, x1, y1, 1));
+            } else {
+                edges.push((x1, y1, x0, y0, -1));
+            }
+        }
+    }
+    if edges.is_empty() {
+        return cov.iter().map(|_| 0u8).collect();
+    }
+
+    let sub_rows = h.saturating_mul(SUBSAMPLES_Y);
+    let weight = 1.0 / SUBSAMPLES_Y as f64;
+    let mut xs: Vec<(f64, i32)> = Vec::new();
+    for sy in 0..sub_rows {
+        let y = origin_y + (sy as f64 + 0.5) / SUBSAMPLES_Y as f64;
+        xs.clear();
+        for &(x0, y0, x1, y1, dir) in &edges {
+            // 半开区间 [y0, y1)：共享顶点只算一次，不会重复计覆盖
+            if y >= y0 && y < y1 {
+                let t = (y - y0) / (y1 - y0);
+                xs.push((x0 + (x1 - x0) * t, dir));
+            }
+        }
+        if xs.len() < 2 {
+            continue;
+        }
+        xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let row = sy / SUBSAMPLES_Y;
+        let row_start = row.saturating_mul(w);
+        let Some(row_slice) = cov.get_mut(row_start..row_start.saturating_add(w)) else {
+            continue;
+        };
+        let mut wind = 0i32;
+        for i in 0..xs.len() - 1 {
+            wind += xs[i].1;
+            if wind != 0 {
+                accumulate_span(
+                    row_slice,
+                    xs[i].0 - origin_x,
+                    xs[i + 1].0 - origin_x,
+                    weight,
+                );
+            }
+        }
+    }
+    cov.iter()
+        .map(|c| {
+            let v = (c * 255.0).round();
+            if v <= 0.0 {
+                0
+            } else if v >= 255.0 {
+                255
+            } else {
+                v as u8
+            }
+        })
+        .collect()
+}
+
+/// 一行内把 `[x0, x1)` 的覆盖率按像素列的**重叠长度**累加进去（横向解析抗锯齿）。
+fn accumulate_span(row: &mut [f32], x0: f64, x1: f64, weight: f64) {
+    let w = row.len();
+    if w == 0 {
+        return;
+    }
+    if !(x0.is_finite() && x1.is_finite()) {
+        return;
+    }
+    let (a, b) = if x0 <= x1 { (x0, x1) } else { (x1, x0) };
+    let lo = if a > 0.0 { a } else { 0.0 };
+    let hi = if b < w as f64 { b } else { w as f64 };
+    if hi <= lo {
+        return;
+    }
+    let first = lo.floor() as usize;
+    let last = (hi.ceil() as usize).min(w);
+    for col in first..last {
+        let left = lo.max(col as f64);
+        let right = hi.min(col as f64 + 1.0);
+        let overlap = right - left;
+        if overlap > 0.0 {
+            if let Some(cell) = row.get_mut(col) {
+                *cell += (overlap * weight) as f32;
+            }
+        }
+    }
+}
+
+/// 把字形覆盖率和画布取 `max` 后写入（覆盖率不是透明度，重叠不该叠黑）。
+fn blit_glyph(dst: &mut [u8], dst_w: u32, dst_h: u32, bmp: &GlyphBitmap, ox: i32, oy: i32) {
+    if bmp.is_empty() {
+        return;
+    }
+    let dw = dst_w as i64;
+    let dh = dst_h as i64;
+    for row in 0..bmp.height as i64 {
+        let dy = oy as i64 + bmp.top as i64 + row;
+        if dy < 0 || dy >= dh {
+            continue;
+        }
+        let base = dy as usize * dst_w as usize;
+        for col in 0..bmp.width as i64 {
+            let dx = ox as i64 + bmp.left as i64 + col;
+            if dx < 0 || dx >= dw {
+                continue;
+            }
+            let src_idx = row as usize * bmp.width as usize + col as usize;
+            let Some(&a) = bmp.alpha.get(src_idx) else {
+                continue;
+            };
+            if a == 0 {
+                continue;
+            }
+            if let Some(px) = dst.get_mut(base + dx as usize) {
+                if *px < a {
+                    *px = a;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::PageSetup;
+
+    fn font_bytes() -> Vec<u8> {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/SourceHanSerifSC-Regular.otf"
+        );
+        std::fs::read(p).unwrap_or_default()
+    }
+
+    fn laid_out(text: &str) -> Option<(Vec<u8>, LayoutResult)> {
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return None;
+        }
+        let r = Renderer::new(&bytes).ok()?;
+        let tree = Tree {
+            nodes: vec![crate::doc::Node {
+                id: "par-0001".into(),
+                kind: "Paragraph".into(),
+                parent: None,
+                unknown: false,
+                text: text.into(),
+            }],
+            format_version: crate::doc::SUPPORTED_FORMAT,
+        };
+        let res = r.layout(&tree, &PageSetup::a4_default()).ok()?;
+        Some((bytes, res))
+    }
+
+    #[test]
+    fn test_raster_ink_appears_and_margins_stay_white() {
+        // 核心验收：有字的地方必须落墨，版心之外必须纯白（否则就是"黑屏/花屏"）
+        let Some((bytes, res)) = laid_out("光栅化必须真的画出字形，否则外部壳层看到的是黑屏。")
+        else {
+            return;
+        };
+        let r = Renderer::new(&bytes).expect("字体");
+        let img = r.rasterize(&res, 0, 800, 1131).expect("光栅化");
+        assert_eq!(img.width, 800);
+        assert_eq!(img.height, 1131);
+        assert_eq!(img.gray.len(), 800 * 1131);
+        // 实测（dev 构建，800×1131）：ink(127)=963 / ink(16)=2190 / ink(1)=2406。
+        // 26 个 10.5pt 汉字在 1.34 倍缩放下约 14px 高，笔画细 → 半覆盖以上的像素不到千个。
+        let ink = img.ink_pixels(127);
+        assert!(ink > 500, "墨像素太少（{ink}），光栅化没画出内容");
+        assert!(
+            img.ink_pixels(16) > 1500,
+            "含抗锯齿的墨像素也太少（{}），字形没真正落下",
+            img.ink_pixels(16)
+        );
+        // 顶部边距带（远在版心之上）必须一尘不染
+        let mut top_band = 0usize;
+        for y in 0..20usize {
+            for x in 0..800usize {
+                if img.gray[y * 800 + x] > 8 {
+                    top_band += 1;
+                }
+            }
+        }
+        assert_eq!(top_band, 0, "页边距里不该有墨（坐标契约被破坏）");
+    }
+
+    #[test]
+    fn test_raster_page_to_px_agrees_with_page_point() {
+        // page_to_px 必须与 layout::page_point 同源：不许另算一套偏移
+        let res = LayoutResult {
+            setup: PageSetup::a4_default(),
+            pages: Vec::new(),
+            glyph_count: 0,
+        };
+        let img = RasterImage {
+            width: 595,
+            height: 842,
+            gray: vec![0; 595 * 842],
+            scale: 1.0,
+            origin_x: 0.0,
+            origin_y: 0.0,
+        };
+        let (x, y) = img.page_to_px(&res, Length::ZERO, Length::ZERO);
+        let (px, py) = crate::layout::page_point(&res, Length::ZERO, Length::ZERO);
+        assert!((x - px).abs() < 1e-9, "x 必须等于 page_point.x");
+        assert!((y - py).abs() < 1e-9, "y 必须等于 page_point.y");
+    }
+
+    #[test]
+    fn test_raster_empty_document_is_white_paper_not_error() {
+        // 空文档：白纸，不是错误，也不是黑屏
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return;
+        }
+        let r = Renderer::new(&bytes).expect("字体");
+        let res = LayoutResult {
+            setup: PageSetup::a4_default(),
+            pages: Vec::new(),
+            glyph_count: 0,
+        };
+        let img = r.rasterize(&res, 0, 64, 64).expect("空文档必须能出图");
+        assert_eq!(img.ink_pixels(0), 0, "白纸不该有任何墨");
+        let rgba = img.to_rgba8();
+        assert_eq!(rgba.len(), 64 * 64 * 4);
+        assert_eq!(&rgba[0..4], &[255, 255, 255, 255], "纸是白的");
+    }
+
+    #[test]
+    fn test_raster_rejects_degenerate_target_and_bad_page() {
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return;
+        }
+        let r = Renderer::new(&bytes).expect("字体");
+        let res = LayoutResult {
+            setup: PageSetup::a4_default(),
+            pages: vec![],
+            glyph_count: 0,
+        };
+        assert!(r.rasterize(&res, 0, 0, 10).is_err(), "0 宽必须报错");
+        assert!(r.rasterize(&res, 0, 10, 0).is_err(), "0 高必须报错");
+        let mut one = res.clone();
+        one.pages = vec![crate::layout::Page {
+            blocks: Vec::new(),
+            grid: crate::page::Grid {
+                origin: Length::ZERO,
+                pitch: Length::from_milli(1),
+            },
+        }];
+        assert!(r.rasterize(&one, 1, 10, 10).is_err(), "页码越界必须报错");
+        assert!(r.rasterize(&one, 0, 10, 10).is_ok(), "合法页必须能出图");
+    }
+
+    #[test]
+    fn test_raster_layout_failure_is_not_swallowed_as_blank_page() {
+        // 有文字 + 0 字形 = 排不出来，必须报 MT-2002，不能当"排版成功、白纸一张"
+        let tree = Tree {
+            nodes: vec![crate::doc::Node {
+                id: "par-0001".into(),
+                kind: "Paragraph".into(),
+                parent: None,
+                unknown: false,
+                text: "有字".into(),
+            }],
+            format_version: crate::doc::SUPPORTED_FORMAT,
+        };
+        let empty = LayoutResult {
+            setup: PageSetup::a4_default(),
+            pages: Vec::new(),
+            glyph_count: 0,
+        };
+        let err = ensure_laid_out(&tree, &empty).expect_err("有文字却 0 字形必须报错");
+        assert_eq!(err.code, Code::LayoutPageTooShort, "错误码应是 MT-2002");
+        // 负控制：真空文档（没有文字）是合法白纸，不该报错
+        let blank_tree = Tree {
+            nodes: Vec::new(),
+            format_version: crate::doc::SUPPORTED_FORMAT,
+        };
+        assert!(
+            ensure_laid_out(&blank_tree, &empty).is_ok(),
+            "空文档必须允许交付白纸"
+        );
+        // 负控制：正常排版结果（有字形）当然通过
+        let tree2 = Tree {
+            nodes: vec![crate::doc::Node {
+                id: "par-0001".into(),
+                kind: "Paragraph".into(),
+                parent: None,
+                unknown: false,
+                text: "正文".into(),
+            }],
+            format_version: crate::doc::SUPPORTED_FORMAT,
+        };
+        let bytes = font_bytes();
+        if bytes.is_empty() {
+            return;
+        }
+        let r = Renderer::new(&bytes).expect("字体");
+        let ok = r.rasterize(
+            &r.layout(&tree2, &PageSetup::a4_default())
+                .expect("正常排版必须成功"),
+            0,
+            200,
+            283,
+        );
+        assert!(ok.is_ok(), "正常文档必须能出图");
+    }
+
+    #[test]
+    fn test_raster_flatten_curves_within_tolerance() {
+        // 展平：二次曲线的折线顶点必须落在曲线上（误差 ≤ 1/1000pt 的量化误差）
+        let cmds = vec![
+            PathCmd::MoveTo(crate::outline::Point {
+                x: Length::ZERO,
+                y: Length::ZERO,
+            }),
+            PathCmd::QuadTo(
+                crate::outline::Point {
+                    x: Length::from_pt(10),
+                    y: Length::from_pt(10),
+                },
+                crate::outline::Point {
+                    x: Length::from_pt(20),
+                    y: Length::ZERO,
+                },
+            ),
+        ];
+        let polys = flatten_path(&cmds, 1.0);
+        assert_eq!(polys.len(), 1, "未闭合子路径也要成多边形");
+        let poly = &polys[0];
+        assert!(poly.len() > 3, "曲线必须展平成多点，不能只剩端点");
+        // 终点 (20, 0)（y 取反后仍是 0）
+        let last = poly[poly.len() - 1];
+        assert!((last.0 - 20.0).abs() < 1e-6, "终点 x 应≈20，实得 {last:?}");
+        assert!(last.1.abs() < 1e-6, "终点 y 应≈0，实得 {last:?}");
+        // 曲线上的点必须在弦上方（字体 y 向上 → 设备 y 为负）
+        let mid = poly[poly.len() / 2];
+        assert!(mid.1 < -1.0, "控制点在弦上方，设备 y 应为负：{mid:?}");
+    }
+}
