@@ -226,6 +226,10 @@ pub struct LayoutCache {
     shaper: Option<ShapeFont>,
     /// shaping 结果缓存（T-24；键含 `font_hash`，换字体整份重建）
     shape_cache: ShapeCache,
+    /// T-016：pass 1 的脚注数据（注文布局 + 上标数字表）。含脚注文档一律全量（见升级判据）。
+    note_section: build::NoteSection,
+    /// T-016：每个 pass 1 盒子的脚注引用落点（与 `items` 等长）。
+    block_refs: Vec<Vec<build::RefSite>>,
     /// 每段（块）的文本与样式：脏检测 + 块集合校验
     paragraphs: Vec<CachedParagraph>,
     /// pass 1 产物（与 `paragraphs` 同序，但跳过"产不出盒子"的块）
@@ -269,6 +273,8 @@ impl LayoutCache {
             font_len: bytes.len(),
             shaper,
             shape_cache: ShapeCache::new(font_hash),
+            note_section: build::NoteSection::default(),
+            block_refs: Vec::new(),
             paragraphs: Vec::new(),
             items: Vec::new(),
             item_block: Vec::new(),
@@ -356,8 +362,19 @@ impl LayoutCache {
             .nodes
             .iter()
             .any(|n| n.kind == "TOC" || n.kind == "PageNumber");
+        // T-016（批准过的缓存偏离，与 T-019 同款）：含脚注的文档**不做增量**。
+        // 注区高由"本页引用到哪些注"决定，而增量重排只保证脏块所在页正确；且每页
+        // 重编号依赖整页引用集合，跨页撤回会改变前一页的注区。首次全量仍走同一
+        // `flows_styled` 路径，结果与 `layout::layout` 逐字段相等（测试钉着）。
+        // 只看**引用**：`Footnote` 注文节点在没有 `FootnoteRef` 时根本不进版面
+        //（没有注区），对分页零影响，不该让这类文档失去增量重排（B1 压力书就有
+        // 24 个孤立 `Footnote`、0 个 `FootnoteRef`——见 tests/incremental_relayout.rs）。
+        let has_footnotes = tree.nodes.iter().any(|n| n.kind == "FootnoteRef");
+        let had_footnotes = self.block_refs.iter().any(|refs| !refs.is_empty());
         let mut escalate = font_changed
             || dirty.escalated()
+            || has_footnotes
+            || had_footnotes
             || next.len() != self.paragraphs.len()
             || next
                 .iter()
@@ -450,10 +467,15 @@ impl LayoutCache {
         let Some(start) = self.checkpoints.get(first_dirty).copied() else {
             return self.rebuild_full(tree, font);
         };
+        // T-016：含脚注文档在上面的升级判据里已全量；这里传空注文数据（与改前同路径）。
+        let empty_notes = build::NoteSection::default();
+        let empty_refs: Vec<Vec<build::RefSite>> = self.items.iter().map(|_| Vec::new()).collect();
         let (segment_plan, segment_checkpoints) = stack::plan_placements_from(
             &self.items,
+            &empty_refs,
             &self.setup,
             self.grid,
+            &empty_notes,
             Some(start),
             first_dirty,
         )?;
@@ -530,9 +552,18 @@ impl LayoutCache {
             base,
             suffix_new,
             suffix_old,
+            &empty_refs,
+            &empty_notes,
         ) {
             Some(materialized) => materialized,
-            None => stack::materialize_shared(&self.items, &new_plan, self.grid),
+            None => stack::materialize_shared(
+                &self.items,
+                &empty_refs,
+                &new_plan,
+                self.grid,
+                self.setup.content_height(),
+                &empty_notes,
+            ),
         };
         self.plan = new_plan;
         self.checkpoints = new_checkpoints;
@@ -580,18 +611,21 @@ impl LayoutCache {
     /// 被 `DirtySet::from_changed_nodes` 升级全量；含 `TOC`/`PageNumber` 的文档则由
     /// [`LayoutCache::relayout_in_place`] 的升级判据直接升级全量（T-019）。
     fn rebuild_pass1(&mut self, tree: &Tree, font: &FontRef<'_>) -> Result<(), MatiaError> {
-        let (flows, styles) = flows_styled(tree, &self.setup, font);
+        let (flows, styles, note_texts) = flows_styled(tree, &self.setup, font);
         let shaper: Option<&dyn Shaper> = self.shaper.as_ref().map(|s| s as &dyn Shaper);
         let built = build::build_flows_shaped(
             &flows,
             &styles,
             font,
             &self.setup,
+            &note_texts,
             shaper,
             &mut self.shape_cache,
         );
         self.grid = built.grid;
         self.items = built.items;
+        self.block_refs = built.block_refs;
+        self.note_section = built.notes;
         self.item_block = Vec::with_capacity(self.items.len());
         self.item_of_block = vec![None; self.paragraphs.len()];
         for (slot, item) in self.items.iter().enumerate() {
@@ -614,8 +648,21 @@ impl LayoutCache {
 
     /// 按当前 `items` 重跑 pass 2（全量），留下 `plan` / `checkpoints` / `res` / 页记账。
     fn rebuild_pass2(&mut self) -> Result<(), MatiaError> {
-        let (plan, checkpoints) = stack::plan_placements(&self.items, &self.setup, self.grid)?;
-        let materialized = stack::materialize_shared(&self.items, &plan, self.grid);
+        let (plan, checkpoints) = stack::plan_placements(
+            &self.items,
+            &self.block_refs,
+            &self.setup,
+            self.grid,
+            &self.note_section,
+        )?;
+        let materialized = stack::materialize_shared(
+            &self.items,
+            &self.block_refs,
+            &plan,
+            self.grid,
+            self.setup.content_height(),
+            &self.note_section,
+        );
         self.plan = plan;
         self.checkpoints = checkpoints;
         self.res = LayoutResult {
