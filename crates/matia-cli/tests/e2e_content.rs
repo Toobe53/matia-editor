@@ -7,13 +7,12 @@
 //!
 //! 全部断言都是**等式 + 具体值**，没有 `> N` 这类阈值。
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use matia_core::geom::Length;
 use matia_core::layout::{layout_blocks, paragraphs_from_text, BlockKind, LayoutResult, PageSetup};
 use matia_core::render::{html, pdf, svg};
-use skrifa::{FontRef, MetadataProvider};
+use skrifa::FontRef;
 
 const FONT_REL: &str = "assets/fonts/SourceHanSerifSC-Regular.otf";
 const SAMPLE_REL: &str = "docs/sample/lesson.txt";
@@ -34,56 +33,48 @@ fn fixture() -> (Vec<u8>, String) {
 /// 源文本 → 每块**期望**的字形序列。
 ///
 /// `layout_blocks` 的约定：空白字符不入行（只推进 x），cmap 缺字直接跳过。
-fn expected_block_gids(font: &FontRef<'_>, blocks: &[(BlockKind, String)]) -> Vec<(u32, Vec<u32>)> {
+///
+/// ⚠️ T-22（D-04）之后这里收的是**源字符**（`GlyphBox::ch`），不是 `gid`。
+/// 理由与 `e2e_typeset.rs` 同一段说明：整形接进生产路径后，"字形 id == cmap 查表结果"
+/// 不再是合法判据——`locl` 会把数字换成 63062+ 的本地化形、`kern` 改步进、
+/// 将来的 `liga` 还会让**字形数少于字符数**。等价且更强的判据是
+/// "每个字形还原出的源字符按序拼起来 == 源文本"：截断/换字/丢字/乱序照样抓住。
+fn expected_block_gids(
+    font: &FontRef<'_>,
+    blocks: &[(BlockKind, String)],
+) -> Vec<(u32, Vec<char>)> {
     let mut out = Vec::new();
     for (i, (_kind, text)) in blocks.iter().enumerate() {
-        let mut gids = Vec::new();
+        let mut chars = Vec::new();
         for c in text.chars() {
             if c.is_whitespace() {
                 continue;
             }
-            if let Some(gid) = matia_core::outline::glyph_for(font, c) {
-                gids.push(gid.to_u32());
+            if matia_core::outline::glyph_for(font, c).is_some() {
+                chars.push(c);
             }
         }
-        if !gids.is_empty() {
-            out.push((i as u32, gids));
+        if !chars.is_empty() {
+            out.push((i as u32, chars));
         }
     }
     out
 }
 
 /// 排版结果 → 每块**实际**的字形序列（按页/块出现顺序）。
-fn actual_block_gids(res: &LayoutResult) -> Vec<(u32, Vec<u32>)> {
+fn actual_block_gids(res: &LayoutResult) -> Vec<(u32, Vec<char>)> {
     let mut out = Vec::new();
     for page in &res.pages {
         for b in &page.blocks {
-            let gids: Vec<u32> = b
+            let chars: Vec<char> = b
                 .lines
                 .iter()
-                .flat_map(|l| l.glyphs.iter().map(|g| g.gid.to_u32()))
+                .flat_map(|l| l.glyphs.iter().map(|g| g.ch))
                 .collect();
-            out.push((b.id.0, gids));
+            out.push((b.id.0, chars));
         }
     }
     out
-}
-
-/// gi d → 字符（用于失败信息里把 gid 还原成人能读的字）。
-fn reverse_cmap(font: &FontRef<'_>) -> BTreeMap<u32, char> {
-    let mut m = BTreeMap::new();
-    for (cp, gid) in font.charmap().mappings() {
-        if let Some(c) = char::from_u32(cp) {
-            m.entry(gid.to_u32()).or_insert(c);
-        }
-    }
-    m
-}
-
-fn render_chars(rev: &BTreeMap<u32, char>, gids: &[u32]) -> String {
-    gids.iter()
-        .map(|g| rev.get(g).copied().unwrap_or('?'))
-        .collect()
 }
 
 /// 断言 1：排出来的字形序列 == 源文本的字形序列（逐块逐字）。
@@ -99,14 +90,13 @@ fn test_e2e_glyphs_match_source_text() {
 
     let want = expected_block_gids(&font, &blocks);
     let got = actual_block_gids(&res);
-    let rev = reverse_cmap(&font);
 
-    // 强断言：整块序列（id + 字形序列）直接相等。
+    // 强断言：整块序列（id + 源字符序列）直接相等。
     // 数量相等只是辅助信息——换字/截断/乱序在数量上完全看不出来。
     assert_eq!(
         got,
         want,
-        "排版结果与源文本不一致（块 id + 字形序列），共 {} 块",
+        "排版结果与源文本不一致（块 id + 源字符序列），共 {} 块",
         want.len()
     );
     for (w, g) in want.iter().zip(got.iter()) {
@@ -118,8 +108,8 @@ fn test_e2e_glyphs_match_source_text() {
             w.0,
             w.1.len(),
             g.1.len(),
-            render_chars(&rev, &w.1),
-            render_chars(&rev, &g.1)
+            w.1.iter().collect::<String>(),
+            g.1.iter().collect::<String>()
         );
         if g.1 != w.1 {
             let at =
@@ -131,8 +121,8 @@ fn test_e2e_glyphs_match_source_text() {
                 "块 {} 第 {} 个字起内容不符：期望 {:?} 实得 {:?}",
                 w.0,
                 at,
-                render_chars(&rev, &w.1[at..(at + 8).min(w.1.len())]),
-                render_chars(&rev, &g.1[at..(at + 8).min(g.1.len())])
+                w.1[at..(at + 8).min(w.1.len())].iter().collect::<String>(),
+                g.1[at..(at + 8).min(g.1.len())].iter().collect::<String>()
             );
         }
     }

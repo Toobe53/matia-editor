@@ -14,6 +14,7 @@ use crate::geom::Length;
 use crate::line::kp::{self, Item};
 use crate::line::Token;
 use crate::page::Grid;
+use crate::shape::{ShapeFont, Shaper};
 use skrifa::{FontRef, GlyphId};
 
 use super::{first_baseline, line_pitch, BlockId, BlockKind, GlyphBox, Line, PageSetup};
@@ -168,6 +169,17 @@ pub(crate) struct BuiltBlocks {
 ///
 /// `id_offset` 保证跨版式同一块同 id（`layout_slides` 逐块调用时用）。
 /// 缺字/空白段落不产盒子（PRD §7.1：空章节不产生空行）。
+///
+/// # 整形器（T-22）
+///
+/// 整形器**一次排版构造一次**，随后所有块共用：它自己持有字体字节（整形引擎的
+/// `Font` 内部是 `Arc`），而这里的入参只有借来的 [`FontRef`]，所以必须拷一次
+/// （思源宋体 10.4 MB / 次排版）。这是 T-22 的诚实记账：要消掉它得把 `Arc<Vec<u8>>`
+/// 从 `layout_blocks` 一路传下来，而那是 `layout.rs` 的公开签名（别人的 owner 区），
+/// 留给 T-24 的缓存改造一起做。
+///
+/// 构造失败（字体解析不了）时退化成 `None` → `build_one` 走 cmap 路径，
+/// 版面自洽但**没有 kern/liga/连字**。不 panic（H1）。
 pub(crate) fn build_blocks(
     blocks: &[(BlockKind, String)],
     font: &FontRef<'_>,
@@ -181,6 +193,13 @@ pub(crate) fn build_blocks(
     let origin = first_baseline(Length::ZERO, body.pitch, body.ascent, body.descent);
     let grid = Grid::new(grid_pitch(body.pitch, heading.pitch), origin);
 
+    let shape_font = ShapeFont::new(
+        font.data().as_bytes().to_vec(),
+        font.ttc_index().unwrap_or(0),
+    )
+    .ok();
+    let shaper: Option<&dyn Shaper> = shape_font.as_ref().map(|s| s as &dyn Shaper);
+
     let mut out: Vec<BuiltBlock> = Vec::with_capacity(blocks.len());
     for (block_seq, (kind, text)) in blocks.iter().enumerate() {
         let kind = *kind;
@@ -189,7 +208,7 @@ pub(crate) fn build_blocks(
             BlockKind::Paragraph => body,
         };
         let id = BlockId(id_offset + block_seq as u32);
-        if let Some(b) = build_one(id, kind, text, font, setup, metrics) {
+        if let Some(b) = build_one(id, kind, text, font, setup, metrics, shaper) {
             out.push(b);
         }
     }
@@ -215,20 +234,36 @@ fn build_one(
     font: &FontRef<'_>,
     setup: &PageSetup,
     metrics: KindMetrics,
+    shaper: Option<&dyn Shaper>,
 ) -> Option<BuiltBlock> {
     let size = metrics.size;
     let em = size;
 
-    // 1) 统一 tokenizer（T4）：字形 → Token，禁则/中西文间距在 token 层落地
+    // 1) 统一 tokenizer（T4 + T22）：字形 → Token，禁则/中西文间距在 token 层落地。
+    //    有整形器走 HarfBuzz（kern/liga/连字/附标定位，D-04），没有则逐字符 cmap 回退。
     let mut measure = |c: char| -> Option<Length> {
         crate::outline::glyph_for(font, c).map(|g| crate::outline::advance(font, g, size))
     };
-    let (items, mut tokens) =
-        crate::line::tokenize_items(text, em, setup.content_width(), &mut measure);
-    // 字形号由字体层回填（`line/` 不认识字体）
+    let (items, mut tokens) = match shaper {
+        Some(s) => crate::line::tokenize_items_shaped(
+            text,
+            em,
+            setup.content_width(),
+            s,
+            &setup.shape_features,
+            &mut measure,
+        ),
+        None => crate::line::tokenize_items(text, em, setup.content_width(), &mut measure),
+    };
+    // 字形号由字体层回填 —— **只补空位**（`gid == 0` 是 cmap 回退路径的标记）。
+    // 整形路径产出的 gid 已经是连字/复合字形后的真值，按 `ch` 反查 cmap 会把它
+    // 覆盖成"簇首字符的单字形"，连字当场退化成普通字形（这正是 spec §3.4.1 第 1 项
+    // 说的"子集收集必须用整形后的 gid"）。
     for t in &mut tokens {
-        if let Some(g) = crate::outline::glyph_for(font, t.ch) {
-            t.gid = g.to_u32();
+        if t.gid == 0 {
+            if let Some(g) = crate::outline::glyph_for(font, t.ch) {
+                t.gid = g.to_u32();
+            }
         }
     }
     if tokens.is_empty() {
@@ -350,6 +385,28 @@ enum Unit {
 /// 返回 `(实现宽度, 字形, 下一个 token 下标)`。宽度与 x 在同一遍里累加出来，
 /// 所以"行宽"与"末字右边缘"不可能互相打架。
 ///
+/// # advance 与位置分离（ADR-0018 第 2 项，T-22）
+///
+/// 每个字形的落点是 `笔位 + x_offset`，而**笔位只由 `adv` 推进**：
+///
+/// ```text
+/// x_i    = pen + x_offset_i      ← 只挪落点
+/// pen   += adv_i                 ← 行宽/两端对齐只认这一项
+/// ```
+///
+/// 三条推论（`tests/shape_wire.rs` 与本文 `tests` 模块钉着）：
+///
+/// 1. **行宽不含 `x_offset`**。把 offset 算进行宽等于改了字距度量，会让
+///    "末字右边缘 == 版心宽"这条精确等式（累计取整的望远镜和）失效；
+/// 2. **`x_offset` 不参与两端对齐的余量摊派**：余量只按胶的可伸量摊，offset
+///    是字形的固有位移；
+/// 3. **`y_offset` 走基线方向**：`GlyphBox::baseline` 存的是"相对本行基线的位移"
+///    （y 向下为正，所以向上贴的 mark 是**负**的 `y_offset`）。页级基线由 pass 2
+///    决定，它今天把这个字段统一覆写成行基线（`layout/stack.rs`：渲染器读
+///    `Line::baseline`，不读字形基线）——**所以附标的纵向位移目前到不了渲染层**，
+///    这是 T-22 明确记下的缺口（要修得给 `GlyphBox` 加字段并改 `render/`，
+///    两个都不在本任务的 owner 区，留给 T-23/T-41）。
+///
 /// 对齐用**累计取整**而不是逐胶取整：第 k 个胶拿到的余量是
 /// `⌊S_k·d/S⌋ − ⌊S_{k−1}·d/S⌋`（`S_k` = 前 k 个胶的可伸量累计，`d` = 本行缺口）。
 /// 逐胶取整每个胶最多丢 1 毫点，40 个胶就是 40 毫点，末字右边缘永远差一截；
@@ -467,11 +524,15 @@ fn place_line(
                     out.push(GlyphBox {
                         gid: GlyphId::new(tok.gid),
                         ch: tok.ch,
-                        x,
-                        baseline: Length::ZERO, // 由调用方统一赋值
+                        // 落点 = 笔位 + x_offset（offset 不进笔位，见函数文档三条推论）
+                        x: x + tok.x_offset,
+                        // 基线方向：y 向下为正，HarfBuzz 的 y_offset 向上为正 → 取负。
+                        // 存的是"相对本行基线的位移"，页级基线由 pass 2 决定（见文档）。
+                        baseline: Length::ZERO - tok.y_offset,
                         advance: tok.adv,
                         size: tok.size,
                     });
+                    // 只有 advance 推进笔位：行宽因此与 offset 无关
                     x += tok.adv;
                 }
             }
@@ -631,6 +692,141 @@ mod tests {
             (blocks_checked, lines_checked),
             (25usize, 119usize),
             "语料规模变了：应重新核对（lesson-3p 19 块/109 行 + lesson 6 块/10 行）"
+        );
+    }
+
+    /// `place_line` 的 **advance / 位置分离**（ADR-0018 第 2 项，T-22）。
+    ///
+    /// 三条推论逐条钉住（任务书 Step 3 + spec §3.3.2 判据 2/3）：
+    /// 1. 落点 = 笔位 + `x_offset`，笔位只由 `adv` 推进；
+    /// 2. **行宽只由 `adv` 决定**——把 offset 算进行宽会让"末字右边缘 == 版心宽"失效；
+    /// 3. `y_offset` 走基线方向，且**向上为正**（y 向下为正的坐标系里取负）。
+    ///
+    /// 用**合成 token** 而不是真字体：这条测试要证明的是几何恒等式，
+    /// 让字体度量进来只会让断言更难读（真字体的用例在 `tests/shape_wire.rs`）。
+    #[test]
+    fn test_place_line_mark_offsets_do_not_touch_line_width() {
+        // 基字：advance 1000；mark：advance 0、向左上贴（x_off = −300, y_off = +500）
+        let tokens = vec![
+            Token {
+                ch: '基',
+                gid: 1,
+                adv: Length::from_milli(1_000),
+                size: Length::from_milli(10_500),
+                ..Token::default()
+            },
+            Token {
+                ch: '\u{0301}',
+                gid: 2,
+                adv: Length::ZERO,
+                size: Length::from_milli(10_500),
+                x_offset: Length::from_milli(-300),
+                y_offset: Length::from_milli(500),
+                ..Token::default()
+            },
+        ];
+        let items = vec![
+            Item::Box {
+                width: Length::from_milli(1_000),
+            },
+            Item::Box {
+                width: Length::ZERO,
+            },
+        ];
+        let (width, glyphs, next) = place_line(
+            &items,
+            &tokens,
+            0,
+            items.len(),
+            0,
+            Length::from_milli(1_000),
+            None,
+        );
+
+        assert_eq!(next, 2, "两个 Box 必须消费两个 token");
+        assert_eq!(glyphs.len(), 2, "一个字形成一个字形盒");
+        // 1) 落点 = 笔位 + x_offset
+        assert_eq!(glyphs[0].x, Length::ZERO, "基字落在笔位上");
+        assert_eq!(
+            glyphs[1].x,
+            Length::from_milli(700),
+            "mark 的落点必须是 1000 + (−300) = 700"
+        );
+        // 2) 行宽**不含** offset：Σ adv = 1000
+        assert_eq!(
+            width,
+            Length::from_milli(1_000),
+            "行宽必须只由 advance 决定（offset 进了行宽，末字右边缘就不再等于版心宽）"
+        );
+        // 3) baseline 方向：y 向下为正，向上的 y_offset 取负
+        assert_eq!(glyphs[0].baseline, Length::ZERO, "无附标的字形没有基线位移");
+        assert_eq!(
+            glyphs[1].baseline,
+            Length::from_milli(-500),
+            "mark 必须画在基线**上方** 500 milli（= y_offset 取负）"
+        );
+
+        // 负控制：把 offset 清零，行宽与基字位置都不许变（否则说明 offset 混进了笔位）
+        let mut flat = tokens.clone();
+        if let Some(t) = flat.get_mut(1) {
+            t.x_offset = Length::ZERO;
+            t.y_offset = Length::ZERO;
+        }
+        let (width2, glyphs2, _) = place_line(
+            &items,
+            &flat,
+            0,
+            items.len(),
+            0,
+            Length::from_milli(1_000),
+            None,
+        );
+        assert_eq!(width2, width, "offset 清零不许改变行宽");
+        assert_eq!(
+            glyphs2[1].x,
+            Length::from_milli(1_000),
+            "清零后 mark 回到笔位"
+        );
+        assert_eq!(glyphs2[1].baseline, Length::ZERO, "清零后无基线位移");
+
+        // 两端对齐：余量只摊给胶，mark 的落点仍 = 新笔位 + 原 offset，
+        // 且末字右边缘**精确**等于版心宽（累计取整的望远镜和）。
+        let stretch_items = vec![
+            Item::Box {
+                width: Length::from_milli(1_000),
+            },
+            Item::Glue {
+                width: Length::ZERO,
+                stretch: Length::from_milli(1_000),
+                shrink: Length::ZERO,
+            },
+            Item::Box {
+                width: Length::ZERO,
+            },
+        ];
+        let (width3, glyphs3, _) = place_line(
+            &stretch_items,
+            &tokens,
+            0,
+            stretch_items.len(),
+            0,
+            Length::from_milli(2_000),
+            Some(1_000),
+        );
+        assert_eq!(
+            width3,
+            Length::from_milli(2_000),
+            "两端对齐后行宽必须**精确**等于版心宽"
+        );
+        assert_eq!(
+            glyphs3[1].x,
+            Length::from_milli(1_700),
+            "mark 落点 = 拉伸后的笔位 2000 + (−300)"
+        );
+        assert_eq!(
+            glyphs3[1].baseline,
+            Length::from_milli(-500),
+            "两端对齐不许影响基线位移"
         );
     }
 }

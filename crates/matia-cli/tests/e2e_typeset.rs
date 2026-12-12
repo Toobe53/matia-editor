@@ -29,14 +29,14 @@ fn pipeline() -> (String, String, String, usize) {
         &font,
         &matia_core::render::html::Timeline::default(),
     );
-    LAST_GIDS.with(|c| {
+    LAST_CHARS.with(|c| {
         *c.borrow_mut() = res
             .pages
             .iter()
             .flat_map(|p| p.blocks.iter())
             .flat_map(|b| b.lines.iter())
             .flat_map(|l| l.glyphs.iter())
-            .map(|g| g.gid.to_u32())
+            .map(|g| g.ch)
             .collect()
     });
     (
@@ -48,11 +48,11 @@ fn pipeline() -> (String, String, String, usize) {
 }
 
 thread_local! {
-    static LAST_GIDS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    static LAST_CHARS: std::cell::RefCell<Vec<char>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn res_gids() -> Vec<u32> {
-    LAST_GIDS.with(|c| c.borrow().clone())
+fn res_chars() -> Vec<char> {
+    LAST_CHARS.with(|c| c.borrow().clone())
 }
 
 #[test]
@@ -94,40 +94,52 @@ fn test_e2e_three_outputs_share_one_layout() {
         glyphs, expected,
         "排版字形数必须等于源文本字形数（期望值来自源文本，不来自引擎）"
     );
-    // 内容判据：逐字形 gid 序列相等（不是数量相等；"把正文换成同长度的『啊』"数量断言照样能过）
-    let src_gids: Vec<u32> = matia_core::layout::paragraphs_from_text(&text)
+    // 内容判据：逐字形**源字符**序列相等（不是数量相等；"把正文换成同长度的『啊』"数量断言照样能过）
+    //
+    // ⚠️ T-22（D-04）之后这里比的是 `GlyphBox::ch` 而不是 `gid`。原因不是"放宽"，
+    // 是**判据本身换了对象**：整形接进生产路径后，引擎输出的是
+    //   · `locl` 换过的字形（思源宋体在 Latin 文本下把数字 `1/2/3…` 换成 63062+ 的本地化形），
+    //   · kern 改过的步进（`AV` 的 `A` 7539 → 6153），
+    //   · 将来的连字（`fi` → 1 个字形，**字形数少于字符数**）。
+    // 所以"字形 id == cmap 查表结果"这条判据在整形之后是错的——它对合法的整形结果报红。
+    // 等价且更强的那条是："每个字形还原出的源字符，按序拼起来 == 源文本"：
+    // 截断/换字/丢字/乱序照样会被抓住，而字体自己的替换（locl/kern/liga）不再误报。
+    // 字形 id 的**真实性**由 `tests/shape_wire.rs` 与 `tests/shape_features.rs` 单独钉。
+    let src_chars: Vec<char> = matia_core::layout::paragraphs_from_text(&text)
         .iter()
         .flat_map(|(_k, t)| t.chars())
         .filter(|c| !c.is_whitespace())
-        .filter_map(|c| matia_core::outline::glyph_for(&font, c))
-        .map(|g| g.to_u32())
+        .filter(|c| matia_core::outline::glyph_for(&font, *c).is_some())
         .collect();
-    let laid_gids: Vec<u32> = res_gids();
-    assert_eq!(laid_gids, src_gids, "排版字形 gid 序列必须与源文本逐字相同");
+    let laid_chars: Vec<char> = res_chars();
+    assert_eq!(
+        laid_chars, src_chars,
+        "排版字形的源字符序列必须与源文本逐字相同"
+    );
 
-    // 内容断言：排版出来的**字形 ID 序列**必须与源文本逐字对应（顺序也不能变）。
+    // 内容断言：排版出来的**源字符序列**必须与源文本逐字对应（顺序也不能变）。
     // 只比数量的话，"把正文换成同长度的『啊』"照样能过——数量不是内容。
     let res = matia_core::layout::layout_blocks(
         &matia_core::layout::paragraphs_from_text(&text),
         &font,
         &matia_core::layout::PageSetup::a4_default(),
     );
-    let want_gids: Vec<u32> = matia_core::layout::paragraphs_from_text(&text)
+    let want_chars: Vec<char> = matia_core::layout::paragraphs_from_text(&text)
         .iter()
         .flat_map(|(_k, t)| t.chars().collect::<Vec<char>>())
         .filter(|c| !c.is_whitespace())
-        .filter_map(|c| matia_core::outline::glyph_for(&font, c).map(|g| g.to_u32()))
+        .filter(|c| matia_core::outline::glyph_for(&font, *c).is_some())
         .collect();
-    let got_gids: Vec<u32> = res
+    let got_chars: Vec<char> = res
         .pages
         .iter()
         .flat_map(|p| p.blocks.iter())
         .flat_map(|b| b.lines.iter())
-        .flat_map(|l| l.glyphs.iter().map(|g| g.gid.to_u32()))
+        .flat_map(|l| l.glyphs.iter().map(|g| g.ch))
         .collect();
     assert_eq!(
-        got_gids, want_gids,
-        "排版字形序列必须与源文本逐字对应（期望值来自源文本，不来自引擎）"
+        got_chars, want_chars,
+        "排版字形的源字符序列必须与源文本逐字对应（期望值来自源文本，不来自引擎）"
     );
 
     // 内容判据：CharProc 数 == 唯一字形数（不是"有几个就行"）

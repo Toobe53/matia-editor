@@ -24,10 +24,15 @@ fn asset(rel: &str) -> std::path::PathBuf {
 }
 
 /// FNV-1a 64：确定性、无依赖、对顺序敏感（换序/换字/截断都会变）。
-fn fnv1a64(gids: &[u32]) -> u64 {
+///
+/// 输入是**源字符**（`GlyphBox::ch`），不是 `gid`。T-22（D-04）把整形接进生产路径后，
+/// `gid` 不再等于 cmap 查表结果：`locl` 会换数字的本地化形、`liga` 会让多个字符
+/// 共用一个字形。哈希的对象换成"每个字形还原出的源字符"后，判据反而更强也更稳：
+/// 它不依赖字体版本，却照样抓换字/换序/截断。
+fn fnv1a64(chars: &[char]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for g in gids {
-        for b in g.to_le_bytes() {
+    for c in chars {
+        for b in (*c as u32).to_le_bytes() {
             h ^= b as u64;
             h = h.wrapping_mul(0x0000_0100_0000_01b3);
         }
@@ -40,12 +45,12 @@ fn hashes(res: &LayoutResult) -> BTreeMap<u32, u64> {
     let mut m = BTreeMap::new();
     for page in &res.pages {
         for b in &page.blocks {
-            let gids: Vec<u32> = b
+            let chars: Vec<char> = b
                 .lines
                 .iter()
-                .flat_map(|l| l.glyphs.iter().map(|g| g.gid.to_u32()))
+                .flat_map(|l| l.glyphs.iter().map(|g| g.ch))
                 .collect();
-            let h = fnv1a64(&gids);
+            let h = fnv1a64(&chars);
             if let Some(prev) = m.insert(b.id.0, h) {
                 panic!(
                     "块 id {} 重复出现（哈希 {:016x} 与 {:016x}）——说明跨版式寻址会错块",
@@ -61,14 +66,13 @@ fn hashes(res: &LayoutResult) -> BTreeMap<u32, u64> {
 fn source_hashes(font: &FontRef<'_>, blocks: &[(BlockKind, String)]) -> BTreeMap<u32, u64> {
     let mut m = BTreeMap::new();
     for (i, (_k, text)) in blocks.iter().enumerate() {
-        let gids: Vec<u32> = text
+        let chars: Vec<char> = text
             .chars()
             .filter(|c| !c.is_whitespace())
-            .filter_map(|c| matia_core::outline::glyph_for(font, c))
-            .map(|g| g.to_u32())
+            .filter(|c| matia_core::outline::glyph_for(font, *c).is_some())
             .collect();
-        if !gids.is_empty() {
-            m.insert(i as u32, fnv1a64(&gids));
+        if !chars.is_empty() {
+            m.insert(i as u32, fnv1a64(&chars));
         }
     }
     m

@@ -51,7 +51,10 @@ const CONTROL_GOLDEN: [(usize, i32, &str); 9] = [
         "11/126000/0 11/126000/1 12/126000/0 12/126000/0 13/126000/0 12/126000/0 9/94500/172",
     ),
     (0, 20, "19/210000/0 19/210000/0 22/210000/0 20/210000/0"),
-    (0, 40, "39/420000/0 41/409897/0"),
+    // 2026-12-12 重 bless（D-04 / T-22）：`41/409897/0` → `41/409681/0`，行宽 −216 毫点。
+    // 这条语料里有 `《Matia文档》`，`Ma`/`at`/`ti` 三对 kern 生效 → 末行窄 0.216pt。
+    // 字符数（41）与 badness（0）都没变：**断行算法没动，动的是字形度量**。
+    (0, 40, "39/420000/0 41/409681/0"),
     (
         1,
         12,
@@ -216,6 +219,9 @@ fn test_kinsoku_whitespace_never_starts_line() {
 
 #[test]
 fn test_control_whitespace_free_layout_unchanged() {
+    // 判据不变（九档逐字节相等），只是把"第一处不符就 panic"改成"收齐九档再报"：
+    // 重 bless 时要一次看全，不要跑九次。诊断输出用 `--nocapture` 才打出来。
+    let mut mismatched: Vec<String> = Vec::new();
     for (idx, em_times, golden) in CONTROL_GOLDEN {
         let text = CONTROL_TEXTS[idx];
         assert!(
@@ -224,14 +230,25 @@ fn test_control_whitespace_free_layout_unchanged() {
         );
         let setup = setup_with_measure(em_times);
         let lines = lines_of(text, &setup);
-        assert_eq!(
-            signature(&lines),
-            golden,
-            "反例语料 #{idx} 在 {em_times}em 版心下的断行签名变了：修复只应影响「空白 → 禁则」"
-        );
+        let got = signature(&lines);
+        println!("[control-golden] ({idx}, {em_times}, \"{got}\")");
+        if got != golden {
+            mismatched.push(format!(
+                "  ({idx}, {em_times}, \"{got}\")   // 期望 \"{golden}\""
+            ));
+        }
         // 基线文本本身就是禁则合规的（断点处都有惩罚点），顺手把它也钉住
         assert_kinsoku(&format!("反例 #{idx}/{em_times}em"), &lines);
     }
+    assert!(
+        mismatched.is_empty(),
+        "反例语料断行签名变了（{}/{} 档）。这些语料不含空白，所以它们的变化只可能来自\
+         **度量**：D-04（T-22 把整形接进生产路径）开了 kern，含拉丁词的档位行宽会变窄。\
+         逐条核对后按下面这九行重 bless（并在 docs/dev/visual-baseline.md 记账）：\n{}",
+        mismatched.len(),
+        CONTROL_GOLDEN.len(),
+        mismatched.join("\n")
+    );
 }
 
 // ---------------------------------------------------------------------------

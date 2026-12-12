@@ -431,15 +431,24 @@ fn test_cache_key_must_include_font_size() {
 
 // ---------------------------------------------------------------- 验收：逐字节不变
 
-/// 优化前（HEAD `cde169c` 的 release 二进制）产出的 SHA-256。
+/// 优化后产出的 SHA-256（`cde169c` 优化时的金标，2026-12-12 由 T-22 重 bless）。
 ///
-/// 来源：`shasum -a 256 out/h2/base/lesson-3p/lesson-3p.svg`
+/// 来源：`shasum -a 256 out/o1-after/lesson-3p.svg`
 /// （`matia typeset docs/sample/lesson-3p.txt --font assets/fonts/SourceHanSerifSC-Regular.otf`），
 /// 与下面 `pipeline` 在本进程内算出的哈希**逐字符相同**（同一输入 → 同一次 layout → 同一份字节）。
 /// 本文件里的 SHA-256 实现也由此与 coreutils 的结果对齐。
-const GOLDEN_SVG_SHA256: &str = "4267c52cf46f38c6a1404361bed5df97822c574354727a1bb9f66b8a22b87ebf";
-/// 优化前同一份 layout 的 HTML（标题固定为 `"bench"`，因此与 CLI 的 `lesson-3p` 标题只差标题字节）。
-const GOLDEN_HTML_SHA256: &str = "dec420156e6067bdddecd5e97307669d44231de28a63098f2ac54506f989916f";
+///
+/// # 为什么 2026-12-12 重 bless（不是"放开判据"）
+///
+/// 这份金标原本钉的是"缓存优化不得改输出"。T-22 把整形接进生产路径后，**输出本来就该变**：
+/// D-04 开了 `kern`/`liga`，思源宋体在 Latin 文本上还会应用 `locl`（数字 1/2/3…
+/// → 63062+ 的本地化形）。所以旧的 `4267c52c…` 是"整形之前"的字节，留着它等于
+/// 要求新代码不生效。重 bless 后它钉的东西更强了：**整形结果必须确定性**——
+/// 同一次 layout 两次导出逐字节相同，且与磁盘上那份 PDF/SVG/HTML 一致。
+/// 记账位置：`docs/dev/visual-baseline.md` §「D-04 基线重 bless」。
+const GOLDEN_SVG_SHA256: &str = "cce69b8daeb5b8d779ce260cee63f182c0b71c06bb7bbb8eabb72c349e31b551";
+/// 同一份 layout 的 HTML（标题固定为 `"bench"`，因此与 CLI 的 `lesson-3p` 标题只差标题字节）。
+const GOLDEN_HTML_SHA256: &str = "6c564ef9112f56f04f1f2c4bc7c2caaa1c9b6f7ae7b4e7de1901c903a2e4301f";
 
 #[test]
 fn test_svg_bytes_unchanged_by_cache() {
@@ -459,7 +468,9 @@ fn test_svg_bytes_unchanged_by_cache() {
         GOLDEN_SVG_SHA256,
         "SVG 必须与优化前逐字节相同（纯性能优化不得改输出）"
     );
-    assert_eq!(cached.len(), 4_259_153, "SVG 字节数必须仍是 4,259,153");
+    // 字节数跟着重 bless 一起变（4_259_153 → 4_257_437，−1716 B）：
+    // kern 让 Latin 字形变窄 → `d="M…"` 路径串里的定点数字短了一截。
+    assert_eq!(cached.len(), 4_257_437, "SVG 字节数必须仍是 4,257,437");
 }
 
 #[test]
@@ -479,7 +490,8 @@ fn test_html_bytes_unchanged_by_cache() {
         GOLDEN_HTML_SHA256,
         "HTML 必须与优化前逐字节相同（纯性能优化不得改输出）"
     );
-    assert_eq!(cached.len(), 4_260_685, "HTML 字节数必须仍是 4,260,685");
+    // 4_260_685 → 4_258_969（−1716 B），与 SVG 同一笔账：kern 让路径串变短。
+    assert_eq!(cached.len(), 4_258_969, "HTML 字节数必须仍是 4,258,969");
 }
 
 /// 单页版（`page_to_svg`）也走同一个缓存，且与多页版的对应片段一致。

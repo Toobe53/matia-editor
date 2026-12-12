@@ -8,6 +8,8 @@
 pub mod kp;
 
 use crate::geom::Length;
+use crate::shape::features::ShapeFeatures;
+use crate::shape::{shape_runs, ShapedRun, Shaper};
 use kp::{Item, INF_PENALTY};
 
 /// 行首禁则字符（不能出现在行首）。
@@ -96,16 +98,55 @@ pub struct LineSpan {
 }
 
 /// 一个排版字符：字形层的最小单元（**空白不是 token**，它只贡献一根胶）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// # 一个字形一个 token（T-22）
+///
+/// 字段与 `hb_glyph_info_t` + `hb_glyph_position_t` 一一对应，但单位已换成 [`Length`]。
+/// 五条不变量（`tests/shape_wire.rs` 与 `layout/build.rs` 的单元测试钉着）：
+///
+/// 1. **`adv` 是唯一推进笔位的量**；`x_offset`/`y_offset` **只挪落点**。
+///    阿拉伯文的元音符号 `adv == 0`、只靠 offset 贴基字——把两者合并成一个宽度，
+///    附标会全部跑到行首（ADR-0018 第 2 项）。
+/// 2. **token 数 ≠ 字符数**：连字（`fi` → 1 个字形）让一个 token 覆盖 2 个以上码点。
+///    覆盖范围由 `[cluster_start, cluster_end)` 给出（**UTF-8 字节**下标，与 HarfBuzz
+///    的 `cluster` 同一坐标系）。一个 token 仍然对应恰好一个 `Item::Box`，
+///    所以 `BreakToLine` 的"一断点一行"契约不变（T-23 才改成簇级记账）。
+/// 3. `ch` 是**簇的首字符**（代表字符）。整簇的字符要反查时用 `cluster_start`/`cluster_end`。
+/// 4. 禁则按**簇的首尾字符**判：行首禁则看 `ch`，行尾禁则看簇的末字符——
+///    否则 `，` 只要与前一字符连成一簇就绕过了禁则（ADR-0018 第 3 项）。
+/// 5. `gid == 0` 表示字形号还没回填（cmap 回退路径），**不是** `.notdef`：
+///    整形路径产出的 token 一定带真实 gid。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Token {
-    /// 原始字符（文本层按它写 ToUnicode，不必反查 cmap）
+    /// 簇的**首字符**（文本层按它写 ToUnicode，不必反查 cmap）
     pub ch: char,
     /// 字体字形号；`line/` 不认识字体，由调用方回填（0 = 未解析）
     pub gid: u32,
-    /// 步进
+    /// 步进（来自 HarfBuzz 的 `x_advance`）：**唯一**推进笔位的量
     pub adv: Length,
     /// 字号
     pub size: Length,
+    /// 水平偏移（来自 `x_offset`）：只挪落点，不进笔位、不进行宽
+    pub x_offset: Length,
+    /// 垂直偏移（来自 `y_offset`）：基线上方向的位移（**向上为正**）
+    pub y_offset: Length,
+    /// 本字形所属**簇**在源文本中的字节起点（含）
+    pub cluster_start: usize,
+    /// 簇的字节终点（不含）——`cluster_start == cluster_end` 只可能是构造错误
+    pub cluster_end: usize,
+}
+
+/// 一个"元素"：字形，还是空白。
+///
+/// 空白**不进整形**、也**不是** token：它在 KP 里是一根胶（`Item::Glue`）。
+/// 抽成元素流是为了让"整形路径"和"cmap 回退路径"共用同一段禁则/间距代码——
+/// 两条路径若各写一遍，禁则规则迟早在其中一条里腐烂。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Atom {
+    /// `tokens` 里的下标
+    Glyph(usize),
+    /// 一根空白胶
+    Space,
 }
 
 /// 把文本切成"KP 项序列 + 字形 token"——**唯一的** tokenizer，禁则在此落地。
@@ -122,6 +163,17 @@ pub struct Token {
 ///    或空白后第一个非空白字符是行首禁则时，在胶后补一个 `INF_PENALTY` 惩罚点——
 ///    胶的宽度/伸缩量不动（"空白处可断"这个正确行为在合法位置照旧成立）。
 ///
+/// # 这是 **cmap 回退路径**（T-22 之后的定位）
+///
+/// 生产路径是 [`tokenize_items_shaped`]（吃 HarfBuzz 的整形结果）。本函数保留两个用途：
+/// ① 整形器不可用/整形失败时的确定性回退（字体字节拿不到、或整形库拒收）；
+/// ② 只关心"字符 → 宽度"的回归测试（`tests/kinsoku_whitespace.rs`、
+///    `test_line_tokenize_items_boxes_match_tokens_and_kinsoku`）用它，不必起整形器。
+///
+/// 两条路径的**几何不保证逐 milli 相同**：整形路径会应用 `kern`/`liga`（D-04），
+/// 而 cmap 路径给的是"逐字符 cmap 步进"。所以"改前改后逐字节相同"这条门在 D-04 之后
+/// 不成立（见 `docs/dev/visual-baseline.md`）。
+///
 /// `measure` 返回 `None` 表示该字缺字（cmap 未覆盖）：整字跳过、不产盒子，
 /// 也不影响前后字符的断点关系（M1 由字体回退链处理，PRD §9.4）。
 /// `available` 是断行带宽；超宽词的预切由 `kp::emergency_breaks` 兜底。
@@ -133,19 +185,149 @@ pub fn tokenize_items(
 ) -> (Vec<Item>, Vec<Token>) {
     // 带宽为 0 时 KP 会退化成"每项一行"，属于调用方的错，不该静默产出怪版面
     debug_assert!(available.milli() > 0, "断行带宽必须 > 0");
-
-    let mut items: Vec<Item> = Vec::with_capacity(text.len() * 2 + 2);
+    let mut atoms: Vec<Atom> = Vec::with_capacity(text.len());
     let mut tokens: Vec<Token> = Vec::with_capacity(text.len());
+    for (bidx, c) in text.char_indices() {
+        if c.is_whitespace() {
+            atoms.push(Atom::Space);
+            continue;
+        }
+        let Some(adv) = measure(c) else {
+            continue; // 缺字：跳过，且不改 prev（断点关系仍按可见字符算）
+        };
+        let idx = tokens.len();
+        tokens.push(Token {
+            ch: c,
+            gid: 0,
+            adv,
+            size: em,
+            x_offset: Length::ZERO,
+            y_offset: Length::ZERO,
+            cluster_start: bidx,
+            cluster_end: bidx + c.len_utf8(),
+        });
+        atoms.push(Atom::Glyph(idx));
+    }
+    items_from_atoms(&atoms, tokens, text, em)
+}
+
+/// 走 **HarfBuzz 整形**的统一 tokenizer（ADR-0018 第 2/3/5 项，T-22 的落地点）。
+///
+/// 步骤与任务书一致：
+/// 1. `shape_runs` 内部按 [`split_runs`](crate::shape::script::split_runs) 切 script run，
+///    每个 run 用 `features.effective_for(script)` 整形（阿语强制项由此叠加）；
+/// 2. 每个字形 → 一个 [`Token`]（`adv` / `x_offset` / `y_offset` 三个量分开存）；
+/// 3. 每个字形带着自己所属**簇**的字节区间（连字时 token 数 < 字符数）；
+/// 4. 空白仍按老逻辑：一根胶、不进整形、不成 token。
+///
+/// 整形失败（或整形器给不出结果）时**整段**退回 [`tokenize_items`] 的 cmap 路径：
+/// 一半整形一半不回退会排成乱码，而"确定性回退"至少版面自洽。
+///
+/// `measure` 只在回退路径上用得到；整形路径靠字体自己的 cmap+GSUB/GPOS，
+/// 不再逐字符问宽度。
+pub fn tokenize_items_shaped(
+    text: &str,
+    em: Length,
+    available: Length,
+    shaper: &dyn Shaper,
+    features: &ShapeFeatures,
+    measure: &mut dyn FnMut(char) -> Option<Length>,
+) -> (Vec<Item>, Vec<Token>) {
+    debug_assert!(available.milli() > 0, "断行带宽必须 > 0");
+    match shape_runs(shaper, text, em, features) {
+        Ok(runs) => {
+            let (atoms, tokens) = shaped_atoms(text, em, &runs);
+            items_from_atoms(&atoms, tokens, text, em)
+        }
+        Err(_) => tokenize_items(text, em, available, measure),
+    }
+}
+
+/// 整形结果 → 元素流 + token 流。
+///
+/// **字形顺序 = HarfBuzz 的输出顺序**（视觉序）。RTL 的 run 里这就是从右到左读的
+/// 视觉逆序，而笔位是正向累加的，所以按输出序落点才正确；段落级 bidi 重排
+/// （UAX #9，把多个 run 排成视觉序）是 T-41，不在本层。
+fn shaped_atoms(text: &str, em: Length, runs: &[ShapedRun]) -> (Vec<Atom>, Vec<Token>) {
+    let mut atoms: Vec<Atom> = Vec::new();
+    let mut tokens: Vec<Token> = Vec::new();
+    for run in runs {
+        for (gi, glyph) in run.glyphs.iter().enumerate() {
+            let Some(span) = run.cluster_of(gi) else {
+                continue;
+            };
+            let slice = text.get(span.byte_start..span.byte_end).unwrap_or("");
+            if slice.is_empty() {
+                continue;
+            }
+            if slice.chars().all(char::is_whitespace) {
+                // 空白不进 token：一个空白字符一根胶（与 cmap 路径同粒度）
+                for _ in slice.chars() {
+                    atoms.push(Atom::Space);
+                }
+                continue;
+            }
+            if glyph.gid == 0 {
+                // `.notdef` = 该字缺字。与 cmap 路径 `measure() == None` 等价：跳过、
+                // 不产盒子、不改断点关系。（"缺字必须硬报 MT-3003"是 spec §3.3.7 第 7 项，
+                // 属于 line/ 之外的错误通道，不在 T-22 的范围。）
+                continue;
+            }
+            let Some(first) = slice.chars().next() else {
+                continue;
+            };
+            let idx = tokens.len();
+            tokens.push(Token {
+                ch: first,
+                gid: glyph.gid,
+                adv: glyph.x_advance,
+                size: em,
+                x_offset: glyph.x_offset,
+                y_offset: glyph.y_offset,
+                cluster_start: span.byte_start,
+                cluster_end: span.byte_end,
+            });
+            atoms.push(Atom::Glyph(idx));
+        }
+    }
+    (atoms, tokens)
+}
+
+/// 簇的**末**字符（行尾禁则按它判；见 [`Token`] 第 4 条不变量）。
+///
+/// 区间非法（理论上不可能）时退回 `ch`：不 panic（H1）。
+fn cluster_last_char(text: &str, tok: &Token) -> char {
+    text.get(tok.cluster_start..tok.cluster_end)
+        .and_then(|s| s.chars().next_back())
+        .unwrap_or(tok.ch)
+}
+
+/// 元素流 → KP 项序列。**禁则/中西文间距只在这里实现一次**（两条路径共用）。
+///
+/// 与 T-22 之前的逐字符实现逐条对齐（那段代码的注释全部保留有效）：
+/// - 空白 → 一根 Glue，并把 `prev` 清空（空白两侧不叠中西文间距）；
+/// - 跨空白的禁则：看空白两侧的非空白字符，非法则在胶后补零宽 `INF_PENALTY`；
+/// - 相邻字形之间：禁则 → `Penalty{width: gap, INF}`，合法 → `Glue{width: gap, …}`；
+/// - 段末：零宽胶 + `-INF_PENALTY`（末行据此识别 parfillskip）。
+///
+/// 与逐字符实现的唯一区别是**判定单位从"字符"变成"簇"**：跨字符边界取
+/// 前簇的末字符 / 后簇的首字符（T-22 的簇语义；T-23 会把它扩到断点记账）。
+fn items_from_atoms(
+    atoms: &[Atom],
+    tokens: Vec<Token>,
+    text: &str,
+    em: Length,
+) -> (Vec<Item>, Vec<Token>) {
+    let mut items: Vec<Item> = Vec::with_capacity(atoms.len() * 2 + 2);
     let mut prev: Option<char> = None;
     // 空白前最后一个**产出盒子**的非空白字符：`prev` 遇空白会被清掉（空白两侧不叠
-    // 中西文间距），但禁则判定需要跨过空白看到它（见函数文档第 4 条）。
+    // 中西文间距），但禁则判定需要跨过空白看到它（见 [`tokenize_items`] 第 4 条）。
     let mut prev_nonspace: Option<char> = None;
-    // 上一项是空白胶（或空白后紧跟的缺字）：下一个产出盒子的字符要补禁则判定。
+    // 上一项是空白胶：下一个产出盒子的字符要补禁则判定。
     let mut after_space = false;
 
-    for c in text.chars() {
-        if c.is_whitespace() {
-            // 空白：一根可断可伸的胶（TeX 里空格本来就是 glue）
+    for atom in atoms {
+        if matches!(atom, Atom::Space) {
             items.push(Item::Glue {
                 width: Length::from_em_per_mille(em, 250),
                 stretch: Length::from_em_per_mille(em, 500),
@@ -155,15 +337,20 @@ pub fn tokenize_items(
             after_space = true;
             continue;
         }
-        let Some(adv) = measure(c) else {
-            continue; // 缺字：跳过，且不改 prev（断点关系仍按可见字符算）
+        let Atom::Glyph(i) = *atom else {
+            continue;
         };
+        let Some(tok) = tokens.get(i) else {
+            continue;
+        };
+        let head = tok.ch;
+        let tail = cluster_last_char(text, tok);
         if after_space {
             // 跨过空白看两侧的非空白字符：任一侧是禁则字符 → 这根空白胶后不得断行。
             // 惩罚点宽度 0（空白胶已经供了间距），只负责把断点判死。
             after_space = false;
             if let Some(p) = prev_nonspace {
-                if is_tail_forbidden(p) || is_head_forbidden(c) {
+                if is_tail_forbidden(p) || is_head_forbidden(head) {
                     items.push(Item::Penalty {
                         width: Length::ZERO,
                         cost: INF_PENALTY,
@@ -172,8 +359,8 @@ pub fn tokenize_items(
                 }
             }
         } else if let Some(p) = prev {
-            let gap = between_gap(p, c, em);
-            if is_tail_forbidden(p) || is_head_forbidden(c) {
+            let gap = between_gap(p, head, em);
+            if is_tail_forbidden(p) || is_head_forbidden(head) {
                 // 禁则：此处不得断行——行首禁则不会被顶到行首，行尾禁则不会被留在行尾
                 items.push(Item::Penalty {
                     width: gap,
@@ -188,15 +375,9 @@ pub fn tokenize_items(
                 });
             }
         }
-        items.push(Item::Box { width: adv });
-        tokens.push(Token {
-            ch: c,
-            gid: 0,
-            adv,
-            size: em,
-        });
-        prev = Some(c);
-        prev_nonspace = Some(c);
+        items.push(Item::Box { width: tok.adv });
+        prev = Some(tail);
+        prev_nonspace = Some(tail);
     }
 
     // 段末强制断点：末行据此识别（\parfillskip）

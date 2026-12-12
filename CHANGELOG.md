@@ -5,6 +5,52 @@
 ## [Unreleased]
 
 ### Added
+- **T-22 / ADR-0018 第 2、3、5 项：HarfBuzz 真接入 —— advance 与位置分离（全链条第一个实接点）**。
+  `shape/mod.rs` 新增正式入口 `shape_runs(&dyn Shaper, text, size, features) -> Result<Vec<ShapedRun>, ShapeError>`
+  （内部 `split_runs` → 逐 run 整形，特性取 `features.effective_for(run.script)`）+ 契约类型
+  `ShapedRun` / `ShapedGlyph`（`gid`/`cluster`/`x_advance`/`y_advance`/`x_offset`/`y_offset`，单位已换 `Length`）/
+  `ClusterSpan`（`byte_start`/`byte_end`/`glyph_start`/`glyph_end`）/ `ShapeError` / `ShapeFont::new` /
+  `Shaper` trait（**`line/` 只认这个 trait，不认识整形库** —— "换库只影响 `shape/`"由结构保证，不靠约定）。
+  **S = `size.milli()`**，输出整数直接就是 1/1000pt：边界上零除法、零浮点、零二次舍入（T-20 spike §4.1）。
+  `line/mod.rs::Token` **加 4 个字段**：`x_offset`/`y_offset`/`cluster_start`/`cluster_end`（字段只增不删），
+  新增 `tokenize_items_shaped`（整形路径；整形失败**整段**退回原 cmap 路径 `tokenize_items`，不半整形）。
+  `layout/build.rs::place_line` 改为 `落点 = 笔位 + x_offset`、**笔位只由 `adv` 推进**、
+  `baseline = −y_offset`；`layout/build.rs` 的字形号回填改成**只补 `gid == 0`**
+  （按 `ch` 反查 cmap 会把连字字形覆盖成单字形）。
+  **簇语义**：一个字形一个 token（而不是一簇一个 token），token 覆盖的字符由
+  `[cluster_start, cluster_end)` 给出 → **"一 token 一 Box"契约不变**，`BreakToLine` 不动；
+  禁则按**簇的首尾字符**判定（跨字符边界取前簇末字符/后簇首字符）。
+  证据：`crates/matia-core/tests/shape_wire.rs` 6 条 + `layout/build.rs` 单元测试
+  `test_place_line_mark_offsets_do_not_touch_line_width`，五项验收逐条对账：
+  ① **1/8pt 网格逐 milli 相等**：10 000/10 500/11 000 milli 下 50 个汉字的 gid 与 advance
+  与 cmap 路径**逐 milli 全等**、总宽恰好 50em；负控制：12.3pt 时整形 12 300 / cmap 12 297（差 3，
+  错在 cmap 的 ppem `floor`，不是整形）；
+  ② **kern**：`AV`@10.5pt 整段 13 650（kern=1）vs 15 036（kern=0），**差 1 386**，`A` 6 153/7 539；
+  ③ **阿语**：11 码点→10 字形，gid 与官方期望逐字形相同；5 个 mark advance=0 且 offset≠0
+  （`uni0651` x=187/y=736、`uni064E` y=1 259）；`place_line` 之后每个字形 x = 笔位 + x_offset
+  （mark 确实离开笔位）、行宽只由 advance 决定；lam-alef 簇实测覆盖 **12 字节/6 码点**（连字 + 4 marks + alef，
+  cluster 归并的实测值，不是"2 码点"）；
+  ④ **连字**：`fi` → **1 个 token**（gid 58 903）且簇覆盖 2 字节；关 `liga` 回到 2 个字形；
+  中英混排 `中fi文` → 3 个 token（连字没吞掉后面的汉字）；
+  ⑤ **大幅面**：`lesson-3p.txt` 3 页 / 4 843 字形（= 4 848 源字符 − 5 处 `ccmp` 合并的 `——`），
+  PDF 带 `/ToUnicode`，`scripts/sample.sh` 的三项硬断言全绿。
+  **基线重 bless（D-04 的必然结果，不是回归）**：PDF `46a7231d…` → `efd2b678…`、
+  SVG `4267c52c…` → `cce69b8d…`、HTML `f1039f2b…` → `02334787…`；
+  像素判据**几何 3/3 过**（墨迹包围盒端点差 ≤1px）、视觉仅第 1 页超阈（0.73%，第 2/3 页 Δ>32 为 0）；
+  账在 `docs/dev/visual-baseline.md` §9。`export_cache.rs` 的两条 SHA-256 金标与字节数同步重 bless。
+  **已知退化（T-23 的活，不是 T-22 能修的）**：文本层序列保真 99.96% → **99.86%**
+  —— `ccmp` 把 `——` 并成 1 个字形，而 `GlyphBox::ch` 只能装一个字符，ToUnicode 少还原一个 `—`；
+  修法是"一字形 → 多字符"的 ToUnicode 映射（`render/pdf_text.rs`，spec §3.3.3 判据 4）。
+  **另一个缺口**：`y_offset` 已写进 `GlyphBox::baseline`，但 pass 2 会把它统一覆写成行基线
+  （`layout/stack.rs` 不属本任务 owner 区），**附标的纵向位移目前到不了渲染层**。
+  因 D-04 而更新的既有测试（逐条列明，未偷偷改断言）：`e2e_content.rs` / `e2e_typeset.rs` /
+  `dual_layout_content.rs` 的判据从"字形 id == cmap 查表"改成"字形还原出的源字符序列 == 源文本"
+  （`locl` 会换数字字形、`liga` 会改字形数，旧判据对**合法**的整形结果报红）；
+  `kinsoku_whitespace.rs` 的 `CONTROL_GOLDEN` **1/9 档**重 bless（`(0,40)` 行宽 409 897 → 409 681，
+  `《Matia文档》` 的 `Ma/at/ti` 三笔 kern）；`break_index_invariant.rs` 的独立复算改走
+  `tokenize_items_shaped`（否则是"用错尺子的证人"）。公开面 +4 行（`tokenize_items_shaped` /
+  `cluster_of` / `ShapeFont::new` / `shape_runs`），`tools/api-surface.txt` 手工插行并订正了
+  已经陈旧的条目计数（206 → 238）。
 - **T-25 / ADR-0018 第 5、6 项：整形特性开关 + script/direction 推断（D-04 已定为「开」）**。
   新增 `matia-core/shape/features.rs`：`ShapeFeatures`（**定长、有序、`Copy`** 的 tag 集合，
   容量 `MAX_FEATURES = 12`）、`ShapeTag`（4 字节 OpenType tag；`parse` 拒绝空串/超长/非 ASCII，

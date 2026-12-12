@@ -14,9 +14,14 @@
 //! ## 本文件怎么测（不碰 crate 内部）
 //!
 //! `layout::build` 是 `pub(crate)`，映射本体（`BreakToLine`）集成测试看不见。所以这里用
-//! **公开 API 独立复算**断点数：`line::tokenize_items` + `line::kp::break_items_converged`
+//! **公开 API 独立复算**断点数：`line::tokenize_items_shaped` + `line::kp::break_items_converged`
 //! 是生产断行层本身，`layout::layout_blocks` 是生产排版入口。逐个段落比对
 //! 「复算出来的断点数」与「版面里实际排出的行数」，二者必须逐段相等：
+//!
+//! **T-22 之后必须走整形路径**：生产 `layout/build.rs` 用的是 `tokenize_items_shaped`
+//! （HarfBuzz，D-04 开 kern/liga）。本文件若继续用 cmap 版 `tokenize_items`，两侧的
+//! 度量就不一样了——那会让这条"外部证人"变成"用错尺子的证人"（今天是巧合相等，
+//! 换个语料就会假红或假绿）。所以这里显式构造同一个整形器，走同一个入口。
 //!
 //! - 相等 ⇒ 映射严格递增且恒等 ⇒ pass 2 用行号当断点号**今天是对的**；
 //! - 不相等 ⇒ 会打印具体段落、断点数与行数，直接指出违规段落。
@@ -39,6 +44,7 @@ use std::collections::BTreeMap;
 
 use matia_core::geom::Length;
 use matia_core::layout::{layout_blocks, paragraphs_from_text, BlockKind, LayoutResult, PageSetup};
+use matia_core::shape::{ShapeFont, Shaper};
 use skrifa::FontRef;
 
 const FONT_REL: &str = "assets/fonts/SourceHanSerifSC-Regular.otf";
@@ -80,8 +86,24 @@ fn recompute_break_count(
     let mut measure = |c: char| -> Option<Length> {
         matia_core::outline::glyph_for(font, c).map(|g| matia_core::outline::advance(font, g, size))
     };
-    let (items, tokens) =
-        matia_core::line::tokenize_items(text, size, setup.content_width(), &mut measure);
+    // 与生产同一条入口：整形器 + PageSetup 里的 features（D-04 的 kern/liga）。
+    // 整形器构造失败时退回 cmap 路径（与 `layout/build.rs` 的回退完全一致）。
+    let shaper = ShapeFont::new(
+        font.data().as_bytes().to_vec(),
+        font.ttc_index().unwrap_or(0),
+    )
+    .ok();
+    let (items, tokens) = match shaper.as_ref() {
+        Some(s) => matia_core::line::tokenize_items_shaped(
+            text,
+            size,
+            setup.content_width(),
+            s as &dyn Shaper,
+            &setup.shape_features,
+            &mut measure,
+        ),
+        None => matia_core::line::tokenize_items(text, size, setup.content_width(), &mut measure),
+    };
     if tokens.is_empty() {
         return None; // 全是缺字/空白：不产盒子（PRD §7.1）
     }
