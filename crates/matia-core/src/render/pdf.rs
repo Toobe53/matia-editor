@@ -37,7 +37,7 @@ use crate::geom::Length;
 use crate::layout::{GlyphBox, LayoutResult};
 use crate::outline::{to_pdf_ops, PathCmd, Point};
 use crate::render::pdf_text::TextLayer;
-use skrifa::{FontRef, GlyphId};
+use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -181,13 +181,331 @@ fn for_each_point(cmds: &[PathCmd], mut f: impl FnMut(Point)) {
     }
 }
 
-/// 把布局结果写成多页 PDF（字形为矢量轮廓，**不嵌入字体**）。
+/// 把布局结果写成多页 PDF：**嵌入 CFF 子集**（`Type0` / `Identity-H`），
+/// 字体没有 `CFF ` 表时回退到旧的字形程序路径。
+///
+/// 两条路的差别（ADR-0017）：
+///
+/// | | Type0 + CFF 子集（默认） | Type3 + `/CharProcs`（兜底） |
+/// |---|---|---|
+/// | 字形数据 | 一份 CFF 子集（~150 KB） | 每 (gid, 字号) 一个流（3 页样张 593 个） |
+/// | 文本层码 | 2 字节 = CID（= 原 gid） | 1 字节 = 仓内码（255 格就分仓） |
+/// | `pdffonts` | `emb=yes sub=yes uni=yes` | `emb=yes sub=no uni=yes` |
+///
+/// 回退条件：字体不是 CID-keyed CFF、CFF 用了我们不展开的特性、或子集自检失败。
+/// 回退**不是降级体验**：产物仍然完整（只是体积回到 142 KB/页）。
+pub fn layout_to_pdf(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
+    if let Some(pdf) = layout_to_pdf_type0(res, font) {
+        return pdf;
+    }
+    layout_to_pdf_type3(res, font)
+}
+
+/// 子集前缀的 tag。
+///
+/// **必须全大写字母**：poppler 的 `FontInfo`（`pdffonts` 的 `sub` 列）判断规则是
+/// "从头扫到大写字母为止，下一个字符必须是 `+`"——夹进数字就扫不过去，
+/// 明明子集化了也报 `sub=no`（实测）。
+const SUBSET_TAG: &str = "MATIAP";
+
+/// Type0 / `CIDFontType0` / `Identity-H` 路径（ADR-0017）。
+///
+/// 返回 `None` = "这条路走不通，请回退 Type3"：字体没有 `CFF ` 表、不是 CID-keyed、
+/// CFF 用了我们不展开的特性、或子集自检失败。**任何一条都不该让导出失败**。
+fn layout_to_pdf_type0(res: &LayoutResult, font: &FontRef<'_>) -> Option<Vec<u8>> {
+    let s = &res.setup;
+    let w = s.width.to_pt_f64();
+    let h = s.height.to_pt_f64();
+
+    // ---- 1) 收集本份文档用到的字形（文档顺序）----
+    let mut gids: BTreeSet<u16> = BTreeSet::new();
+    let mut pairs: Vec<(u16, char, i32)> = Vec::new();
+    for page in &res.pages {
+        for block in &page.blocks {
+            for line in &block.lines {
+                for g in &line.glyphs {
+                    let gid = g.gid.to_u32() as u16;
+                    gids.insert(gid);
+                    pairs.push((gid, g.ch, em_width(g)));
+                }
+            }
+        }
+    }
+    if pairs.is_empty() {
+        // 空文档交给 Type3 路径：它在这条输入上的产物已被测试钉住。
+        return None;
+    }
+
+    // 原字体 gid → charset 里的 CID（读不出来就回退）
+    let cid_table = crate::render::cff::cid_table(font.data().as_bytes(), &gids).ok()?;
+
+    // ---- 2) CID 分派：主形用 charset 的 CID；同一字形被第二个字符引用时另给一个 CID ----
+    //
+    // 为什么必须分开：`/ToUnicode` 的左侧是**码**，一个码只能映射一个 Unicode。
+    // 若 `-`(U+002D) 与 `−`(U+2212) 落到同一个 glyph，共用一个 CID 就必然丢掉一个字符
+    // —— 那正是 S1 的 99.96% 保真度不能碰的地方。Type3 路径靠 "(gid, 字符)" 双键避开了它，
+    // 这里靠"别名 CID + 同字形的第二份 charstring"达到同样效果。
+    let mut pair_cid: BTreeMap<(u16, char), u16> = BTreeMap::new();
+    let mut primary: BTreeMap<u16, u16> = BTreeMap::new();
+    let mut aliases: Vec<(u16, u16)> = Vec::new();
+    let mut ch_of_cid: BTreeMap<u16, char> = BTreeMap::new();
+    let mut width_of_cid: BTreeMap<u16, i32> = BTreeMap::new();
+    let mut cids_used: BTreeSet<u16> = cid_table.values().copied().collect();
+    let mut next_alias: u16 = u16::MAX;
+    for &(gid, ch, w) in &pairs {
+        if pair_cid.contains_key(&(gid, ch)) {
+            continue;
+        }
+        let cid = match primary.get(&gid).copied() {
+            Some(_) => {
+                // 别名：从 65535 往下找第一个没被任何主 CID 占用的码。
+                let mut found = None;
+                while next_alias > 0 {
+                    let cand = next_alias;
+                    next_alias -= 1;
+                    if !cids_used.contains(&cand) {
+                        cids_used.insert(cand);
+                        found = Some(cand);
+                        break;
+                    }
+                }
+                let cid = found?;
+                aliases.push((gid, cid));
+                cid
+            }
+            None => {
+                let cid = *cid_table.get(&gid)?;
+                primary.insert(gid, cid);
+                cids_used.insert(cid);
+                cid
+            }
+        };
+        pair_cid.insert((gid, ch), cid);
+        ch_of_cid.insert(cid, ch);
+        width_of_cid.insert(cid, w);
+    }
+
+    // ---- 3) CFF 子集 ----
+    let mut glyphs: Vec<(u16, u16)> = primary.iter().map(|(&g, &c)| (g, c)).collect();
+    let mut alias_sorted = aliases.clone();
+    alias_sorted.sort_unstable();
+    glyphs.extend(alias_sorted);
+    // 子集前缀：阅读器判断"是否已子集化"看的是**字体内部**的 PostScript 名（实测 poppler），
+    // 所以要连 CFF 的 Name INDEX 一起改，不能只改 `/BaseFont`。
+    let subset_tagged = format!(
+        "{SUBSET_TAG}+{}",
+        crate::render::cff::postscript_name(font.data().as_bytes())?
+    );
+    let sub =
+        crate::render::cff::subset_cff_plan(font.data().as_bytes(), &glyphs, Some(&subset_tagged))
+            .ok()?;
+    // 之后 `/BaseFont` / `/FontName` 用的都是**子集字体里的名字**（同一个字符串），
+    // 保证 PDF 字典与嵌入字体自报的名字一致——`pdffonts` 的 `sub` 列看的是后者。
+    let base = sub.postscript_name().to_string();
+
+    // ---- 4) 每页内容流：2 字节码 = CID ----
+    let mut streams: Vec<Vec<u8>> = Vec::new();
+    for page in &res.pages {
+        let mut c = String::new();
+        for block in &page.blocks {
+            for line in &block.lines {
+                if line.glyphs.is_empty() {
+                    continue;
+                }
+                // 与 Type3 路径同一条铁律：整行一个文本对象、整行一个 `TJ`
+                // （逐字 `Tm` 会让 pdftotext 按列序读，行序全乱）。
+                c.push_str("BT\n0 g\n");
+                let mut arr = String::new();
+                let mut cur: Option<i32> = None;
+                let mut last: Option<Length> = None;
+                let mut last_w = 0i32;
+                for g in &line.glyphs {
+                    let Some(&cid) = pair_cid.get(&(g.gid.to_u32() as u16, g.ch)) else {
+                        continue;
+                    };
+                    let sz_milli = g.size.milli();
+                    if cur != Some(sz_milli) {
+                        if !arr.is_empty() {
+                            let _ = writeln!(c, "[{arr}] TJ");
+                            arr.clear();
+                        }
+                        let sz = g.size.to_pt_f64();
+                        let _ = writeln!(c, "/F0 {sz:.4} Tf");
+                        let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
+                        let (_, py) = to_pdf_space(x, y, h);
+                        let _ = writeln!(c, "1 0 0 1 {x:.3} {py:.3} Tm");
+                        cur = Some(sz_milli);
+                    } else if let Some(pv) = last {
+                        let dx = (g.x - pv).milli() as f64;
+                        let shift = f64::from(last_w) - 1000.0 * dx / f64::from(sz_milli);
+                        if shift.abs() >= 0.0005 {
+                            let _ = write!(arr, "{} ", tj_num(shift));
+                        }
+                    }
+                    last = Some(g.x);
+                    last_w = *width_of_cid.get(&cid).unwrap_or(&0);
+                    let _ = write!(arr, "<{cid:04X}>");
+                }
+                if !arr.is_empty() {
+                    let _ = writeln!(c, "[{arr}] TJ");
+                }
+                c.push_str("ET\n");
+            }
+        }
+        streams.push(c.into_bytes());
+    }
+    if streams.is_empty() {
+        streams.push(Vec::new());
+    }
+
+    // ---- 5) 宽度表：`/DW` 取众数，`/W` 只列与众数不同的 CID ----
+    let mut hist: BTreeMap<i32, usize> = BTreeMap::new();
+    for wv in width_of_cid.values() {
+        *hist.entry(*wv).or_default() += 1;
+    }
+    let dw = hist
+        .iter()
+        .max_by_key(|(_, n)| **n)
+        .map(|(&wv, _)| wv)
+        .unwrap_or(1000);
+    let mut w_array = String::new();
+    for (&cid, &wv) in &width_of_cid {
+        if wv != dw {
+            let _ = write!(w_array, "{cid} [{wv}] ");
+        }
+    }
+
+    // ---- 6) 组装对象表 ----
+    let n = streams.len();
+    let mut objs = ObjTable::new();
+    let catalog_no = objs.reserve();
+    let pages_no = objs.reserve();
+    let content_nos: Vec<usize> = streams
+        .iter()
+        .map(|st| objs.stream(b" /Filter /FlateDecode", &deflate::zlib(st)))
+        .collect();
+
+    // ToUnicode：2 字节码空间（`<0000> <FFFF>`）。与 Type3 路径一致**不压缩**，
+    // 让 `grep beginbfchar` 与既有断言保持可诊断。
+    let cmap = to_unicode_cmap_2byte(&ch_of_cid);
+    let cmap_no = objs.stream(b"", cmap.as_bytes());
+
+    // 字体程序：裸 CFF（`/Subtype /CIDFontType0C`），Flate 压缩。
+    let font_file_no = objs.stream(
+        b" /Subtype /CIDFontType0C /Filter /FlateDecode",
+        &deflate::zlib(sub.data()),
+    );
+
+    // `/Descent` 按 PDF 规范**必须为负**；而 `vertical_metrics` 返回的是"基线以下的正深度"。
+    let (asc, desc) = crate::outline::vertical_metrics(font, Length::from_milli(1000));
+    let descent_milli = -desc.milli();
+    let cap = cap_height_milli(font).unwrap_or((asc.milli() as f64 * 0.7) as i32);
+    let bbox = sub.font_bbox();
+    // 子集前缀：poppler/多数校验器把 "ABCDEF+Name" 当作"已子集化"的标志（`pdffonts` 的 sub 列）。
+    let descriptor_no = objs.obj(
+        format!(
+            "<< /Type /FontDescriptor /FontName /{base} /Flags 4 \
+/FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight {} /StemV 80 \
+/FontFile3 {font_file_no} 0 R >>",
+            bbox[0],
+            bbox[1],
+            bbox[2],
+            bbox[3],
+            asc.milli(),
+            descent_milli,
+            cap
+        )
+        .into_bytes(),
+    );
+    // 注意：**不写** `/CIDToGIDMap`。PDF 32000-1 Table 116 明确它只对 `CIDFontType2` 有效；
+    // `CIDFontType0` 的 CID→GID 由 CFF `charset` 承载，而我们恰恰重排了 GID。
+    // 写 `/Identity` 会让实现不严谨的阅读器把 CID 当 GID 用 —— 那是唯一一种能让这份
+    // PDF 渲染错的方式，不写就根本不存在这个歧义（ADR-0017 §5）。
+    let cid_font_no = objs.obj(
+        format!(
+            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{base} \
+/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
+/FontDescriptor {descriptor_no} 0 R /DW {dw} /W [{w_array}] >>"
+        )
+        .into_bytes(),
+    );
+    let type0_no = objs.obj(
+        format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H \
+/DescendantFonts [{cid_font_no} 0 R] /ToUnicode {cmap_no} 0 R >>"
+        )
+        .into_bytes(),
+    );
+
+    let mut page_nos: Vec<usize> = Vec::with_capacity(n);
+    for content_no in &content_nos {
+        let no = objs.obj(
+            format!(
+                "<< /Type /Page /Parent {pages_no} 0 R /MediaBox [0 0 {w:.3} {h:.3}] \
+/Resources << /Font << /F0 {type0_no} 0 R >> >> /Contents {content_no} 0 R >>"
+            )
+            .into_bytes(),
+        );
+        page_nos.push(no);
+    }
+    let kids: Vec<String> = page_nos.iter().map(|no| format!("{no} 0 R")).collect();
+    objs.set(
+        pages_no,
+        format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")).into_bytes(),
+    );
+    objs.set(
+        catalog_no,
+        format!("<< /Type /Catalog /Pages {pages_no} 0 R >>").into_bytes(),
+    );
+    Some(objs.finish(catalog_no))
+}
+
+/// 2 字节码空间的 ToUnicode CMap（码 = CID）。
+fn to_unicode_cmap_2byte(ch_of_cid: &BTreeMap<u16, char>) -> String {
+    let mut s = String::new();
+    s.push_str(
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+         /CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n\
+         1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
+    );
+    let items: Vec<(&u16, &char)> = ch_of_cid.iter().collect();
+    for chunk in items.chunks(100) {
+        let _ = writeln!(s, "{} beginbfchar", chunk.len());
+        for (cid, ch) in chunk {
+            let mut buf = [0u16; 2];
+            let hex: String = ch
+                .encode_utf16(&mut buf)
+                .iter()
+                .map(|u| format!("{u:04X}"))
+                .collect();
+            let _ = writeln!(s, "<{cid:04X}> <{hex}>");
+        }
+        s.push_str("endbfchar\n");
+    }
+    s.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+    s
+}
+
+/// `cap_height`（1/1000 em）。字体没声明时返回 `None`，调用方按 ascent 的 0.7 估。
+fn cap_height_milli(font: &FontRef<'_>) -> Option<i32> {
+    let m = font.metrics(
+        skrifa::instance::Size::unscaled(),
+        skrifa::instance::LocationRef::default(),
+    );
+    let cap = m.cap_height?;
+    if !cap.is_finite() || cap <= 0.0 {
+        return None;
+    }
+    let upem = f64::from(m.units_per_em.max(1));
+    Some((f64::from(cap) * 1000.0 / upem).round() as i32)
+}
+
+/// Type3 兜底路径（ADR-0017 之前的行为，逐字节不变）。
 ///
 /// 字形几何在 `Type3` 的 `/CharProcs` 里（每个 (gid, 字号) 一份），页面内容流只有文本
-/// 定位算子。好处：自包含、任何阅读器都能开、与 SVG/HTML 用同一份轮廓，
-/// 且体积只与唯一 (gid, 字号) 数有关、与页面上出现次数无关。
-/// 真正的 CFF 子集嵌入（可再把字体成本降到 ~122 KB 固定成本）见 TD-08 / 规格 §4.3。
-pub fn layout_to_pdf(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
+/// 定位算子。自包含、任何阅读器都能开、与 SVG/HTML 用同一份轮廓。
+fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>) -> Vec<u8> {
     let s = &res.setup;
     let w = s.width.to_pt_f64();
     let h = s.height.to_pt_f64();

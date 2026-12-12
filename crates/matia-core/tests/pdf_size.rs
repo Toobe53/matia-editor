@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Matia Authors
-//! PDF 体积/压缩的**成品级**断言（TD-21 + 引擎能力规格 §4.2 级 1/级 2）。
+//! PDF 体积/压缩的**成品级**断言（TD-21 + 引擎能力规格 §4.2 级 1/级 2 + ADR-0017 级 3）。
+//!
+//! ADR-0017 之后默认产物是 **Type0 + CFF 子集**（一份字体流、2 字节码），
+//! Type3 + `/CharProcs` 只在字体没有 `CFF ` 表时兜底。所以下面凡是"数流/数字形程序"的
+//! 断言都写成**两条路各一条**：结构不同，但守的是同一批不变量（每页一个内容流、
+//! 一码一字形、字形数据只存一份）。
 //!
 //! 为什么这个文件里自带一个 inflate：`deflate::zlib` 是自研编码器（0 新依赖），
 //! 它的输出必须能被动地解回来才算对。`cargo test` 环境里没有 zlib 可用，
@@ -463,9 +468,12 @@ fn test_pdf_flate_roundtrip_on_real_streams() {
         assert!(!raw.is_empty(), "空流不该带 FlateDecode：{dict}");
         n += 1;
     }
+    // Type3 路径有上百个流（内容流 + 每 (gid,字号) 一个 CharProc）；
+    // Type0 路径只有"每页一个内容流 + 一份 CFF 子集"，所以下界按页数给。
+    let pages = page_count(&String::from_utf8_lossy(&r.pdf)).max(1);
     assert!(
-        n > 100,
-        "样张应当有上百个 Flate 流（内容流 + CharProc），实得 {n}"
+        n > pages,
+        "Flate 流至少要有 {pages} 条内容流 + 1 条字体流，实得 {n}"
     );
 }
 
@@ -524,14 +532,15 @@ fn test_pdf_all_glyph_and_page_streams_are_flate_and_decode() {
         .iter()
         .filter(|(d, _)| d.contains("/FlateDecode"))
         .collect();
-    // 内容等式：Flate 流数 == 页内容流数 + CharProc 流数。
+    // 内容等式：Flate 流数 == 页内容流数 + 字形流数。
     // 产物里只有这两类流该被压（ToUnicode 故意不压），所以这个等式把"每一页的
-    // 内容流"和"每一份字形几何"**逐条**点到了名：漏压一页、漏压一半字形都会不等。
-    // 只比"上百条"的阈值时，这两类漏压各一半也照样过。
+    // 内容流"和"每一份字形数据"**逐条**点到了名：漏压一页、漏压一半字形都会不等。
+    // Type3 的字形流是 CharProc（每 (gid,字号) 一条），Type0 是一份 CFF 子集。
+    let font_files = plain.matches("/FontFile3").count();
     assert_eq!(
         flate.len(),
-        pdf_pages + charprocs,
-        "Flate 流 {} 条必须恰好等于 {pdf_pages} 条页内容流 + {charprocs} 条 CharProc 流",
+        pdf_pages + charprocs + font_files,
+        "Flate 流 {} 条必须恰好等于 {pdf_pages} 条页内容流 + {charprocs} 条 CharProc + {font_files} 条字体流",
         flate.len()
     );
     // 页数：PDF 页对象数必须等于**排版**页数（期望值来自 LayoutResult，不是 PDF 字节）
@@ -622,10 +631,12 @@ fn test_pdf_size_per_page_under_bloat_budget() {
     let r = render();
     let pages = page_count(&String::from_utf8_lossy(&r.pdf)).max(1);
     let per_page = r.pdf.len() / pages;
-    // 级 1（去重）+ 级 2（Flate）后的预算；级 3（CFF 子集）才谈 58 KB/页。
+    // D-02 的目标（ADR-0017 §7）：3 页样张 ≤ 60 KB/页。实测 54,525 B/页。
+    // 这条从 300 KB 收紧到 60 KB —— 收紧不是放宽：CFF 子集一旦退化成"逐实例画路径"
+    // 或回退 Type3，这里立刻红。
     assert!(
-        per_page < 300_000,
-        "单页 {per_page} 字节 ≥ 300 KB：字形几何又变成逐实例内联了？总 {} 字节 / {pages} 页",
+        per_page < 60_000,
+        "单页 {per_page} 字节 ≥ 60 KB：CFF 子集没生效或字形几何又逐实例内联了？总 {} 字节 / {pages} 页",
         r.pdf.len()
     );
 }
@@ -635,19 +646,33 @@ fn test_pdf_glyph_geometry_is_deduplicated() {
     let r = render();
     let plain = String::from_utf8_lossy(&r.pdf).to_string();
     let charprocs = charproc_count(&plain);
-    // 内容等式：CharProc 份数 == 排版里唯一 (字形, 字号) 组合数。
-    // 去重键就是 (gid, 字号)（见 render/pdf.rs 头注释）：每个组合只存一份几何。
-    // 逐**实例**存的话是 4848 份；这里逐组合比对，多一份就是没去重、少一份就是丢字。
-    assert_eq!(
-        charprocs, r.geom,
-        "CharProc {charprocs} 份必须等于唯一 (字形, 字号) 组合数 {}",
-        r.geom
-    );
-    assert!(
-        charprocs * 3 <= r.glyphs,
-        "字形几何没去重：{charprocs} 份 CharProc 对 {} 个实例（应 ≤ 1/3）",
-        r.glyphs
-    );
+    if plain.contains("/Subtype /Type0") {
+        // ADR-0017 路径：字形数据只在**一份** CFF 子集里，不再有逐 (gid,字号) 的 CharProc。
+        // 不变量换成"一份字体装下全部用到字形"：字体流恰好一条，且没有 CharProc。
+        assert_eq!(
+            plain.matches("/FontFile3").count(),
+            1,
+            "Type0 路径必须恰好嵌入一份字体流"
+        );
+        assert_eq!(
+            charprocs, 0,
+            "Type0 路径不该再有 CharProc（实得 {charprocs}）"
+        );
+    } else {
+        // 内容等式：CharProc 份数 == 排版里唯一 (字形, 字号) 组合数。
+        // 去重键就是 (gid, 字号)（见 render/pdf.rs 头注释）：每个组合只存一份几何。
+        // 逐**实例**存的话是 4848 份；这里逐组合比对，多一份就是没去重、少一份就是丢字。
+        assert_eq!(
+            charprocs, r.geom,
+            "CharProc {charprocs} 份必须等于唯一 (字形, 字号) 组合数 {}",
+            r.geom
+        );
+        assert!(
+            charprocs * 3 <= r.glyphs,
+            "字形几何没去重：{charprocs} 份 CharProc 对 {} 个实例（应 ≤ 1/3）",
+            r.glyphs
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

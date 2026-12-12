@@ -104,6 +104,8 @@ impl GlyphPathCache {
     }
 }
 
+/// CFF 字体子集器（ADR-0017）：保留 CID 编号、密排 GID、展开 subr。
+pub mod cff;
 pub mod html;
 /// 多页 PDF 写出（可见字形轮廓 + 不可见文本层）。
 pub mod pdf;

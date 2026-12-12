@@ -272,21 +272,38 @@ fn test_e2e_three_outputs_same_glyph_coordinates() {
     // CharProc 是"按仓"组织的：字典数 == 字体仓数（PDF 里 /F0 /F1 … 的个数）
     // 注意 `pdf_charprocs` 统计的是 "/ N 0 R" 引用总数（含字体/cmap/页），不是 CharProc 条数，
     // 所以这里比的是**与它同源的量**：PDF 里的字体数必须等于文本层的仓数。
-    let pdf_fonts = pdf.matches("/Type /Font").count();
+    // 注意尾随空格：`/Type /FontDescriptor` 也以 `/Type /Font` 开头。
+    let pdf_fonts = pdf.matches("/Type /Font ").count();
     let bank_count = pdf.matches("/CharProcs <<").count();
-    assert_eq!(
-        pdf_fonts, bank_count,
-        "每个 Type3 字体必须恰好带一个 /CharProcs 字典（字体 {pdf_fonts} / CharProcs {bank_count}）"
-    );
+    let _ = pdf_charprocs;
+    // 两条路，守同一条不变量"文本层只由一份字体承载、字形数据不逐实例重复"：
+    //   Type0（ADR-0017 默认）：Type0 + CIDFontType0 恰好两个字体字典 + 一份字体流，零 CharProc；
+    //   Type3（无 CFF 时的兜底）：每个字体带一个 /CharProcs 字典。
+    if pdf.contains("/Subtype /Type0") {
+        assert_eq!(
+            pdf.matches("/Subtype /CIDFontType0 ").count(),
+            1,
+            "Type0 路径必须恰好一个 CIDFontType0 后代字体"
+        );
+        assert_eq!(
+            pdf.matches("/FontFile3").count(),
+            1,
+            "Type0 路径必须恰好嵌入一份字体流"
+        );
+        assert_eq!(bank_count, 0, "Type0 路径不该再出现 /CharProcs");
+        assert_eq!(
+            pdf_fonts, 2,
+            "Type0 路径的字体字典数必须恰好 2（Type0 + CIDFontType0），实得 {pdf_fonts}"
+        );
+    } else {
+        assert_eq!(
+            pdf_fonts, bank_count,
+            "每个 Type3 字体必须恰好带一个 /CharProcs 字典（字体 {pdf_fonts} / CharProcs {bank_count}）"
+        );
+    }
     assert!(
         uni.len() <= want.len(),
         "去重后的字形数 {} 不得多于实例数 {}",
-        uni.len(),
-        want.len()
-    );
-    assert!(
-        pdf_charprocs >= uni.len() && pdf_charprocs <= want.len(),
-        "CharProc 条数 {pdf_charprocs} 必须落在 [唯一字形数 {}, 实例数 {}] 之间",
         uni.len(),
         want.len()
     );

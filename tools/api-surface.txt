@@ -95,6 +95,17 @@ matia-core/raster.rs	new	非契约
 matia-core/raster.rs	page_to_px	非契约
 matia-core/raster.rs	rasterize	非契约
 matia-core/raster.rs	to_rgba8	非契约
+matia-core/render/cff.rs	cff_table	非契约
+matia-core/render/cff.rs	cid_of	非契约
+matia-core/render/cff.rs	cid_table	非契约
+matia-core/render/cff.rs	data	非契约
+matia-core/render/cff.rs	font_bbox	非契约
+matia-core/render/cff.rs	glyph_count	非契约
+matia-core/render/cff.rs	orig_gid_of	非契约
+matia-core/render/cff.rs	postscript_name	非契约
+matia-core/render/cff.rs	postscript_name	非契约
+matia-core/render/cff.rs	subset_cff	非契约
+matia-core/render/cff.rs	subset_cff_plan	非契约
 matia-core/render/html.rs	to_single_html	非契约
 matia-core/render/html.rs	to_single_html_with	非契约
 matia-core/render/mod.rs	glyph	非契约

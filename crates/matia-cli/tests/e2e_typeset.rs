@@ -171,16 +171,27 @@ fn test_e2e_three_outputs_share_one_layout() {
             }
         }
     }
-    assert!(
-        pdf_charprocs <= unique_glyphs * 4,
-        "CharProc 条数 {pdf_charprocs} 远超唯一字形数 {unique_glyphs}：去重没生效"
-    );
-    assert_eq!(
-        pdf_charprocs,
-        pairs.len(),
-        "CharProc 条数必须等于唯一 (gid, 字号) 对数（{}）",
-        pairs.len()
-    );
+    // ADR-0017：有 CFF 就走 Type0（一份字体流、零 CharProc），没有才回退 Type3。
+    if pdf.contains("/Subtype /Type0") {
+        assert_eq!(pdf_charprocs, 0, "Type0 路径不该再有 CharProc");
+        assert_eq!(
+            pdf.matches("/FontFile3").count(),
+            1,
+            "Type0 路径必须恰好嵌入一份字体流（字形数据只存一份）"
+        );
+        let _ = pairs.len();
+    } else {
+        assert!(
+            pdf_charprocs <= unique_glyphs * 4,
+            "CharProc 条数 {pdf_charprocs} 远超唯一字形数 {unique_glyphs}：去重没生效"
+        );
+        assert_eq!(
+            pdf_charprocs,
+            pairs.len(),
+            "CharProc 条数必须等于唯一 (gid, 字号) 对数（{}）",
+            pairs.len()
+        );
+    }
     assert_eq!(
         svg_paths, glyphs,
         "SVG 必须逐字形实例一条 path（{svg_paths} vs {glyphs}）"
@@ -321,10 +332,14 @@ fn test_e2e_pdf_has_unicode_text_layer() {
         String::from_utf8_lossy(&matia_core::render::pdf::layout_to_pdf(&res, &font)).to_string();
     assert!(pdf.contains("/ToUnicode"), "PDF 必须有 ToUnicode 映射");
     assert!(pdf.contains("beginbfchar"), "PDF 必须有 bfchar 表");
-    // 字形几何在 Type3 /CharProcs 里（TD-21 之后文本层就是绘制层，`3 Tr` 不再存在）。
+    // 字形数据必须以**其中一种**形式出现（ADR-0017）：Type0 的 `/FontFile3` CFF 子集，
+    // 或 Type3 的 `/CharProcs`。两者都没有 = 整页空白。
     // 「字形实例数 == 排版字形数」与「TJ 数组/文本块数 == 排版行数」这两条不变量
     // 放在 `matia-core/tests/pdf_size.rs`：那边解压内容流后逐码计数，比 grep 更硬。
-    assert!(pdf.contains("/CharProcs"), "字形程序缺失 → 整页空白");
+    assert!(
+        pdf.contains("/FontFile3") || pdf.contains("/CharProcs"),
+        "字形数据缺失（既没有 /FontFile3 也没有 /CharProcs）→ 整页空白"
+    );
     let laid_lines: usize = res
         .pages
         .iter()

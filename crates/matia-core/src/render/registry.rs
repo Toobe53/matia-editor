@@ -398,9 +398,11 @@ mod tests {
             s.contains("/ToUnicode"),
             "缺 /ToUnicode → 复制出来是乱码，可检索不成立"
         );
+        // 字形数据有两种合法载体（ADR-0017）：Type0 的 `/FontFile3` CFF 子集，
+        // 或 Type3 的 `/CharProcs`。都没有 = 整页空白。
         assert!(
-            s.contains("/CharProcs"),
-            "缺 /CharProcs → 没有字形程序，PDF 会整页空白"
+            s.contains("/FontFile3") || s.contains("/CharProcs"),
+            "既没有 /FontFile3 也没有 /CharProcs → 没有字形数据，PDF 会整页空白"
         );
         assert!(
             s.contains("/Filter /FlateDecode"),
@@ -503,12 +505,18 @@ mod tests {
             )
             .expect("PDF 必须导出成功");
         let s = String::from_utf8_lossy(&out);
+        // 字体必须**真实嵌入**（ADR-0017 之后默认是 Type0 + CFF 子集，
+        // 没有 CFF 表时回退 Type3）。两种形态都满足"不依赖机器上装了什么"。
+        let type0 = s.contains("/Subtype /Type0") && s.contains("/FontFile3");
+        let type3 = s.contains("/Subtype /Type3") && s.contains("/CharProcs");
         assert!(
-            s.contains("/Subtype /Type3"),
-            "PDF 必须带字体对象（/Type3），否则换机器会缺字"
+            type0 || type3,
+            "PDF 必须自带字体数据（/FontFile3 或 /CharProcs），否则换机器会缺字"
         );
-        assert!(s.contains("/Widths"), "字体必须带字形宽度（/Widths）");
-        assert!(s.contains("/CharProcs"), "字体必须带字形程序（/CharProcs）");
+        assert!(
+            s.contains("/Widths") || s.contains("/W ["),
+            "字体必须带字形宽度（/Widths 或 /W）"
+        );
 
         // 负控制：能力为默认值（NONE）的导出器必须被能力门拦下，`export` 根本不被调用。
         struct BareExporter;

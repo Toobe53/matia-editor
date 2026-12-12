@@ -99,7 +99,12 @@ pdf_glyphs() {
     qpdf --qdf --object-streams=disable "$pdf" "$dec" >/dev/null 2>&1 || { rm -f "$dec"; dec=""; }
     [ -s "$dec" ] || { rm -f "$dec"; dec=""; }
   fi
-  n=$(grep -a -o '\[[^]]*\] TJ' "${dec:-$pdf}" 2>/dev/null | grep -a -o '<[0-9A-Fa-f]\{2\}>' | wc -l | tr -d ' ')
+  # 字形码有**两种宽度**，都表示"一个字形一个码"，不能只认一种：
+  #   Type3 路径：`<XX>`   （1 字节码 = 仓内码，ADR-0017 之前的产物）
+  #   Type0 路径：`<XXXX>` （2 字节码 = CID，ADR-0017 之后的默认产物）
+  # 只认 `<XX>` 会让 Type0 产物数出 0 个字形 → 这条断言在**正确的产物上**报红。
+  n=$(grep -a -o '\[[^]]*\] TJ' "${dec:-$pdf}" 2>/dev/null \
+        | grep -a -o -E '<([0-9A-Fa-f]{2}|[0-9A-Fa-f]{4})>' | wc -l | tr -d ' ')
   [ -n "$dec" ] && rm -f "$dec"
   printf '%s' "${n:-0}"
 }

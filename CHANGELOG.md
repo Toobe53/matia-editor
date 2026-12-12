@@ -5,6 +5,14 @@
 ## [Unreleased]
 
 ### Added
+- **T-003 / ADR-0017：PDF 走真正的字体——自研 CFF 子集 + Type0/Identity-H**。新增 `matia-core/render/cff.rs`
+  （子集器：**冻结 CID、密排 GID、展开 local/global subr**；`read-fonts 0.47` 只在读的一侧，写的一侧自研 ~700 行）。
+  3 页样张 **426,520 B → 163,576 B（142,173 → 54,525 B/页，目标 ≤60 KB）**；`pdffonts` `emb=yes sub=yes uni=yes`
+  （此前 `sub=no`）；文本层逐字符不变（99.96% 序列保真、4848 个字形码、4846/4848 与改前逐字节相同）。
+  为什么"保留 gid"改成"保留 **CID**"：`CharStrings INDEX` 的偏移数组是 `(nGlyphs+1)×offSize`，样张 max_gid=63059
+  → 保留 gid 要 189,183 B 偏移数组（fontTools `--retain-gids` 实测 flate 278,957 B vs 密排 140,072 B），
+  3 页会落到 105 KB/页。CID 冻结 + GID 密排后 PDF 侧码空间/`/ToUnicode`/`/W` 全都不用改。
+  同时把 `pdf_size.rs` 的单页预算从 300 KB **收紧到 60 KB**，并新增 `tests/pdf_subset.rs`（逐 gid 逐点轮廓比对）
 - **TD-22（P0）FFI 跨端通路真正接通**：`matia_open` 真解析 `.mta`（STORE 容器 → `manifest.features_required` 特性门 →
   `content.canonical` → `doc::Tree`），`matia_layout` 真跑排版（`build` + `stack`）并把页面**光栅化成 RGBA8 帧缓冲**。
   此前两者都是空实现（`Status::Ok` 后什么都不做），任何外部壳层（鸿蒙/桌面）接上只会看到黑屏。
