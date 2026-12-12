@@ -235,7 +235,35 @@ png = "0.17"
 `deny.toml` 的许可证白名单（MIT / Apache-2.0 / BSD-2 / BSD-3 / ISC / Unicode-3.0 / Zlib）
 对新依赖树逐条核对结果见 §6.1；`[sources] unknown-registry/git = deny` 也满足（全部 crates.io）。
 
-### 6.1 新增依赖树与本仓库三条禁令的关系
+### 6.1 `deny.toml` 许可证审查（逐包核对，`cargo metadata` 实测）
+
+实际构建图里新增的 21 个 crate，许可证全部命中白名单：
+
+| crate | 版本 | license |
+|---|---|---|
+| eframe / egui / epaint / ecolor / emath / egui-winit / egui_glow | 0.34.3 | MIT OR Apache-2.0 |
+| glow | 0.17.0 | MIT OR Apache-2.0 OR Zlib |
+| glutin / winit | 0.32.3 / 0.30.13 | Apache-2.0 |
+| glutin-winit | 0.5.0 | MIT |
+| png | 0.18.1 | MIT OR Apache-2.0 |
+| vello_cpu / vello_common | 0.0.6 | Apache-2.0 OR MIT |
+| skrifa / read-fonts / font-types | 0.50.0 / 0.47.0 / 0.12.7 | MIT OR Apache-2.0 |
+| image / self_cell / nohash-hasher / parking_lot | 0.25.10 / 1.3.0 / 0.2.0 / 0.12.5 | MIT/Apache（self_cell 另含 GPL-2.0-only 选项，取 Apache-2.0 分支） |
+
+`[sources] unknown-registry/unknown-git = deny` 也满足：全部 crates.io。
+
+**一条要留意的潜在红**（不是今天的问题，写在这里免得后人来查）：
+`Cargo.lock` 里还解析出了 eframe **可选后端** wgpu 的链（`wgpu → naga 29.0.4 → hexf-parse 0.2.1`），
+其中 `hexf-parse` 是 **CC0-1.0**，不在 `deny.toml` 的 allow 列表里。
+
+- 实测它**不在构建图**：`cargo tree -p matia-desktop -e normal | grep -c wgpu|naga|hexf` = **0**，
+  `target/i1/debug/deps/` 里也没有任何 `libnaga*/libwgpu*/libhexf*`（从未编译）。
+- 但它**在解析图**里（可选依赖也进 lock）。所以：只要有人把 eframe 的 `wgpu` feature 打开，
+  或者用「按整份 lock 审」的方式跑 `cargo deny check licenses`，就会红在 CC0-1.0 上。
+- 处理建议（任选一）：① 维持 glow（现状）；② `deny.toml` 的 allow 加 `CC0-1.0` 并写明理由
+  —— 那是 D-BUILD 的文件、需在 PR 里说明，本摊不动它。
+
+### 6.2 新增依赖树与本仓库三条禁令的关系
 
 - **不引 shaping 库**：`epaint 0.34.3` 用 `skrifa 0.40`（与 `matia-core` 的 `skrifa 0.50` 并存，
   两条 semver 线，互不干扰）+ `vello_cpu 0.0.6` 做几何；**没有** harfrust/rustybuzz/swash。
