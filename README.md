@@ -32,6 +32,16 @@ bash tools/check-baseline.sh                                       # G7 视觉�
 ./target/debug/matia-cli bench-check out/bench.env                  # G8 性能绝对阈值
 ```
 
+## 从哪读起
+
+| 目的 | 入口 |
+|---|---|
+| 今天就开始写代码 | [`AGENTS.md`](AGENTS.md) → [`docs/ai/context.md`](docs/ai/context.md) |
+| 全部文档索引 | [`docs/README.md`](docs/README.md) |
+| 交付切片与当前状态 | [`docs/dev/architecture-review-2026-12.md`](docs/dev/architecture-review-2026-12.md) |
+| 产品做什么 | [`Matia-产品需求文档-v2.0.md`](Matia-产品需求文档-v2.0.md) |
+| 工程怎么跑 | [`Matia-产品开发文档-v1.1.md`](Matia-产品开发文档-v1.1.md) |
+
 ## 目录
 
 ```

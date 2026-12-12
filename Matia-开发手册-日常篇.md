@@ -36,7 +36,15 @@ cargo run -p matia-cli -- build bench/b1-stress-book/book.mta -o out/b1.pdf
 open out/b1.pdf                 # 能看到 100 页压力书即算跑通
 ```
 
-### 1.3 跑一遍全部门禁（本地版）
+### 1.2.1 一条命令搞定（推荐）
+
+```bash
+bash scripts/bootstrap.sh   # 新机器：工具链 → 字体校验 → 构建 → 门 → 样张
+make gates                  # 日常：G1+G2+G2b+G4+G5
+make sample                 # 出样张，肉眼看版面有没有坏
+```
+
+### 1.3 跑一遍全部门禁（本地版，等价于 make gates）
 
 ```bash
 cargo fmt --all --check                     # G1

@@ -9,6 +9,7 @@
 
 | 版本 | 变更 | 依据 |
 |---|---|---|
+| v1.2 | 增补 §21–§25（交付切片 / 导出器接口 / 布局两 pass / 契约测试 / 范围冻结）；来源 `docs/dev/architecture-review-2026-12.md` |
 | v1.1 | 架构审计后修正 18 条（〔ED18〕–〔ED35〕）：崩溃策略、面板输入、多窗口模型、三端一致性判据、差分测试范围、开源流程、覆盖率门形态、基线环境、性能门形态、排期缓冲、NAPI 所有权、移动端渲染、回归用例强制、真稿保密、符号归档、格式语料库、签名策略 | `Matia-架构审计记录.md` |
 | v1.0 | 首版（17 条决策 + 18 章） | — |
 
@@ -1158,7 +1159,93 @@ if result.is_err() { show_toast("命令执行出错，已回滚（MT-7002）"); 
 
 ---
 
-## 21. 附录：模板
+## 21. 交付切片（2026-12 增补）
+
+取代"纵向串行"排期：**每 2 周一个能给人看的成品**，任何一环延期都不归零。
+
+| 切片 | 交付物 | 验收 | 依赖 |
+|---|---|---|---|
+| **S1 讲义页** | 3 页 A4 PDF（可打印） | `make sample` 出 PDF+PNG；三形态同源测试绿 | 已有 |
+| **S2 双版式** | S1 + 16:9 演示 PDF | 每屏一块；块序列与 S1 相同 | `PageSetup::slide_16x9` 已有 |
+| **S3 演示包** | S2 + `.mdeck`（离线播放/翻页/演讲者视图） | 断网可播；翻页 < 50ms | ADR-0016 |
+| **S4 表格** | S3 + PDF 表格 + `.xlsx`/`.csv` | 逐格比对 0 差异 | §23 两 pass 布局 |
+| **S5 中文细节** | S4 + 标点挤压/首行缩进/两端对齐 | 行宽误差 ≤0.5%；禁则违规 0 | — |
+
+---
+
+## 22. 导出器接口（`Exporter` trait，PRD 铁律 7 的兑现）
+
+**现状问题**：三个渲染器是自由函数（`layout_to_pdf` / `all_pages_to_svg` / `to_single_html`），
+加第 4 种输出就要复制"遍历页→块→字形"。计划里已有 10 种输出格式，必然失控。
+
+```rust
+pub trait Exporter {
+    fn id(&self) -> ExporterId;              // "pdf" / "svg" / "html" / "mdeck" / "xlsx" …
+    fn capabilities(&self) -> Capabilities;   // 装不下哪些文档特性（决定降级与警告）
+    fn export(&self, res: &LayoutResult, opts: &ExportOpts) -> Result<Vec<u8>, ExportError>;
+}
+```
+
+**三条要求**：
+
+1. 新格式 = 新实现 + 注册，**内核零改动**；
+2. `capabilities()` 必须能回答"这个格式装不下什么"（如 `.xlsx` 装不下分栏），UI 提前警告；
+3. 所有 Exporter 共享同一份 `LayoutResult`（ADR-0011 第 1 层）。
+
+**验收**：加一个"只输出块文本的 dummy exporter"时，不得修改 `render/` 之外任何文件。
+
+---
+
+## 23. 布局两 pass（表格 / 浮动体的前置）
+
+现状：`layout_blocks` 一个函数干完"取段落 → shaping → 建 KP 项 → 断行 → 定位 → 分页"（约 260 行）；
+加表格、浮动体、公式后会变成 800 行的怪物。
+
+```
+pass 1  block building : Tree/文本 → Vec<Box>     （段落/标题/表格/图/公式，各自成盒）
+pass 2  block stacking : Vec<Box> → Page          （分页、孤行寡行、浮动体放置、脚注区）
+```
+
+**为什么必须拆**：
+
+- 表格参与"盒子高度"计算，但**不参与断行**；
+- 浮动体（PRD §7.3）只有在 pass 2 才有全局视野；
+- 拆开后表格开发不碰断行，现有 65 条不变量作为护航。
+
+**验收**：拆分前后 `make sample` 产出的 PDF **字节相同**（纯重构，零行为变化）。
+
+---
+
+## 24. 契约测试（改契约之前必须先绿）
+
+| 契约 | 测试名 | 触发场景 |
+|---|---|---|
+| 版面参数 | `test_contract_page_setup_fields` | 改 `PageSetup` 任何字段 |
+| 格式版本 | `test_contract_format_version_range` | 改 `format_version` / 可读范围 |
+| 断行语义 | `test_contract_break_semantics` | 改 `Break` / `Item` 语义 |
+| 坐标转换 | `test_contract_page_point` | 改 `layout::page_point` |
+
+**规则**：PR 触及上表任一项，必须先让对应契约测试变绿，再改实现。
+
+**依据**：2026-12 一轮内出现 3 处回归（16:9 用 mm 近似、parfillskip 豁免后 badness、升 v3 后版本门），
+全部源于"改了契约但别处断言静默失效"。
+
+---
+
+## 25. 范围冻结
+
+**M2 交付（2028-12）之前**：
+
+1. **不新增输出形态**（现有 10 种：PDF/SVG/tex/HTML/docx/pptx/EPUB/`.mdeck`/`.xlsx`/`.csv`）；
+2. **不新增文档节点类型**（现有 40 种）；
+3. 要加，**先砍一个**（在 PRD §4 标明替换关系）。
+
+**理由**：25 条开工决策 + 16 条 ADR + 65 条不变量，每加一项维护面线性增长；
+单人 + AI 模式下，**范围是唯一真正的敌人**。
+
+---
+
+## 26. 附录：模板
 
 ### A. ADR 模板（`docs/adr/NNNN-title.md`）
 

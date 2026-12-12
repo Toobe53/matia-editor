@@ -5,6 +5,14 @@
 ## [Unreleased]
 
 ### Added
+- **四类输出契约**（`docs/dev/output-matrix.md`）：演示 `.mdeck` / 文档 / 表格数据 `.xlsx`+`.csv` / 交互层
+- **ADR-0016**：`.mdeck` 是单向发布包（source.json 哈希绑定），不是第二种可编辑源
+- **坐标契约**（`docs/dev/coordinate-contract.md`）+ `layout::page_point()`，G2b 新增 R6 规则
+- **双版式参数**（`docs/dev/dual-layout.md`）：16:9 / 4:3 / A4L / iPad / custom，24pt，一块一屏，各自重排
+- **`.mta` v3**：节点增加 `text`，支持 v1–v3 读取与 v2 自动迁移
+- **交付切片**（S1–S5）与**架构评审**（`docs/dev/architecture-review-2026-12.md`，M1–M7）
+- **开发体验**：`scripts/sample.sh` / `scripts/bootstrap.sh` / `Makefile` / `AGENTS.md` / `docs/ai/context.md`
+- **端到端成品测试** 4 条（三形态同源 / PDF 合法 / HTML 自包含 / 确定性）
 - 首个第三方依赖 `skrifa 0.50`（只读 OpenType 表，不做 shaping）
 - 字体资产：思源宋体 SC + 思源黑体 SC（OFL-1.1，Git LFS 管理，SHA256SUMS 校验）
 - `tools/font_probe`（example）：读真实字形度量；`tools/ttf-metrics.py`：独立的第二实现，用于交叉验证
