@@ -9,9 +9,6 @@ paginate             TD-01 页面装箱主函数，待两 pass
 float_area_ok        TD-01 浮动体放置区，待浮动体
 balance_columns      TD-01 栏平衡，待分栏
 
-# --- TD-02 verify/ 规则库：验收规则已写但未接 CLI（M1） ---
-rule_heading_style   TD-02 标题样式规则，待 verify 命令接规则库
-rule_ref_order       TD-02 引用顺序规则，同上
 
 # --- TD-03 render 旧能力检查：与 Registry Capabilities 重复，计划删除 ---
 
