@@ -422,7 +422,24 @@ pub(crate) fn layout_blocks_at(
             lines: Vec::new(),
             top: cursor_y,
         };
-        for (bi, b) in breaks.iter().enumerate() {
+        // TD-01a：孤寡行阈值。模板规格未定，先写死 2/2——**不改 `PageSetup`**
+        //（那是契约文件，`test_contract_page_setup_fields` 钉着字段集）。
+        // 见 docs/tech-debt.md 的 TD-01 备注：规格落地后这两个数应来自模板。
+        const WIDOW_LINES: usize = 2;
+        const ORPHAN_LINES: usize = 2;
+        // 每行开排前的读写游标快照：孤寡行要**前移断点**（把行撤到下一页），
+        // 而 `from_item` / `from_token` 是一路推进的，撤回时必须能一起退回来，
+        // 否则撤回去重排的那几行会取到错的 token（内容错位甚至整段丢失）。
+        let mut cursor_at: Vec<(usize, usize)> = Vec::with_capacity(breaks.len());
+        // 当前片段的起始行号。断点**只能在本片段内前移**：片段之前的行早就落在
+        // 前几页上了，把它们一起回退会重复排版（实测：样张文本层少 107 字、保真 97.8%）。
+        let mut frag_start = 0usize;
+        let mut bi = 0usize;
+        while bi < breaks.len() {
+            let b = &breaks[bi];
+            if cursor_at.len() == bi {
+                cursor_at.push((from_item, from_token));
+            }
             // 断在胶上时胶被丢弃（TeX 行为），行首从胶后一项算起
             let line_from = kp::line_start(&items, from_item);
             from_item = b.item;
@@ -443,16 +460,46 @@ pub(crate) fn layout_blocks_at(
             );
             from_token = next_token;
             if line_glyphs.is_empty() {
+                bi += 1; // 原来是 `for`，`continue` 会自动推进；`while` 必须自己推
                 continue; // 两个断点之间没有字形：不产出空行
             }
 
             // **先判后放**：这一行放进来会超出版心时，先换页。
             // 判据用 T2 的"行底"（基线 + descent），不再用行框顶 + 名义行高。
             let page_empty = current.blocks.is_empty() && block.lines.is_empty();
-            let mut baseline = grid.snap_up(first_baseline(cursor_y, pitch, ascent, descent));
+            let baseline = grid.snap_up(first_baseline(cursor_y, pitch, ascent, descent));
             if baseline + descent > setup.content_height() && !page_empty {
+                // ---- TD-01a 孤寡行：断点两侧都不许少于阈值 ----
+                // `bi` = 本块已排进页面的行数（跨页累计），`breaks.len()` = 本块总行数。
+                // 不满足阈值就把断点**前移**：撤回的行重新排到下一页；撤到一行不剩时，
+                // 效果就是「整块推下页」——这正是孤行/寡行的标准处置。
+                let total = breaks.len();
+                if !crate::page::para_split_allowed(total, bi, WIDOW_LINES, ORPHAN_LINES) {
+                    let mut at = bi;
+                    while at > frag_start
+                        && !crate::page::para_split_allowed(total, at, WIDOW_LINES, ORPHAN_LINES)
+                    {
+                        at -= 1;
+                    }
+                    for _ in at..bi {
+                        if let Some(last) = block.lines.pop() {
+                            glyph_count -= last.glyphs.len(); // 这些行稍后在新页重排
+                        }
+                    }
+                    bi = at;
+                }
+                // 换页时 `continue` 会重新执行本行：而 `from_item` / `from_token`
+                // 已在本次迭代里推进过一次，必须回到本次迭代开始时的快照，
+                // 否则重排时 `line_from..b.item` 变成空区间，**这一行被静默丢掉**
+                // （实测：样张每次换页丢一行，4848 → 4743 字形）。
+                if let Some(&(item, token)) = cursor_at.get(bi) {
+                    from_item = item;
+                    from_token = token;
+                }
                 let next_fragment = block.fragment + 1;
-                current.blocks.push(block);
+                if !block.lines.is_empty() {
+                    current.blocks.push(block); // 空片段不落到页上
+                }
                 pages.push(current);
                 current = Page {
                     blocks: Vec::new(),
@@ -466,7 +513,11 @@ pub(crate) fn layout_blocks_at(
                     lines: Vec::new(),
                     top: Length::ZERO,
                 };
-                baseline = grid.snap_up(first_baseline(cursor_y, pitch, ascent, descent));
+                frag_start = bi; // 新片段（含孤寡行前移后的起点）
+                                 // 断点可能因孤寡行**前移**（`bi = at`），而 `b` 是在循环顶部按旧 `bi`
+                                 // 取的——这里必须回到循环顶部重新取，否则会用「旧断点 + 新游标」拼行，
+                                 // 拼出比版心宽一倍的行（实测：833206 毫点 vs 版心 453544 毫点）。
+                continue;
             }
             debug_assert!(
                 grid.is_on_grid(baseline),
@@ -485,6 +536,7 @@ pub(crate) fn layout_blocks_at(
             });
             // 下一行的行顶 = 本行行底（行距的下半份在下次取首基线时补上）
             cursor_y = baseline + descent;
+            bi += 1;
         }
         if !block.lines.is_empty() {
             current.blocks.push(block);

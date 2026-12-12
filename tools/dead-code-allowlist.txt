@@ -3,7 +3,6 @@
 # 目的：把隐藏的债变成可见的债——而不是让规则失效。
 
 # --- TD-01 page/ 整模块：分页仍内联在 layout，待两 pass 重构接线（M1 后半） ---
-para_split_allowed   TD-01 孤行/寡行判定，待 layout 分页收回 page/
 table_split_allowed  TD-01 跨页表判定，待表格布局
 paginate             TD-01 页面装箱主函数，待两 pass
 float_area_ok        TD-01 浮动体放置区，待浮动体
