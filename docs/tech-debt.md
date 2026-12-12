@@ -213,3 +213,39 @@ M1 第 6 项。`/Outlines` 未实现。判据已定（条目数==Heading 数、�
 **目前无法实测**——`cargo test --list` 因 M4 重构在途而失败，脚本正确地在
 "无法枚举测试"时不报红（避免把编译错误放大成 40 条假红）。
 **待 M4 落地后补测**，否则这条 strict 检查本身也是"未经证明的"。
+
+## TD-21（P0，2026-12-12 lead 亲自核实）
+
+**PDF 内容流完全没压缩。** 实测 `grep -c FlateDecode` = **0**。
+
+这是 2.4 MB/页 的**直接主因之一**，且修法极便宜：
+
+- 现状：每页内容流明文（含逐实例内联的字形轮廓，约 747 KB/页）
+- 修法：给内容流加 `/Filter /FlateDecode`（约 50–100 行，Rust 侧用 `miniz_oxide` 或手写 DEFLATE
+  的 stored 模式先跑通接口，再换真压缩）
+- 预期收益：文字型内容流压 3–5 倍 → 2.4 MB/页 → **0.5–0.8 MB/页**
+- 与 CFF 子集化（TD-08）**不冲突也不重复**：TD-21 是传输层压缩，TD-08 是去掉重复的字形数据。
+  两个都要做，TD-21 先做（便宜、无外部依赖）
+
+**验收**：`ls -la` 单页 PDF < 800 KB；`pdftotext` 仍能提取全部文字；`qpdf --check` 无错。
+
+## TD-22（P0，2026-12-12 lead 亲自核实）
+
+**FFI 是空壳，`matia_layout` 什么都不做。**
+
+```rust
+pub unsafe extern "C" fn matia_layout(h: *mut MatiaHandle) -> Status {
+    if h.is_null() { return Status::Invalid; }
+    Status::Ok          // ← 没有排版，没有帧缓冲填充
+}
+```
+
+`matia_open` 忽略入参、帧缓冲全零。
+
+**后果**：鸿蒙/任何外部壳层**今天接上就只会看到黑屏**。这不是"缺 GUI"的问题，
+是"跨端通路本身是假的"。
+
+**验收**：`matia_open` 存下文档字节并解析成 `Tree`；`matia_layout` 真跑
+`build_blocks` + `stack_blocks` 并把页面光栅化成 `FrameView` 的像素缓冲；
+新增 FFI 测试：打开 A-10 最小 `.mta` → `matia_layout` → `acquire_frame` → 断言
+`width/height` 匹配、且缓冲区**不是全零**（至少 N 个非零字节）。
