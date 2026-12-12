@@ -99,7 +99,7 @@ WASM 是**唯一一份代码四处都能跑**的载体。这是"可移植性最�
 | 库类别 | Tier A 桌面 | Tier B 鸿蒙 | 说明 |
 |---|---|---|---|
 | **纯 Python 包**（`json`/`re`/`datetime`/`openpyxl` 的纯 py 部分） | ✅ | ✅ | 同理 |
-| **有 wasm 构建的 C 扩展** | ✅ | ⏳ 待 N1 验 | 目前几乎没有 |
+| **有 wasm 构建的 C 扩展** | ✅ | ❌ **N1 已验：没有** | PyPI 上 `wasm32-wasip1` 的 numpy/pandas 一个都没有；Pyodide 的是 emscripten ABI |
 | **numpy / pandas / lxml** | ✅ | ❌ **生态没有 wasm 构建** | F1 实测 |
 
 **对"必须有 numpy"的插件，替代方案不是"等生态"，而是宿主提供等价能力**：
@@ -155,7 +155,7 @@ harmony  = "reduced"       # 用 matia.compute 代替 numpy 的版本
 **代价**：
 - `matia.compute` 要实现一遍（约 8 人日），这是"鸿蒙上没有 numpy"的真实补偿
 - 两套运行时要各自维护测试矩阵（Tier A 与 Tier B 行为差异必须有对拍测试）
-- WASM 里跑 CPython 的体积待测（N1 的活）
+- WASM 里跑 Python 的体积**已测**：RustPython 的 `rustpython.wasm` = **35.5 MiB**；CPython 的 wasm 产物**没能产出**（见 §6）
 
 **不做**：
 - 不为 numpy 自己编译 wasm 版（工作量以月计，且要跟 numpy 上游版本）
@@ -164,10 +164,42 @@ harmony  = "reduced"       # 用 matia.compute 代替 numpy 的版本
 
 ## 5. 推翻条件
 
-1. 若 CPython 的 wasm32-wasi 产物**体积 > 40 MB**（含标准库），则 Tier B 改用 **RustPython**
-   （纯 Python 包仍可用，代价是兼容性）
+1. ~~若 CPython 的 wasm32-wasi 产物**体积 > 40 MB**（含标准库），则 Tier B 改用 **RustPython**~~
+   → **已触发（2026-12-12，N1）**：CPython 的 wasm 产物**根本没产出**（不是体积问题），
+   Tier B 定为 **RustPython**，产物 35.5 MiB（`docs/dev/plugin-harmony-plan.md` HP-E6）
 2. 若 `wasmi` 在真实插件上的启动时间 **> 500ms**（每次导出重开），则改为**常驻 WASM 实例**
    （预热一次，后续复用）
 3. 若 N1 验出**有可用的 numpy wasm 构建**，则 Tier B 的承诺从"纯 Python"升到"含 numpy"
 4. 若装上 OHOS NDK 后 `wasmtime` 能交叉过去，则 Tier B 可换 AOT 快路径
    （预期提速 5–10×，但按 F3 判断用户感知不到，属优化不属必需）
+
+## 6. N1 实测回填（2026-12-12，完整证据见 `docs/dev/plugin-harmony-plan.md` §12）
+
+本 ADR 第 2.3 节与第 5 节把若干项记为"待 N1 验"。以下是回填结果，**每条都有命令与原始输出**：
+
+| 本 ADR 的待验项 | N1 实测结论 | 是否触发推翻条件 |
+|---|---|---|
+| Tier B 的解释器到底用谁（CPython-wasm / RustPython） | **RustPython**：tag `2025-11-10-main-55`（MSRV 1.89，本仓 1.92 可用）编 `wasm32-wasip1`，**37,242,029 B = 35.5 MiB**，`print(1+1)`→`2`，能跑多行脚本、能从 `.whl` import 纯 Python 包 | **推翻条件 1 已触发** → 定 RustPython |
+| CPython 的 wasm32-wasi 产物体积 | **没有产物可测**：`python-build-standalone` 991 个产物里 **wasi = 0**；从源码编时 `configure` ✅、核心对象 ✅，但链接卡在 zig-wasi-libc 的符号缺口（本机无 wasi-sdk） | 同上 |
+| 有没有可用的 numpy wasm 构建 | **没有**：`pip download --platform wasm32-wasip1 numpy` → `from versions: none`；numpy 2.5.5 的 66 个 wheel 平台标签里无 wasm；Pyodide 的 numpy 是 `pyodide_2025_0_wasm32`（emscripten ABI，wasmtime/wasmi 都加载不了） | **推翻条件 3 不成立** → 承诺保持"纯 Python" |
+| `wasmi` 的启动/编译时间是否 > 500 ms | **不超**：wasmi 编译 35.5 MiB 模块 **62 ms**（解释器不做 JIT）；`instantiate` 4 ms；`_start` 25 ms | 推翻条件 2 不成立 |
+| `wasmtime` 是否真的过不去 ohos | **确认过不去，而且比预想更彻底**：默认特性死在 `zstd-sys`（`string.h: not found`）；`--no-default-features --features runtime,pulley,std` 死在 **wasmtime 自带的 `src/runtime/vm/helpers.c`**（`setjmp.h: not found`） | — |
+| 有没有比 wasmi 更快的 ohos 选项 | **有候选：`wasmer 6.1 + cranelift`**，`cargo check --target aarch64-unknown-linux-ohos` **36.25 s 通过**（cranelift 纯 Rust）。但 JIT 需要运行期可执行内存（W^X），**鸿蒙真机是否允许未验证**（T-40） | 新增推翻条件 R7（见下） |
+
+**由 N1 实测推出、本 ADR 必须补的三条**：
+
+1. **Tier B 的解释器性能分层必须写进预算**：RustPython + wasmtime 比桌面 CPython 慢 3–8×（CPU/正则），
+   **纯 Python 的 `json` 慢 400×**（2000 节点 2.6 s）；wasmi 再慢 ~15×。所以：
+   - 本 ADR §2.1 的"解释器速度不是瓶颈"**只在"数据留在 Rust 侧"成立**；
+   - 一旦插件把**整篇文档序列化成 json** 在 Python 里处理，这条前提立刻失效 → 规格要禁止这种用法。
+2. **沙箱是可硬停的**：wasm 的 fuel 预算能在**指令级**停住 `while True: pass` 的插件
+   （`wasm trap: all fuel consumed by WebAssembly`），不需要信号、不需要杀进程。
+   这条比"worker 进程 + 超时 kill"更细，Tier B 应当用它做第一道预算闸。
+3. **wasmi 是 v1 唯一依赖**（3.58 MB 宿主侧可执行文件量级）；wasmer+cranelift 作为可选提速后端，
+   在 T-40 拿到真机结论前**不得**进入性能承诺。
+
+**新增推翻条件**：
+
+7. 若鸿蒙真机**允许** wasmer+cranelift 的 JIT（W^X 放行），则 Tier B 的鸿蒙预算从 2000 ms 收紧到 200 ms
+   （wasmi 的 15× 惩罚消失），T-39 的验收门同步收紧；若不允许，则**永久钉 wasmi**，并把
+   "鸿蒙上只做小数据 + 文本规则"写进产品文档。

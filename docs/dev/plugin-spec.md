@@ -55,7 +55,7 @@
 | D5 | 撤销 | **按插件分桶 + 全局 `seq` 排序的跨桶撤销**（见 §5.9 的选项与代价） | §2.3 三个坑 | T-32 |
 | D6 | ABI 版本 | **`MAJOR.MINOR`：MAJOR 破兼容，MINOR 只增；插件声明"最低 minor + 同 major"** | §6 | T-30 |
 | D7 | 库 | **宿主自带 CPython + 每插件独立 venv（`--require-hashes --only-binary`）** | §7 | T-30 |
-| D8 | 鸿蒙 | **不承诺 CPython；v1 走声明式插件（Rust 侧解释器），CPython-on-OHOS 只做有 kill 条件的 spike** | §7.5 | 新增任务 |
+| D8 | 鸿蒙 | **三层制（ADR-0021 已实测）：A 桌面 CPython / B WASM 里的 Python（纯 Python 包，wasmi 在 ohos 实测通过）/ C 声明式规则。C 扩展（numpy 等）鸿蒙不可用，安装前拒绝** | §7.5 + [`plugin-harmony-plan.md`](plugin-harmony-plan.md) | T-35…T-39 |
 | D9 | 命令/UI | **命令进独立 `plugin_cmds` 表（不进 230）；UI 用声明式 JSON 描述符，egui 与 ArkTS 各写一个渲染器** | §8、PS-E4/PS-E10 | T-31 |
 
 **一句话**：插件跑在**独立进程**里，只经**请求-应答式文档 API** 改文档，一次调用落一个**插件专属撤销桶**的 patch；
@@ -852,7 +852,19 @@ T-30 实测后回填；**不许**在文档里写具体版本号（STD-D01：数�
 | **H2 自建 CPython（OHOS 交叉编译）** | 用 OHOS NDK 编 CPython（**minor 必须与桌面 runtime 相同**，否则插件要写两套；纯 Python 部分），扩展模块只允许**宿主自带的纯 Python 包**（无 `.so`） | ① 工具链 Tier 3（`ADR-0003` 已钉：鸿蒙构建失败率高）；② 体积 +25 MB；③ **不可能支持 numpy/pandas**；④ 应用市场对"内嵌解释器 + 动态执行代码"的审核风险**未验证**（待 spike 确认） | 纯 Python 插件 |
 | **H3 远程插件宿主** | 鸿蒙客户端把文档快照发给用户自己的桌面/内网服务，插件在那边跑，回传 patch | 离线不可用；隐私面变大（文档离开设备）；需配对与鉴权 | 全功能，但依赖网络 |
 
-**推荐组合：v1 走 H1；H2 只开一个 spike（有 kill 条件）；H3 作为企业内网可选项（默认关闭）。**
+| **H4 WASM 里的 Python（2026-12-12 实测新增）** | 把 **RustPython 编成 `wasm32-wasip1`**（不依赖目标平台 C 工具链），鸿蒙侧只挂**纯 Rust 的 wasmi**。桌面用 wasmtime（JIT），鸿蒙用 wasmi（解释器） | ① `rustpython.wasm` **35.5 MiB**；② 鸿蒙侧 wasmi 比 wasmtime 慢 ~15×，只适合"小数据 + 文本规则"；③ **C 扩展（numpy/pandas/lxml）机制上不可用**（wasip1 无动态链接、RustPython 无 C-ABI） | **纯 Python 包 + stdlib 子集**（实测：`six`/`dateutil` 直接从 `.whl` import 成功） |
+
+**推荐组合（ADR-0021 已改）：A 桌面 CPython / B = H4（WASM Python，`runtime = "wasm"`）/ C = H1（声明式）。
+H2 降级为不承诺的备选（它需要 OHOS NDK，与"不依赖目标平台 C 工具链"这条原则相悖）；
+H3 作为企业内网可选项（默认关闭）。**
+
+> **H4 的全部实测数据（含"哪条路走不通、卡在哪"）在
+> [`plugin-harmony-plan.md`](plugin-harmony-plan.md)**，本文不重复。
+> 三条与本文直接相关的新事实：
+> ① `wasmi` 交叉到 `aarch64-unknown-linux-ohos` **13.37 s 通过**（纯 Rust，零 C 依赖）；
+> ② **`wasmtime` 过不去**——即使 `--no-default-features`，它运行时自带 `src/runtime/vm/helpers.c`，
+> 与 `harfbuzz_rs` 撞的是同一堵墙；
+> ③ `python-build-standalone` 的 **991 个产物里 wasi = 0**，PyPI 上 `wasm32-wasip1` 的 numpy **一个都没有**。
 
 **H2 的 spike 与 kill 条件（`[待实现]`，新任务）**：
 
@@ -868,12 +880,15 @@ T-30 实测后回填；**不许**在文档里写具体版本号（STD-D01：数�
 | 插件能力 | macOS / Windows / Linux | 鸿蒙 |
 |---|---|---|
 | `doc.*` 读写、事务、撤销 | ✅ | ✅（同一个 `matia-plugin` 的文档 API 端口，规则解释器也走它） |
-| 任意 PyPI 库 | ✅ | ❌（H1 根本没有 Python；H2 只纯 Python） |
+| **纯 Python 包（`runtime = "wasm"`）** | ✅（Tier B，wasmtime） | ✅（Tier B，wasmi；实测 `six`/`dateutil` 从 `.whl` 直接 import 成功） |
+| 任意 PyPI 库 | ✅ | ❌（鸿蒙侧没有原生 CPython：H1 无 Python、H2 只纯 Python、**H4 无 C-ABI**） |
 | 全功能 Python 插件（含 numpy/pandas/openpyxl） | ✅ | ❌ → 安装时**直接显示"此插件不支持鸿蒙"**，不允许"装了再崩" |
 | UI 扩展（菜单/面板/工具栏） | ✅ | ✅（声明式描述符，ArkTS 渲染器） |
 
 **产品要求**：插件详情页必须显示平台支持矩阵（数据来自 `plugin.toml` 的 `platforms` 字段）；
-把 Python 插件装到鸿蒙上时，**在安装前**就拒绝并给理由，不许"装完运行时才发现"。
+`platforms` **由静态 import 扫描生成**而不是作者手填（判据见
+[`plugin-harmony-plan.md`](plugin-harmony-plan.md) §6.2）；
+把 Python 插件装到鸿蒙上时，**在安装前**就拒绝并给理由（`MT-7002`），不许"装完运行时才发现"。
 
 ### 7.6 确定性与可复现（引用 §5.7，不重复）
 
@@ -1039,9 +1054,9 @@ version = "1.0.0"                  # SemVer
 plugin_spec_version = 1            # 清单格式版本（宿主提供）
 api_version = "1.0"                # 插件需要的 API（§6.2）
 api_max = "1.9"                    # 可选：上限
-runtime = "python"                 # "python" | "dotnet" | "declarative"（§7.5 的 H1）
+runtime = "python"                 # "python"(Tier A) | "wasm"(Tier B, 见 ADR-0021) | "dotnet" | "declarative"(Tier C)
 entry = "main.py"                  # 入口（declarative 时是规则文件）
-platforms = ["macos", "windows", "linux"]   # 缺 ohos 即"鸿蒙不支持"（§7.5）
+platforms = ["macos", "windows", "linux"]   # 由静态 import 扫描生成，缺 ohos 即"鸿蒙不支持"（§7.5）
 author = "AUTHOR_NAME"
 license = "MIT"
 description = "导出前自动给题目编号，答案与题目关联"
