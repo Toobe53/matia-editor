@@ -988,6 +988,67 @@ pub(crate) fn paragraphs_styled(
     out
 }
 
+/// 目录/页码两 pass 迭代的轮数上限（T-019）。
+///
+/// `docs/verify/page.verify.md:27` 钉死"最多 5 轮；第 5 轮仍变化即判失败"。
+/// 这是那一句的**唯一实现值**：`layout_with_toc_report` 把实际轮数报给调用方；
+/// 超过上限时用最后一轮结果并置 `converged = false`（不 panic、不产空白页）。
+pub const TOC_MAX_ROUNDS: usize = 5;
+
+/// 目录条目的层级缩进（em/级）：层级 1/2/3 → 0/2em/4em（T-019）。
+///
+/// 目录行是**生成块**（不在 `paragraphs_indexed` 里），层级映射无法从 `BlockKind`
+/// 反读（整块是 `Paragraph`），所以缩进就是层级的公开可观测形态：
+/// 第 i 条的首字形 x == `(level − 1) × TOC_INDENT_PER_LEVEL_EM × em`。
+pub const TOC_INDENT_PER_LEVEL_EM: i32 = 2;
+
+/// 目录/页码两 pass 迭代的诊断（T-019）。
+///
+/// 任务书允许"实现里暴露迭代轮数"以便把上限 ≤5 轮钉成测试；`LayoutResult` 契约
+/// 不加字段，所以轮数走独立入口 [`layout_with_toc_report`] 返回。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TocReport {
+    /// 实际执行的迭代轮数（无 `TOC`/`PageNumber` 节点的文档为 0：不需要迭代）
+    pub rounds: usize,
+    /// 是否在 [`TOC_MAX_ROUNDS`] 内到达不动点（页码标签不再变化）
+    pub converged: bool,
+}
+
+/// 一轮迭代的页码标签状态（T-019）。
+///
+/// 两个向量分别对应"标题（目录条目的目标）"与"`PageNumber` 节点"，元素都是
+/// **阿拉伯页码标签**（页下标 + 1）。首轮全部 `"0"`（占位），之后每轮用上一轮
+/// 分页结果刷新。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct GeneratedLabels {
+    /// 每条目录条目的页码标签（顺序 == Heading 文档顺序）
+    heading: Vec<String>,
+    /// 每个 `PageNumber` 节点的页码标签（顺序 == 节点文档顺序）
+    page: Vec<String>,
+}
+
+impl GeneratedLabels {
+    /// 首轮猜测：全 `"0"`。位数与最终值无关（分页不读标签，见 `build::build_toc_block`）。
+    fn initial(heading_count: usize, page_count: usize) -> Self {
+        Self {
+            heading: vec!["0".to_string(); heading_count],
+            page: vec!["0".to_string(); page_count],
+        }
+    }
+}
+
+/// 一轮建流里生成块的定位信息（两 pass 不动点用）。
+///
+/// 生成块（表格/TOC/PageNumber）的 `BlockId` 落在文本 id 空间之后；这里记下
+/// "哪个 id 是标题块 / 哪个 id 是 PageNumber 块"，下一轮才能从分页结果反查页号。
+#[derive(Debug, Default)]
+struct GeneratedBlocks {
+    /// 标题块 id（文档顺序；目录条目的目标）
+    heading_ids: Vec<BlockId>,
+    /// `PageNumber` 生成块 id（文档顺序）
+    page_ids: Vec<BlockId>,
+}
+
 /// 执行布局。
 ///
 /// **props 通道的消费点**：走 [`flows_styled`]，每个块带自己的字号/行距/段距；
@@ -997,7 +1058,13 @@ pub(crate) fn paragraphs_styled(
 /// （行块策略：一行表 = 一个可跨页切片的行）。单元格文本进入 `Block.lines[].glyphs`，
 /// 所以 PDF/SVG/HTML 三个渲染器**一行都不用改**就能画出表格、文本层也自动含单元格文本。
 ///
-/// **零行为变化**：没有 `Table` 节点时，本函数产出的流序列与改前的
+/// **目录与页码（T-019）**：`TOC` 节点 → 一条目一行的目录块（标题 + 页码标签，
+/// 行块策略，渲染器零改动）；`PageNumber` 节点 → 一行"当前页阿拉伯标签"。
+/// 两者都要求"页码依赖分页、分页又可能依赖目录高度"的两 pass 不动点，迭代在
+/// [`flows_styled_with_report`] 里完成（上限 [`TOC_MAX_ROUNDS`]；诊断见
+/// [`layout_with_toc_report`]）。
+///
+/// **零行为变化**：没有 `Table`/`TOC`/`PageNumber` 节点时，本函数产出的流序列与改前的
 /// `paragraphs_styled` 逐项相同（过滤规则同源：[`node_block`]），进而走同一条
 /// `build_flows` + `stack_items` 链——由 `tests/two_pass_identity.rs` 与
 /// `bash scripts/sample.sh` 的三形态 sha256 兜底。
@@ -1008,32 +1075,187 @@ pub fn layout(tree: &Tree, font: &FontRef<'_>, setup: &PageSetup) -> LayoutResul
     }
 }
 
-/// 语义树 → pass 1 的输入流（文本 + 表格，按**文档顺序**）。
+/// 带两 pass 迭代诊断的排版入口（T-019）。
 ///
-/// 与 [`paragraphs_styled`] 的差别只有一条：`Table` 节点不再被跳过，而是转成
-/// [`build::Flow::Table`]（[`table::build_table`] 在这里完成列宽/行高/单元格字形）。
-/// 过滤规则复用 [`node_block`]，所以**无表格文档的流序列与旧路径逐项相同**。
+/// 与 [`layout`] **同源同结果**（同一 [`flows_styled_with_report`] + 同一 pass 1/2 链），
+/// 只是额外把目录/页码迭代的轮数报出来，供验收与桌面壳告警用：
+/// `report.converged == false` 表示 [`TOC_MAX_ROUNDS`] 轮内没到不动点
+/// （结果仍按最后一轮产出，不 panic）。
+///
+/// 无 `TOC`/`PageNumber` 节点的文档：`rounds == 0`、`converged == true`，结果与
+/// [`layout`] 逐字段相同。
+pub fn layout_with_toc_report(
+    tree: &Tree,
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+) -> (LayoutResult, TocReport) {
+    if setup.validate().is_err() {
+        return (
+            empty_result(setup),
+            TocReport {
+                rounds: 0,
+                converged: true,
+            },
+        );
+    }
+    let ((flows, styles), report) = flows_styled_with_report(tree, setup, font);
+    match layout_flows(&flows, &styles, font, setup) {
+        Ok(res) => (res, report),
+        Err(_) => (empty_result(setup), report),
+    }
+}
+
+/// 语义树 → pass 1 的输入流（文本 + 表格 + 目录/页码生成块，按**文档顺序**）。
+///
+/// 与 [`paragraphs_styled`] 的差别：`Table`/`TOC`/`PageNumber` 节点不再被跳过。
+/// 过滤规则复用 [`node_block`]，所以**无生成节点文档的流序列与旧路径逐项相同**。
+/// 两 pass 不动点的实际实现见 [`flows_styled_with_report`]。
 pub(crate) fn flows_styled(
     tree: &Tree,
     setup: &PageSetup,
     font: &FontRef<'_>,
 ) -> (Vec<build::Flow>, Vec<BlockStyle>) {
+    flows_styled_with_report(tree, setup, font).0
+}
+
+/// [`flows_styled`] 的两 pass 不动点版本：返回最终流 + 诊断。
+///
+/// # 迭代（`docs/verify/page.verify.md:27`，上限 [`TOC_MAX_ROUNDS`]）
+///
+/// 1. 用当前页码标签猜测建流（首轮全 `"0"`）→ pass 1 建行 → pass 2 分页；
+/// 2. 从分页结果读出每个标题 / `PageNumber` 块的**实际页**，标签改成 `页下标 + 1`；
+/// 3. 标签不再变化 → 不动点，返回建出这些标签的那份流。
+///
+/// # 为什么正常情况下第 2 轮就收敛
+///
+/// 目录块的**行数只由标题文本决定**：页码标签是"排完贴上去的字形"、预留宽度是常数
+/// （`build::TOC_LABEL_RESERVE_DIGITS`），标签数值只改字形 x、不改任何行数/高度。
+/// 同理 `PageNumber` 恒为一行。于是第 1 轮拿到的真实页号在第 2 轮只是被确认——
+/// 除非文档本身排版失败（那时返回最后一轮流，外层报同一个分页错误）。
+///
+/// # 无生成节点
+///
+/// 直接走单趟建流（`rounds = 0`），与 T-019 之前的路径逐项相同（零行为变化）。
+pub(crate) fn flows_styled_with_report(
+    tree: &Tree,
+    setup: &PageSetup,
+    font: &FontRef<'_>,
+) -> ((Vec<build::Flow>, Vec<BlockStyle>), TocReport) {
+    let needs_fixpoint = tree
+        .nodes
+        .iter()
+        .any(|n| n.kind == "TOC" || n.kind == "PageNumber");
+    if !needs_fixpoint {
+        let (flows, styles, _) = flows_styled_once(tree, setup, font, &GeneratedLabels::default());
+        return (
+            (flows, styles),
+            TocReport {
+                rounds: 0,
+                converged: true,
+            },
+        );
+    }
+    let heading_count = paragraphs_indexed(tree)
+        .iter()
+        .filter(|(_, kind, _)| kind.is_heading())
+        .count();
+    let page_count = tree.nodes.iter().filter(|n| n.kind == "PageNumber").count();
+    let mut labels = GeneratedLabels::initial(heading_count, page_count);
+    let mut last: Option<(Vec<build::Flow>, Vec<BlockStyle>, usize)> = None;
+    for round in 1..=TOC_MAX_ROUNDS {
+        let (flows, styles, info) = flows_styled_once(tree, setup, font, &labels);
+        let built = build::build_flows(&flows, &styles, font, setup);
+        let pages = match stack::stack_items(built.items, setup, built.grid) {
+            Ok((pages, _)) => pages,
+            // 分页失败（MT-2002 等）：标签无从谈起，把最后一轮流交回外层报同一个错。
+            Err(_) => {
+                return (
+                    (flows, styles),
+                    TocReport {
+                        rounds: round,
+                        converged: false,
+                    },
+                )
+            }
+        };
+        let next = next_labels(&pages, &info, &labels);
+        if next == labels {
+            return (
+                (flows, styles),
+                TocReport {
+                    rounds: round,
+                    converged: true,
+                },
+            );
+        }
+        labels = next;
+        last = Some((flows, styles, round));
+    }
+    match last {
+        Some((flows, styles, rounds)) => (
+            (flows, styles),
+            TocReport {
+                rounds,
+                converged: false,
+            },
+        ),
+        // 循环至少跑一轮，理论上不可达；防御性退回单轮（不 panic、不丢内容）
+        None => {
+            let (flows, styles, _) =
+                flows_styled_once(tree, setup, font, &GeneratedLabels::default());
+            (
+                (flows, styles),
+                TocReport {
+                    rounds: 0,
+                    converged: false,
+                },
+            )
+        }
+    }
+}
+
+/// 用给定标签猜测建一趟流（文本 + 表格 + 生成块）。
+///
+/// # BlockId 契约（T-015 与 T-E7 共同钉住）
+///
+/// 文本流的 id == `paragraphs_indexed` 下标（与改前逐位相同）；生成块（表格 / `TOC` /
+/// `PageNumber`）的 id 落在文本 id 空间**之后**，按文档顺序从 `text_total` 起分配
+/// （`extra_id` 一个计数器给三种生成块共用）。**不许**把生成块 id 插进文本 id 空间——
+/// 否则含表格文档里后续段落的 `BlockId` 会整体漂移，desktop 编辑映射
+/// （`BlockId.0 == paragraphs_indexed 下标`）当场错位（`tests/incremental_relayout.rs`
+/// 与 `tests/table_split.rs` 钉着）。
+fn flows_styled_once(
+    tree: &Tree,
+    setup: &PageSetup,
+    font: &FontRef<'_>,
+    labels: &GeneratedLabels,
+) -> (Vec<build::Flow>, Vec<BlockStyle>, GeneratedBlocks) {
     let table_opts = table::TableOptions::for_setup(setup, font);
     let body_style = style_from_kind(BlockKind::Paragraph, setup);
-    // 单节点 → 块文本先算一遍：文本块总数决定表格 BlockId 的起点。
+    // 单节点 → 块文本先算一遍：文本块总数决定生成块 BlockId 的起点。
     let blocks: Vec<Option<(BlockKind, String)>> =
         (0..tree.nodes.len()).map(|i| node_block(tree, i)).collect();
-    // **BlockId 契约（T-015 与 T-E7 共同钉住）**：文本流的 id == `paragraphs_indexed`
-    // 下标（与改前逐位相同）；表格是新增盒种，id 排在所有文本块之后
-    // （`text_total + k`），**不许**插进文本 id 空间——否则含表格文档里后续段落的
-    // `BlockId` 会整体漂移，desktop 编辑映射（`BlockId.0 == paragraphs_indexed 下标`）
-    // 当场错位（`tests/incremental_relayout.rs` 与 `tests/table_split.rs` 的
-    // `test_incremental_equals_full_with_tables` 钉着）。
     let text_total = blocks.iter().filter(|b| b.is_some()).count() as u32;
+    // 标题块（文本 id 空间）先扫一遍：`TOC` 节点可能在标题之前，而条目必须来自
+    // 全文档所有 `Heading`（按文档顺序）——不能在主循环里边走边收集。
+    let mut headings: Vec<(BlockId, u8, String)> = Vec::new();
+    {
+        for (text_id, (kind, text)) in blocks.iter().flatten().enumerate() {
+            if kind.is_heading() {
+                if let Some(level) = kind.heading_level() {
+                    headings.push((BlockId(text_id as u32), level, text.clone()));
+                }
+            }
+        }
+    }
+    let mut info = GeneratedBlocks {
+        heading_ids: headings.iter().map(|(id, _, _)| *id).collect(),
+        page_ids: Vec::new(),
+    };
     let mut flows: Vec<build::Flow> = Vec::with_capacity(tree.nodes.len());
     let mut styles: Vec<BlockStyle> = Vec::with_capacity(tree.nodes.len());
     let mut text_id = 0u32;
-    let mut table_id = text_total;
+    let mut extra_id = text_total;
     for (i, block) in blocks.into_iter().enumerate() {
         if let Some((kind, text)) = block {
             let props = tree.nodes.get(i).map(|n| n.props).unwrap_or_default();
@@ -1044,20 +1266,123 @@ pub(crate) fn flows_styled(
             });
             styles.push(style_for(&props, kind, setup));
             text_id += 1;
-        } else if tree.nodes.get(i).map(|n| n.kind.as_str()) == Some("Table") {
-            // v1：表格样式固定取正文（Table 节点自身的 props 不参与，见任务书范围）
-            if let Some(tb) = table::build_table(tree, i, BlockId(table_id), font, &table_opts) {
-                flows.push(build::Flow::Table(tb));
-                styles.push(body_style);
-                table_id += 1;
+            continue;
+        }
+        match tree.nodes.get(i).map(|n| n.kind.as_str()) {
+            Some("Table") => {
+                // v1：表格样式固定取正文（Table 节点自身的 props 不参与，见任务书范围）
+                if let Some(tb) = table::build_table(tree, i, BlockId(extra_id), font, &table_opts)
+                {
+                    flows.push(build::Flow::Table(tb));
+                    styles.push(body_style);
+                    extra_id += 1;
+                }
             }
+            Some("TOC") => {
+                let entries: Vec<build::TocEntry> = headings
+                    .iter()
+                    .enumerate()
+                    .map(|(k, (_, level, title))| build::TocEntry {
+                        level: *level,
+                        title: title.clone(),
+                        label: label_at(&labels.heading, k),
+                    })
+                    .collect();
+                // 文档里没有标题 → 空目录 = 不产空块（PRD §7.1）
+                if !entries.is_empty() {
+                    flows.push(build::Flow::Toc(build::TocFlow {
+                        id: BlockId(extra_id),
+                        entries,
+                    }));
+                    styles.push(body_style);
+                    extra_id += 1;
+                }
+            }
+            Some("PageNumber") => {
+                let k = info.page_ids.len();
+                flows.push(build::Flow::Text {
+                    id: BlockId(extra_id),
+                    kind: BlockKind::Paragraph,
+                    text: label_at(&labels.page, k),
+                });
+                styles.push(body_style);
+                info.page_ids.push(BlockId(extra_id));
+                extra_id += 1;
+            }
+            _ => {}
         }
     }
-    (flows, styles)
+    (flows, styles, info)
+}
+
+/// 取第 `index` 个标签；越界（防御：标签表与生成块数量由同一棵树算出）时给 `"0"`。
+fn label_at(labels: &[String], index: usize) -> String {
+    match labels.get(index) {
+        Some(label) => label.clone(),
+        None => "0".to_string(),
+    }
+}
+
+/// 某生成块**首次**出现在哪一页（页下标 0 起）。
+///
+/// "首次出现"就是该块首个片段所在页——目录要的正是"标题从哪一页开始"。
+fn page_of_block(pages: &[Page], id: BlockId) -> Option<usize> {
+    pages
+        .iter()
+        .position(|page| page.blocks.iter().any(|block| block.id == id))
+}
+
+/// 由一轮分页结果算出下一轮的页码标签（页下标 + 1，通篇阿拉伯）。
+///
+/// 块排不出（全缺字/空白）时保留上一轮标签，避免"找不到页 → 标签永远变"的振荡。
+fn next_labels(pages: &[Page], info: &GeneratedBlocks, prev: &GeneratedLabels) -> GeneratedLabels {
+    let label_of = |id: BlockId, prev: &[String], index: usize| -> String {
+        match page_of_block(pages, id) {
+            Some(page) => (page + 1).to_string(),
+            None => match prev.get(index) {
+                Some(label) => label.clone(),
+                None => "0".to_string(),
+            },
+        }
+    };
+    GeneratedLabels {
+        heading: info
+            .heading_ids
+            .iter()
+            .enumerate()
+            .map(|(k, id)| label_of(*id, &prev.heading, k))
+            .collect(),
+        page: info
+            .page_ids
+            .iter()
+            .enumerate()
+            .map(|(k, id)| label_of(*id, &prev.page, k))
+            .collect(),
+    }
+}
+
+/// pass 1 + pass 2 的串联点（`layout` / `layout_with_toc_report` 共用）。
+fn layout_flows(
+    flows: &[build::Flow],
+    styles: &[BlockStyle],
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+) -> crate::error::Result<LayoutResult> {
+    let built = build::build_flows(flows, styles, font, setup);
+    let (pages, glyph_count) = stack::stack_items(built.items, setup, built.grid)?;
+    Ok(LayoutResult {
+        setup: *setup,
+        pages,
+        glyph_count,
+    })
 }
 
 /// [`layout`] 的可失败实现：非法 `PageSetup` 退回空结果（与旧路径同处置）。
-fn layout_tree_flows_at(
+///
+/// `pub(crate)` 给门面 [`crate::facade::LayoutEngine::layout_tree`] 用（T-019）：
+/// 含 `TOC`/`PageNumber` 的文档必须走与 [`layout`] 同一条流路径（生成块 + 两 pass
+/// 不动点），否则门面会静默丢掉目录/页码。
+pub(crate) fn layout_tree_flows_at(
     tree: &Tree,
     font: &FontRef<'_>,
     setup: &PageSetup,
@@ -1066,14 +1391,8 @@ fn layout_tree_flows_at(
         debug_assert!(false, "PageSetup 非法：{e}");
         return Ok(empty_result(setup));
     }
-    let (flows, styles) = flows_styled(tree, setup, font);
-    let built = build::build_flows(&flows, &styles, font, setup);
-    let (pages, glyph_count) = stack::stack_items(built.items, setup, built.grid)?;
-    Ok(LayoutResult {
-        setup: *setup,
-        pages,
-        glyph_count,
-    })
+    let ((flows, styles), _report) = flows_styled_with_report(tree, setup, font);
+    layout_flows(&flows, &styles, font, setup)
 }
 
 /// 直接对"段落序列"布局（typeset 命令走这条）。
