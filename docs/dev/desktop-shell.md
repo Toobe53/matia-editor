@@ -295,3 +295,58 @@ png = "0.17"
 见 [`engine-requests.md`](engine-requests.md)：4 条（R-01 容器层公开、R-02 `layout_tree`、
 R-03 标题层级、R-04 状态栏文案键）。**一条都没等**——v0 全部用现有公开 API + 三段
 本地补齐（zip 读取、block 下标映射、中文常量）绕过去了，每处都标了 `R-0x` 出处。
+
+---
+
+## 9. 验证收据（绑 commit）
+
+```
+commit      6c39331   （HEAD：docs(desktop): 补 §6.1 deny.toml 许可证逐包核对结果）
+crate       matia-desktop 0.1.0（2664 行 / 19 条测试）
+```
+
+### 9.1 `make gates` = exit 0
+
+**在哪跑的**：`git archive 6c39331 | tar -x -C $SNAP` 的**隔离快照**里，`CARGO_TARGET_DIR=/tmp/matia-i1-target`。
+不开共享树 —— 因为共享工作树里同时有引擎那一摊的在途改动（`crates/matia-core/src/render/cff.rs` 等，
+未提交），在共享树上跑出来的红绿都不含信息量（AGENTS.md R4 / E4）。
+
+```
+$ cd $SNAP && CARGO_TARGET_DIR=/tmp/matia-i1-target make gates; echo GATES_EXIT=$?
+GATES_EXIT=0
+静态规则检查：通过
+死代码检查：0 个 pub fn 无生产调用者                ✅ 无死代码
+清单条目 149 条，已实现测试 216 个，缺失 0 条        G5 通过
+断言强度自检：221 个测试，221 个达标，0 个不达标      ✅
+G5b 通过：149 条清单与锁文件一致                    ✅
+G6 判定 PASS（18 页 / 547 行 / 禁则违规 0 / 文本层 true）
+R1/R2/R3/R7/R8/G5b 六条负控制：全部「能红能绿，且红的是对的那一个」
+```
+
+### 9.2 单摊验证（共享树，当前状态）
+
+| 命令 | 结果 |
+|---|---|
+| `cargo build -p matia-desktop` | 通过（3.1 s） |
+| `cargo test -p matia-desktop` | **19 passed / 0 failed** |
+| `cargo run -p matia-desktop -- --smoke-test` | **exit 0 / SMOKE PASS** |
+| `cargo run -p matia-desktop -- --shot --screenshot out/i1/window.png` | **exit 0**，1,289,348 B PNG |
+| `bash scripts/sample.sh` | **exit 0**（3 页 / 4848 字形 / 文本层 OK） |
+| `cargo fmt --all --check` | 我的 crate **0 diff**；共享树里 3 个文件有 diff，全是引擎在途（`cff.rs`/`pdf.rs`/`tests/pdf_subset.rs`） |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 共享树**红**，但红在 `crates/matia-core/src/render/cff.rs:715` 与 `:1006`（`manual_range_contains`/`manual_range_patterns`），不在我的 crate；隔离快照里 clippy 是绿的 |
+| `python3 tools/check-code-rules.py` | 共享树 12 项，**全是 `cff.rs` 的 R8 未登记**；我的 crate 39/39 已登记 |
+
+> 「我绿了」的准确含义：**`matia-desktop` 这一摊在 6c39331 上绿**（隔离快照 17/17）。
+> 共享树此刻整体红，原因是另一摊的未提交文件 —— 这是并行开发的既有状态，不是本摊引入的。
+
+### 9.3 复算命令（照抄即可）
+
+```bash
+export CARGO_TARGET_DIR=target/i1
+cargo build -p matia-desktop
+cargo test  -p matia-desktop
+cargo run   -p matia-desktop -- --smoke-test --export /tmp/x.pdf
+cargo run   -p matia-desktop -- --smoke-test --window          # 顺带真开窗截图
+cargo run   -p matia-desktop -- --shot --screenshot out/i1/window.png
+cmp /tmp/x.pdf <(cargo run -q -p matia-cli -- build bench/a10-minimal/book.mta -o /tmp/y.pdf >/dev/null && cat /tmp/y.pdf)
+```
