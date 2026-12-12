@@ -12,6 +12,7 @@ pub mod commands;
 pub mod plugin_api;
 pub mod plugin_cmds;
 pub mod plugin_desc;
+pub mod ui_desc;
 pub mod undo;
 
 /// 版本
