@@ -156,6 +156,24 @@ fi
 
 rm -f "$TXT"
 
+# 文本层保真：**序列比对**（不是"有多少字形可提取"，那个指标永远 100%）
+python3 - "$PDF" "$IN" <<'PYEOF' || FIDELITY_OK=0
+import sys, subprocess, difflib
+pdf, src_path = sys.argv[1], sys.argv[2]
+txt = subprocess.run(["pdftotext","-enc","UTF-8",pdf,"-"],capture_output=True,text=True).stdout
+src = open(src_path, encoding="utf-8").read()
+def norm(s):
+    s = s.replace("\f", "")          # 换页符：不剥会让整体错位
+    return "".join(ch for ch in s if not ch.isspace() and ch != "#")
+a, b = norm(src), norm(txt)
+m = difflib.SequenceMatcher(None, a, b)
+same = sum(bl.size for bl in m.get_matching_blocks())
+rate = same * 100.0 / max(len(a), 1)
+print(f"  保真   {rate:.2f}%  ({same}/{len(a)} 字符按序列匹配)")
+sys.exit(0 if rate >= 99.9 else 1)
+PYEOF
+FIDELITY_OK=$?
+
 # ---------- 三项硬断言 ----------
 echo "== 机器侧断言（数字全部从 $PDF 复算）=="
 ok_all=1

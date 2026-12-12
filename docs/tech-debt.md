@@ -63,24 +63,39 @@
 加 `MAX_UNDO_BYTES = 64MiB`、`MERGE_WINDOW_MS = 500` 击键合并。
 实测单步 < 1MB（原 9.22MB），100 页文档 3000 步被预算裁到 ≤64MiB 且栈不清空。
 
-## TD-11（开放，2026-12-12 由 W4 三页样张暴露）
+## TD-11（已降级为 P2，2026-12-12 由 W5 复测纠正）
 
-| 项 | 实测 |
-|---|---|
-| 码位覆盖 | **575/575 可提取**（多仓修复后 100%） |
-| **逐位保真** | **20.9%**（4848 字符里只有 1014 个位置相同） |
-| 症状 | 提取文本里出现"多一个字/字序错位"，如源 `6x)-5=-[(x-3)^2-9]` → 取 `6x)-59]-5=-[(x-3)^29]` |
+| 项 | 原记录 | **复测（去换页符后序列比对）** |
+|---|---|---|
+| 码位覆盖 | 100%（575/575） | 100% |
+| 文本正确性 | ❌ "逐位保真 20.9%" | ✅ **序列匹配 4846/4848 = 99.96%** |
+| 真实缺陷 | — | **2 个字符在提取时丢失**（不是串字） |
 
-**为什么要单独记**：`pdftotext` 非空、码位覆盖 100% 都会让"可检索"看起来达标，
-但**搜索/复制会取到错位文本**。这是 S1 的真实缺口，不是优化项。
+**我原来的 20.9% 是错误指标**：用 naive `zip` 逐位比，第一个字符丢失之后全部错位，
+于是"丢 2 个字符"被报成"80% 错"。`difflib.SequenceMatcher` 对齐后是 99.96%。
+**教训**：比较文本必须用序列对齐，不能用位置对齐。
 
-**已排除**：① 单字节码位回绕（已改多仓，575 个字形分 3 仓，覆盖 100%）；
-② 一 gid 多字符复用同一码（已改为 `(gid, ch)` 作键，测试 `test_text_layer_distinguishes_chars_sharing_gid`）。
+**为什么仍留着**：4846 ≠ 4848，确实丢了 2 个字符（待定位是哪两个）。
+**验收**：序列匹配 = 100.0%（而非"pdftotext 非空"）。
 
-**下一步（按优先级）**：
-1. 用 `mutool draw -F stext` 或 `pdftotext -bbox` 拿到每个字符的**坐标**，与 `LayoutResult` 逐字比对，
-   定位是"坐标写错"还是"码位写错"——这一步能直接把范围从"文本层整体"缩到具体行。
-2. 若坐标正确、码位错位：查 TJ 数组的 kerning 数字是否把文本位置推偏（`k = (want-got)*1000/sz/1000`）。
-3. 根治方案仍是 TD-08（CFF 子集 + Type0/Identity-H），届时 Type3 整条路径可删。
+## TD-12（P0，2026-12-12 由 W5 用 B1 真实文档实测）
 
-**验收**：`bash scripts/sample.sh` 报「保真 100.0%」；`STRICT_TEXT=1 bash scripts/sample.sh` exit 0。
+**B1 的 2363 个节点里，只有 803 个（33%）能进排版，1560 个（66%）被静默丢弃。**
+
+```
+丢弃：TableCell×925 TableRow×243 TocEntry×150 Index×54 Math×36 FigureSub×28
+      Section×26 Footnote×24 Table×20 TableList×18 FigureList×12 Figure×12 …
+```
+
+`layout::paragraphs()`（`layout.rs:256`）只认 `Heading / Paragraph / Exercise / Text` 四类。
+
+**为什么是 P0**：`docs/mta-spec.md §2` 规定 `features_required` 里任一特性读者不支持时
+**必须拒绝打开，不得静默降级**。而 `grep -rn features_required crates/` = **0 处读取** ——
+这条规范从未实现。B1 的 manifest 恰好声明了 `table/figure/math/toc/crossref/multicolumn` 六项，
+现在这个组合正是规范明令禁止的静默降级。
+
+**修法（20 行，优先于 A-10）**：读 `manifest.features_required`，引擎不支持就返回 `MT-1003`
+（"文档需要本版本不支持的 X 特性"）。让"打开就报错"取代"打开后少 66% 内容"。
+
+**验收**：`matia build bench/b1-stress-book/book.mta` 现在必须报 `MT-1003`（因为含 table/math），
+而不是输出一个 798 字节的骨架 PDF。

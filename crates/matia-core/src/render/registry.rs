@@ -93,7 +93,15 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-    /// 全能力（PDF 的印刷形态）
+    /// 印刷形态的**格式能力**（格式本身装得下什么）。
+    ///
+    /// 注意区分两层：本结构声明的是"这个导出格式能承载什么"，
+    /// 而**文档当前用到了什么**由 `LayoutResult` 决定。真正的门在
+    /// `Registry::export(need=…)` 与（待实现的）`.mta` `features_required` 检查。
+    ///
+    /// 2026-12-12 修正：`tables/columns/math/floats` 保持 `true` 是"格式装得下"，
+    /// 但**引擎现在还产不出**这些内容（`layout::paragraphs()` 只吃 4 类节点，
+    /// B1 的 2363 节点里 1560 个被静默丢弃）——那条缺口记在 TD-12，不在这里撒谎。
     pub const PRINT: Self = Self {
         tables: true,
         columns: true,
