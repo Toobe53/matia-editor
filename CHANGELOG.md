@@ -5,6 +5,29 @@
 ## [Unreleased]
 
 ### Added
+- **T-075 图像管线 v1：PNG 解码 + `PageItem::Image` + 三格式渲染（D-21/S-21，2026-12-13）**。
+  workspace 引入纯 Rust `png` 依赖；新增 `doc/resources.rs`：`decode_png` 支持 8-bit RGB/RGBA/灰度/灰度+alpha
+  （统一转 RGBA），限制输入 ≤8 MiB、单边 ≤4096px、RGBA ≤64 MiB，非法/超限返回明确 `MatiaError`（不 panic）。
+  `PageItem::Image` 新变体（解码像素 `Arc` + px 尺寸 + 页内 rect，Clone/PartialEq/Eq 可派生）；渲染：
+  PDF image XObject（DeviceRGB + FlateDecode + 精确 `cm /ImN Do` ImageMatrix，Type0/Type3 两路径同批）、
+  SVG `<image>` data URI、HTML `<img>` data URI；R-11 门禁 v2：Image/Rule 放行、Text/TableSlice 仍 MT-4001。
+  证据：`tests/image_pipeline.rs` 5 条（解码逐像素、XObject 算子精确、SVG/HTML 像素同源、错误路径、
+  无图样张三形态 sha 逐字节不变）。实测：1024² RGBA 解码 10.48ms、PDF 导出 +117.8ms（既有自研 deflate 26MB/s）、
+  SVG +12ms、HTML +10.3ms（release）。已知残留：排版侧未构造 Image（Figure 放置下一批，R-30）、
+  PDF alpha 丢弃（无 /SMask）、大图压缩慢（可换 flate2/预压缩流）、有图文档无视觉基线。
+- **T-074 pyo3 可行性 spike + ADR-0023（D-21/S-20，2026-12-13）**。
+  `spike/pyo3/`（独立 workspace，不进生产面）：pyo3 0.29.3 嵌入 CPython 3.14.2 跑通（`sys.version`、
+  `1+1`、`#[pyfunction]` 调用、exit 0，macOS 动态链接 libpython）；debug 冷构建 64.39s、release 42.72s，
+  产物 release 478 KiB，依赖 14 个；许可链 13/14 命中现有 deny 白名单，`target-lexicon` 需加
+  `Apache-2.0 WITH LLVM-exception`；crate 根 `deny(unsafe_code)` 可行（宏面在 /tmp 副本用更严
+  forbid 亦过，负控制有效）。产出 `docs/adr/0023-pyo3-feasibility.md`（Status: Proposed，
+  **建议接桌面 Tier A**）与 `docs/dev/pyo3-spike-report.md`。已知残留：CPython 随应用分发方案未定
+  （当前绝对路径不可分发）、cargo-deny 未安装（许可为静态核对）、GIL 并发/超时未测、Tier B 门控未交叉编译（R-31）。
+- **T-076 纯文字界面按钮 + 表格 span 拒绝（D-21，2026-12-13）**。
+  活动栏/工具栏按钮由 emoji/中文字形改为**纯文字标签**（无图标资产依赖，消除豆腐块；点击语义/持久化/
+  6 区布局不变；smoke PASS）。表格合并单元格按 D-21 **拒绝并报错**：`features_required=["table.span"]`
+  → MT-1005；content.canonical 带 `colspan`（v4 props 只允许 6 字段）→ `Tree::from_canonical` 拒绝，
+  不静默丢列；负控制：普通 Table 正常加载。证据：desktop 69 条测试、`tests/span_reject.rs` 3 条。
 - **三线表框线：layout 产 `PageItem::Rule`（D-20 第 15 条 / R-17 第一部分，2026-12-13）**。
   表格排版为三条线画框：每页表片**顶线**（跨页续片也画）+ **表头行下线**（含重印表头）+ 仅**结束片底线**；
   线宽常量 `TABLE_RULE_THICKNESS = 1000` 毫点（1pt，集中一处）；线厚计入分页 cursor（不覆盖行内容），

@@ -22,3 +22,8 @@
 - [ ] 每页表片顶线（续片也画）+ 表头行下线（含重印表头）+ 仅结束片底线；`Rule.thickness == 1000`（1pt 常量）；`top` 与行几何内容等式（test_table_three_line_rules_emitted）
 - [ ] 框线不覆盖表格行/正文行内容（只可与行边界相接），`Rule.top` 在版心内、线宽常量（test_table_rules_do_not_overlap_rows）
 - [ ] 无表格文档 `page.items` 必须保持全空（P3/I2），样张 pages/glyphs 与改前逐字段相等（test_no_table_document_has_no_rules）
+
+## 合并单元格拒绝（D-21 / T-076，`b1c0ad1`）
+- [ ] `features_required=["table.span"]` 的文档被 `check_features` 拒绝（MT-1005，detail 含 table.span）（test_features_required_table_span_is_rejected）
+- [ ] content.canonical 里 TableCell 带 `colspan`（v4 props 只允许 6 字段）→ `Tree::from_canonical` 拒绝且 detail 点名字段（不静默接受）（test_canonical_with_colspan_prop_is_rejected）
+- [ ] 负控制：普通 Table 文档仍加载成功、单元格文本逐字相等（test_table_without_span_still_loads）

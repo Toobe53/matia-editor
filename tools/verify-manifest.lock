@@ -8,6 +8,7 @@ test_break_to_line_zero_height_break	docs/verify/typeset.verify.md
 test_budget_limits_match_prd	docs/verify/verify.verify.md
 test_budget_verdict_boundary	docs/verify/verify.verify.md
 test_build_blocks_forwards_to_build_flows	docs/verify/typeset.verify.md
+test_canonical_with_colspan_prop_is_rejected	docs/verify/table.verify.md
 test_capability_gap_is_reported_before_export	docs/verify/render.verify.md
 test_caret_arrow_down_keeps_column	docs/verify/edit.verify.md
 test_caret_blink_uses_530ms_cycle	docs/verify/edit.verify.md
@@ -80,6 +81,7 @@ test_error_category_keys	docs/verify/verify.verify.md
 test_error_codes_are_stable_and_unique	docs/verify/verify.verify.md
 test_error_display_contains_code	docs/verify/verify.verify.md
 test_exporter_id_roundtrip	docs/verify/render.verify.md
+test_features_required_table_span_is_rejected	docs/verify/table.verify.md
 test_ffi_frame_double_buffer	docs/verify/ffi.verify.md
 test_ffi_handles_are_isolated	docs/verify/ffi.verify.md
 test_ffi_release_wrong_pointer_rejected	docs/verify/ffi.verify.md
@@ -121,6 +123,8 @@ test_hit_test_zoom_invariant	docs/verify/edit.verify.md
 test_i18n_covers_all_command_title_keys	docs/verify/verify.verify.md
 test_i18n_key_sets_equal	docs/verify/i18n.verify.md
 test_i18n_lookup	docs/verify/i18n.verify.md
+test_image_rendered_svg_html	docs/verify/image.verify.md
+test_image_xobject_emitted	docs/verify/image.verify.md
 test_ime_commit_roundtrip	docs/verify/edit.verify.md
 test_ime_does_not_double_count_text_event	docs/verify/edit.verify.md
 test_incremental_equals_full_relayout	docs/verify/edit.verify.md
@@ -128,6 +132,7 @@ test_incremental_equals_full_with_tables	docs/verify/table.verify.md
 test_incremental_escalates_on_block_disappear	docs/verify/edit.verify.md
 test_incremental_only_dirty_block_relayouts	docs/verify/edit.verify.md
 test_incremental_relayout_under_budget	docs/verify/edit.verify.md
+test_invalid_image_rejected	docs/verify/image.verify.md
 test_invalid_plugin_bundle_does_not_crash	docs/verify/ui.verify.md
 test_keyboard_follows_caret_page	docs/verify/edit.verify.md
 test_keyboard_moves_caret_and_shift_extends	docs/verify/edit.verify.md
@@ -162,6 +167,7 @@ test_many_footnotes_under_watchdog	docs/verify/notes.verify.md
 test_multicolumn_balance	docs/verify/page.verify.md
 test_no_blank_pages	docs/verify/typeset.verify.md
 test_no_footnote_document_unchanged	docs/verify/notes.verify.md
+test_no_image_document_unchanged	docs/verify/image.verify.md
 test_no_table_document_has_no_rules	docs/verify/table.verify.md
 test_note_area_height_within_limit	docs/verify/notes.verify.md
 test_numbered_toc_entries_match_heading_numbers	docs/verify/page.verify.md
@@ -237,6 +243,7 @@ test_plugin_toolbar_buttons_rendered	docs/verify/ui.verify.md
 test_plugin_unload_removes_commands	docs/verify/plugin.verify.md
 test_plugin_when_accepts_declarative_predicates	docs/verify/plugin.verify.md
 test_plugin_when_rejects_non_declarative_predicates	docs/verify/plugin.verify.md
+test_png_decode_roundtrip	docs/verify/image.verify.md
 test_preedit_lines_first_available_monotonic	docs/verify/edit.verify.md
 test_preedit_lines_kinsoku_not_at_line_start	docs/verify/edit.verify.md
 test_preedit_lines_wrap_at_content_width	docs/verify/edit.verify.md
@@ -298,6 +305,7 @@ test_table_span_min_rows	docs/verify/page.verify.md
 test_table_span_min_rows	docs/verify/table.verify.md
 test_table_split_points_are_legal	docs/verify/table.verify.md
 test_table_three_line_rules_emitted	docs/verify/table.verify.md
+test_table_without_span_still_loads	docs/verify/table.verify.md
 test_text_edit_yields_dirty_blocks	docs/verify/edit.verify.md
 test_theme_persist_roundtrip	docs/verify/ui.verify.md
 test_theme_switch_does_not_rerasterize_paper	docs/verify/ui.verify.md
