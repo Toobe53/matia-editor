@@ -519,6 +519,7 @@ matia-presenter/plugin_api.rs	set_selection	非契约
 matia-presenter/plugin_api.rs	text	非契约
 matia-presenter/plugin_api.rs	undo_plugin	契约
 matia-presenter/plugin_cmds.rs	commands	非契约
+matia-presenter/plugin_cmds.rs	eval_when	非契约
 matia-presenter/plugin_cmds.rs	get	非契约
 matia-presenter/plugin_cmds.rs	is_empty	非契约
 matia-presenter/plugin_cmds.rs	len	非契约
@@ -529,6 +530,7 @@ matia-presenter/plugin_cmds.rs	register_all	非契约
 matia-presenter/plugin_cmds.rs	remove_plugin	非契约
 matia-presenter/plugin_cmds.rs	title_for	非契约
 matia-presenter/plugin_cmds.rs	titles	非契约
+matia-presenter/plugin_cmds.rs	when_visible	非契约
 matia-presenter/plugin_desc.rs	command_id	非契约
 matia-presenter/ui_desc.rs	as_str	非契约
 matia-presenter/ui_desc.rs	as_str	非契约
