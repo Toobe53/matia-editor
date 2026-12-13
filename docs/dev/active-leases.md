@@ -35,6 +35,8 @@
 | tsep | `layout.rs` · `render/{pdf,svg,html}.rs` · `raster.rs` | 2026-12-13T22:00+08:00 | — | 注区分隔线 | **done**（030198e，经 15dd02f 进 main） |
 | tcache | `crates/matia-core/src/edit/layout_cache.rs` | 2026-12-13T22:00+08:00 | — | R-41③ | **done**（d898cdb，经 3840e19 进 main） |
 | tcache（窄域例外） | `crates/matia-core/src/layout.rs` **仅**两个 pub(crate) 包装 | 2026-12-13T22:20+08:00 | — | R-41③ | **done**（d898cdb 含 45 行，已核对仅两处包装） |
+| tfiginc | `layout/stack.rs` · `layout.rs` · `edit/layout_cache.rs` | 2026-12-13T22:50+08:00 | 2026-12-14T01:30+08:00 | R-43② | **open** |
+| treadlimit | `crates/matia-core/src/container.rs` | 2026-12-13T22:50+08:00 | 2026-12-14T01:30+08:00 | 聚合上限 | **open** |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |
