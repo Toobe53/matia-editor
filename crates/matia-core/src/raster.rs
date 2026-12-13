@@ -399,59 +399,11 @@ impl<'a> Renderer<'a> {
             Some(cache) => cache,
             None => &mut local_cache,
         };
-        let margin_pt = res.setup.margin.to_pt_f64();
         for block in &pg.blocks {
-            // 行带外扩量：`2 × (ascent + descent)` 覆盖字体 head bbox 的绝大多数越界
-            // （样张 SourceHanSerifSC：hhea = 1.151/−0.286 em，head.yMax/yMin = 1.809/−1.049 em）。
-            let pad_pt = 2.0 * (block.ascent.to_pt_f64() + block.descent.to_pt_f64());
-            for line in &block.lines {
-                // 行级粗筛：与区域不相交的行整个跳过，不构造任何字形位图。
-                // 这**只是跳过**，不参与像素生成；精确判据在下面的字形包围盒。
-                if region.is_some() {
-                    let baseline_pt = margin_pt + line.baseline.to_pt_f64();
-                    let (_, top_px) = geom.page_pt_to_px(0.0, baseline_pt - pad_pt);
-                    let (_, bottom_px) = geom.page_pt_to_px(0.0, baseline_pt + pad_pt);
-                    let top = top_px.floor() as i64;
-                    let bottom = bottom_px.ceil() as i64;
-                    if bottom < ry0 || top >= ry1 {
-                        continue;
-                    }
-                }
-                for g in &line.glyphs {
-                    let (px, py) = crate::layout::page_point(res, g.x, line.baseline);
-                    // 字形原点（基线左端）在画布上的落点；四舍五入到整像素（见模块文档）
-                    let ox = (geom.origin_x + px * geom.scale).round();
-                    let oy = (geom.origin_y + py * geom.scale).round();
-                    if !(ox.is_finite() && oy.is_finite()) {
-                        continue;
-                    }
-                    // 落点离谱（字体数据异常/坐标溢出）时整字形跳过，不做巨量越界裁剪
-                    if !(-1.0e6..=1.0e6).contains(&ox) || !(-1.0e6..=1.0e6).contains(&oy) {
-                        continue;
-                    }
-                    let bmp = cache.get(&font, g.gid, g.size, geom.scale);
-                    // 字形包围盒（整页画布坐标）与区域不相交 → 它一个像素也写不进区域。
-                    if region.is_some() && !bmp.is_empty() {
-                        let bx0 = ox as i64 + i64::from(bmp.left);
-                        let by0 = oy as i64 + i64::from(bmp.top);
-                        let bx1 = bx0 + i64::from(bmp.width);
-                        let by1 = by0 + i64::from(bmp.height);
-                        if bx1 <= rx0 || bx0 >= rx1 || by1 <= ry0 || by0 >= ry1 {
-                            continue;
-                        }
-                    }
-                    // 平移到子画布坐标系；`blit_glyph` 自身对子画布边界裁剪，
-                    // 因此区域内的写入与整页路径逐像素相同。
-                    blit_glyph(
-                        &mut gray,
-                        cw,
-                        ch,
-                        bmp,
-                        (ox as i64 - i64::from(off_x)) as i32,
-                        (oy as i64 - i64::from(off_y)) as i32,
-                    );
-                }
-            }
+            blit_block_glyphs(
+                &mut gray, cw, ch, off_x, off_y, &geom, res, region, rx0, ry0, rx1, ry1, block,
+                &font, cache,
+            );
         }
         // P3 非行内容通道（R-29①/R-34①）：`PageItem::Rule` / `PageItem::Image`
         // 与 PDF/SVG/HTML 同几何（L1→L2 走 `page_point`，L2→L3 走 `CanvasGeometry`）。
@@ -471,6 +423,12 @@ impl<'a> Renderer<'a> {
                     canvas.draw_rule(&mut gray, *top, *thickness);
                 }
                 PageItem::Image(img) => canvas.draw_image(&mut gray, img),
+                // TD-16 / T-077：页眉页脚画字形（与正文同一绘制路径）。页眉基线为负 y、
+                // 页脚超过版心高——按规格 §2 不做"版心内裁剪"，只受画布边界约束。
+                PageItem::Furniture(block) => blit_block_glyphs(
+                    &mut gray, cw, ch, off_x, off_y, &geom, res, region, rx0, ry0, rx1, ry1, block,
+                    &font, cache,
+                ),
                 // 其它变体（`Text`/`TableSlice`）今天在 GUI 也还没有消费者；
                 // 与导出侧的 MT-4001 门禁不同，GUI 预览跳过它们（渲染预览不是交付物，
                 // 报错会让"打开文档"直接失败）。接上消费者时同批改这里。
@@ -484,6 +442,87 @@ impl<'a> Renderer<'a> {
     fn font(&self) -> Result<FontRef<'a>> {
         FontRef::new(self.font_bytes)
             .map_err(|_| MatiaError::new(Code::FontUnreadable, "字体解析失败"))
+    }
+}
+
+/// 把一个块的所有字形画进画布（正文块与 [`PageItem::Furniture`] 共用；TD-16 / T-077）。
+///
+/// 局部光栅化时按行带粗筛 + 字形包围盒跳过区域外字形——**只是跳过**：
+/// [`blit_glyph`] 自身对子画布边界裁剪，所以区域内像素与整页路径逐字节相同
+/// （`test_furniture_partial_raster_equals_full` 钉着页眉页脚也遵守这条不变量）。
+///
+/// 字形原点落点由 [`crate::layout::page_point`]（L1→L2）与 [`CanvasGeometry`]（L2→L3）
+/// 两级既有映射给出（H3：这里不自己算页边距、不写 `h - y`）；量化口径与正文相同
+/// （`round` 到整像素）。
+#[allow(clippy::too_many_arguments)] // 画布/几何/区域/块/字体/缓存的完整输入，显式列出便于核对同源性
+fn blit_block_glyphs(
+    gray: &mut [u8],
+    cw: u32,
+    ch: u32,
+    off_x: u32,
+    off_y: u32,
+    geom: &CanvasGeometry,
+    res: &LayoutResult,
+    region: Option<RasterRect>,
+    rx0: i64,
+    ry0: i64,
+    rx1: i64,
+    ry1: i64,
+    block: &crate::layout::Block,
+    font: &FontRef<'_>,
+    cache: &mut GlyphCache,
+) {
+    let margin_pt = res.setup.margin.to_pt_f64();
+    // 行带外扩量：`2 × (ascent + descent)` 覆盖字体 head bbox 的绝大多数越界
+    // （样张 SourceHanSerifSC：hhea = 1.151/−0.286 em，head.yMax/yMin = 1.809/−1.049 em）。
+    let pad_pt = 2.0 * (block.ascent.to_pt_f64() + block.descent.to_pt_f64());
+    for line in &block.lines {
+        // 行级粗筛：与区域不相交的行整个跳过，不构造任何字形位图。
+        // 这**只是跳过**，不参与像素生成；精确判据在下面的字形包围盒。
+        if region.is_some() {
+            let baseline_pt = margin_pt + line.baseline.to_pt_f64();
+            let (_, top_px) = geom.page_pt_to_px(0.0, baseline_pt - pad_pt);
+            let (_, bottom_px) = geom.page_pt_to_px(0.0, baseline_pt + pad_pt);
+            let top = top_px.floor() as i64;
+            let bottom = bottom_px.ceil() as i64;
+            if bottom < ry0 || top >= ry1 {
+                continue;
+            }
+        }
+        for g in &line.glyphs {
+            let (px, py) = crate::layout::page_point(res, g.x, line.baseline);
+            // 字形原点（基线左端）在画布上的落点；四舍五入到整像素（见模块文档）
+            let ox = (geom.origin_x + px * geom.scale).round();
+            let oy = (geom.origin_y + py * geom.scale).round();
+            if !(ox.is_finite() && oy.is_finite()) {
+                continue;
+            }
+            // 落点离谱（字体数据异常/坐标溢出）时整字形跳过，不做巨量越界裁剪
+            if !(-1.0e6..=1.0e6).contains(&ox) || !(-1.0e6..=1.0e6).contains(&oy) {
+                continue;
+            }
+            let bmp = cache.get(font, g.gid, g.size, geom.scale);
+            // 字形包围盒（整页画布坐标）与区域不相交 → 它一个像素也写不进区域。
+            if region.is_some() && !bmp.is_empty() {
+                let bx0 = ox as i64 + i64::from(bmp.left);
+                let by0 = oy as i64 + i64::from(bmp.top);
+                let bx1 = bx0 + i64::from(bmp.width);
+                let by1 = by0 + i64::from(bmp.height);
+                if bx1 <= rx0 || bx0 >= rx1 || by1 <= ry0 || by0 >= ry1 {
+                    continue;
+                }
+            }
+            // 平移到子画布坐标系；`blit_glyph` 自身对子画布边界裁剪，
+            // 因此区域内的写入与整页路径逐像素相同。
+            blit_glyph(
+                gray,
+                cw,
+                ch,
+                bmp,
+                (ox as i64 - i64::from(off_x)) as i32,
+                (oy as i64 - i64::from(off_y)) as i32,
+            );
+        }
     }
 }
 

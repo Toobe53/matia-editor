@@ -135,6 +135,7 @@ matia-core/layout.rs	layout_with_toc_report	非契约
 matia-core/layout.rs	layout_tree_flows_at	非契约
 matia-core/layout.rs	layout_numbered	非契约
 matia-core/layout.rs	layout_with_diagnostics	非契约
+matia-core/layout.rs	layout_with_furniture	非契约
 matia-core/layout.rs	layout_with_resources	非契约
 matia-core/layout.rs	line_height	契约
 matia-core/layout.rs	line_pitch	非契约

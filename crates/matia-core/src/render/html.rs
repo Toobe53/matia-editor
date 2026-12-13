@@ -116,6 +116,7 @@ html,body{{margin:0;padding:0;background:#222;font-family:system-ui,-apple-syste
             out.push_str("</g>\n");
             block_index += 1;
         }
+        push_page_furniture(&mut out, res, page, font, cache);
         out.push_str("</svg>\n");
         push_page_images(&mut out, res, page);
         push_page_rules(&mut out, res, page);
@@ -129,6 +130,39 @@ html,body{{margin:0;padding:0;background:#222;font-family:system-ui,-apple-syste
         tl.stagger_ms
     ));
     out
+}
+
+/// 一页的 `PageItem::Furniture` → `<g class="furniture">` 里的字形路径（TD-16 / T-077）。
+///
+/// 与正文同一套字形绘制路径（共享 `cache` + [`crate::layout::page_point`]，H3），但
+/// **不参与块动画/文本层**：页眉页脚是页边距里的静态文字，不是演示时间轴上的块。
+fn push_page_furniture(
+    out: &mut String,
+    res: &LayoutResult,
+    page: &Page,
+    font: &FontRef<'_>,
+    cache: &mut GlyphPathCache,
+) {
+    for item in &page.items {
+        let PageItem::Furniture(block) = item else {
+            continue;
+        };
+        let _ = writeln!(out, "<g class=\"furniture\" data-block=\"{}\">", block.id.0);
+        for line in &block.lines {
+            for g in &line.glyphs {
+                let d = cache.svg_d(font, g.gid, g.size);
+                if d.is_empty() {
+                    continue;
+                }
+                let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
+                let _ = writeln!(
+                    out,
+                    "<path transform=\"translate({x:.3} {y:.3}) scale(1 -1)\" d=\"{d}\"/>"
+                );
+            }
+        }
+        out.push_str("</g>\n");
+    }
 }
 
 /// 一页的 `PageItem::Image` → 绝对定位 `<img>`（T-075 图像通道 v1）。
