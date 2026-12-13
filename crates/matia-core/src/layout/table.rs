@@ -360,6 +360,9 @@ pub(crate) fn to_built_block(tb: &TableBox, metrics: KindMetrics) -> BuiltBlock 
     BuiltBlock {
         id: tb.id,
         kind: BlockKind::Paragraph,
+        // 表行没有单一源文本（单元格各有一份块文本、簇区间按单元格局部编号），
+        // 留空 → 渲染侧按字形反推（T-073 / ADR-0024 的生成块兜底路径）。
+        text: String::new(),
         lines,
         break_to_line: BreakToLine::identity(n),
         metrics,

@@ -118,12 +118,32 @@ fn dest_corpus() -> Vec<(BlockKind, String)> {
     ]
 }
 
-/// 从源语料里按文档顺序取标题文本。
+/// 从源语料里按文档顺序取标题文本（**含排版期标题编号**，T-072 / D-21）。
+///
+/// `layout_blocks` 默认给标题加 `编号 + 全角空格 U+3000`（`1` / `1.1` / `1.1.1`），
+/// 书签 `/Title` 来自块文本（T-073），所以期望值必须自己按同一编号规则独立复算：
+/// 层级计数、更深层归零——与 `layout::numbering` 的标题分支同一套规格。
 fn source_headings(blocks: &[(BlockKind, String)]) -> Vec<String> {
+    let mut counts = [0u32; 3];
     blocks
         .iter()
-        .filter(|(kind, _)| kind.is_heading())
-        .map(|(_, text)| text.clone())
+        .filter_map(|(kind, text)| {
+            let level = kind.heading_level()?;
+            let slot = usize::from(level - 1);
+            if let Some(counter) = counts.get_mut(slot) {
+                *counter = counter.saturating_add(1);
+            }
+            for deeper in counts.iter_mut().skip(slot.saturating_add(1)) {
+                *deeper = 0;
+            }
+            let end = slot.saturating_add(1).min(counts.len());
+            let label = counts[..end]
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(".");
+            Some(format!("{label}\u{3000}{text}"))
+        })
         .collect()
 }
 
@@ -595,19 +615,22 @@ fn test_pdf_outlines_nesting_matches_heading_levels() {
         .collect();
     let (_res, pdf) = render(&demoted, &PageSetup::a4_default());
     let outline = Outline::parse(&pdf);
+    // T-072 起标题带编号：降级后第二章变成 `1.3　第二章应用`（层级计数变了），
+    // 所以按"以原标题结尾"找，不写死编号字面量。
     let demoted_item = outline
         .items
         .iter()
-        .find(|b| b.title == "第二章应用")
+        .find(|b| b.title.ends_with("第二章应用"))
         .expect("降级后的标题仍必须是书签");
     assert_eq!(
         demoted_item.depth, 1,
         "降为 Heading2 的章必须挂到上一章下（深度 1）"
     );
     let parent = outline.parent_of(demoted_item).expect("降级后的章必须有父");
-    assert_eq!(
-        parent.title, "第一章总论",
-        "降级后的章必须挂到文档顺序里最近的上一级标题（第一章）下"
+    assert!(
+        parent.title.ends_with("第一章总论"),
+        "降级后的章必须挂到文档顺序里最近的上一级标题（第一章）下（实得 {}）",
+        parent.title
     );
     let max_depth_after = outline
         .items

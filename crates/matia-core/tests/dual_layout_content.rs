@@ -62,11 +62,35 @@ fn hashes(res: &LayoutResult) -> BTreeMap<u32, u64> {
     m
 }
 
-/// 源文本 → `block_id → 字形序列哈希`（独立算一遍，不经过 layout）
+/// 源文本 → `block_id → 字形序列哈希`（独立算一遍，不经过 layout）。
+///
+/// **T-072（D-21）编号默认启用**：排版入口会给标题块加 `编号 + 全角空格`，所以第三条
+/// 期望边也必须按同一规格独立复算编号（层级计数 / 更深层归零）。全角空格是空白、
+/// 不产字形，被下面的 `is_whitespace` 过滤掉；编号数字则必须计入哈希。
 fn source_hashes(font: &FontRef<'_>, blocks: &[(BlockKind, String)]) -> BTreeMap<u32, u64> {
     let mut m = BTreeMap::new();
-    for (i, (_k, text)) in blocks.iter().enumerate() {
-        let chars: Vec<char> = text
+    let mut counts = [0u32; 3];
+    for (i, (kind, text)) in blocks.iter().enumerate() {
+        let layout_text: String = match kind.heading_level() {
+            None => text.clone(),
+            Some(level) => {
+                let slot = usize::from(level - 1);
+                if let Some(counter) = counts.get_mut(slot) {
+                    *counter = counter.saturating_add(1);
+                }
+                for deeper in counts.iter_mut().skip(slot.saturating_add(1)) {
+                    *deeper = 0;
+                }
+                let end = slot.saturating_add(1).min(counts.len());
+                let label = counts[..end]
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(".");
+                format!("{label}\u{3000}{text}")
+            }
+        };
+        let chars: Vec<char> = layout_text
             .chars()
             .filter(|c| !c.is_whitespace())
             .filter(|c| matia_core::outline::glyph_for(font, *c).is_some())

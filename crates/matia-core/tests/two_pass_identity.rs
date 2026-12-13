@@ -138,7 +138,11 @@ fn canonical_form(res: &LayoutResult) -> String {
 /// 采集方式：在同一份样张上跑改前的 `layout_blocks`，用本文件的
 /// `canonical_form` + `fnv1a64` 算出。T-008 的交付要求是字节级零变化，
 /// 所以这个常数是**基线**，不是"更新一下就行"的快照。
-const PRE_CHANGE_DIGEST: u64 = 0xafde_d0b8_2943_edd6;
+/// T-072 有意基线变更后的摘要（2026-12-13 重 bless）：标题编号默认启用 → 标题块
+/// 多一个编号字形、该行字形 x 整体右移 1 个数字宽，页/块/行/字形几何因此全部变。
+/// 摘要只含几何（`canonical_form` **不读** `Block::text`），所以它钉的仍是 I2 的
+/// 「排版几何零意外变化」，不是文本层内容。
+const PRE_CHANGE_DIGEST: u64 = 0x9aab_d424_fa78_facd;
 
 /// **I2 黄金判据**：A4 默认设置下样张的 `LayoutResult` 与改前逐字段相等。
 #[test]
@@ -174,7 +178,11 @@ fn test_sample_layout_identical_to_pre_change() {
 
     // 3) 关键几何字段钉值（人工可读的内容等式）。
     assert_eq!(res.pages.len(), 3, "A4 默认设置下样张 = 3 页");
-    assert_eq!(res.glyph_count, 4843, "字形总数");
+    // T-072 有意基线变更：标题编号默认启用 → +1 个编号字形（4843 + 1）。
+    assert_eq!(
+        res.glyph_count, 4_844,
+        "字形总数（4843 + T-072 的 1 个标题编号字形）"
+    );
     assert_eq!(
         res.pages[0].grid.pitch,
         Length::from_milli(2_250),

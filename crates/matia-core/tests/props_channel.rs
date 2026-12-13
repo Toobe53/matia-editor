@@ -358,11 +358,18 @@ fn test_props_heading_level_selects_block_kind() {
             vec![want_label, "Paragraph", want_label],
             "块 1（Heading 节点）与块 3（Paragraph 节点 + heading_level={level}）都必须是 {want:?}"
         );
-        // 内容断言：块类型换了，**文本仍是源文本**（不是换了个空块）
+        // 内容断言：块类型换了，**文本仍是源文本**（不是换了个空块）。
+        // T-072 起编号默认：首块文本 = 标题编号 + 原标题（全角空格是胶、不产字形；
+        // 本级是文档里同层级的第一个标题 → `1` / `0.1` / `0.0.1`）。
+        let number = match level {
+            1 => "1",
+            2 => "0.1",
+            _ => "0.0.1",
+        };
         assert_eq!(
             page_first_text(&res, 0),
-            "第一章行列式",
-            "首块文本必须来自源节点"
+            format!("{number}第一章行列式"),
+            "首块文本必须来自源节点（编号 + 原标题）"
         );
         assert_eq!(want.heading_level(), Some(level), "层级必须可反查");
     }
@@ -525,8 +532,14 @@ fn test_props_v4_roundtrip_is_byte_identical() {
 
 #[test]
 fn test_props_default_layout_is_unchanged_from_kind_path() {
-    // **防回归**：props 全默认时，新通道（`layout(tree)`，逐块带样式）必须与
-    // 旧通道（`layout_blocks(&paragraphs(tree))`，按类型取字号）**逐字段相同**。
+    // **防回归**：props 全默认时，树通道（`layout(tree)`，逐块带样式）必须与
+    // 纯文本通道（`layout_blocks(&paragraphs(tree))`，按类型取字号）**逐字段相同**。
+    //
+    // T-072（D-21）：两条入口都默认启用标题编号（树入口经 `numbering`，纯文本入口
+    // 经 `number_heading_blocks`；同一套 `1` / `1.2` / `1.2.3` 规则），所以本判据
+    // **不需要**把比较对象换成"预编号块文本"——两条路径吃的仍是各自的原始输入，
+    // 编号在各自入口内部派生。等式因此比"比同一份预编号文本"更强（不是放宽）：
+    // 任何一侧的编号/几何/props 差异都会红。
     //
     // 比较的是整个 `LayoutResult`（页数、每块每行的每个字形 x/baseline/advance/size/gid、
     // 行宽、badness、基线网格），不是抽样：`PartialEq` 是派生的，漏比一个字段就红。
@@ -567,7 +580,7 @@ fn test_props_default_layout_is_unchanged_from_kind_path() {
     };
     assert_eq!(
         via_tree, via_blocks,
-        "props 全默认时，props 通道的排版结果必须与旧通道逐字段相同"
+        "props 全默认时，树通道与纯文本通道（各自内部默认编号）必须逐字段相同"
     );
     // 反空转：结果里必须真的有内容（否则"相等"是两个空结果相等）。
     // 断言的是**具体值**：lesson.txt 是 1 页样张，字号集合恰好 = 正文 10.5pt + 标题 18pt。
@@ -587,8 +600,8 @@ fn test_props_default_layout_is_unchanged_from_kind_path() {
     );
     assert_eq!(
         page_first_text(&via_tree, 0),
-        "第三章二次函数",
-        "首块文本必须来自语料（页面真的排出了东西）"
+        "1第三章二次函数",
+        "首块文本 = 编号 '1' + 标题（字形侧：全角空格是胶、不产字形），页面真的排出了东西"
     );
 }
 
@@ -596,6 +609,7 @@ fn test_props_default_layout_is_unchanged_from_kind_path() {
 fn test_props_default_matches_txt_pipeline_including_grid() {
     // 判据 5 的第二条腿：`layout(tree)` 与 CLI 走的 `paragraphs_from_text` 路径同源
     // （后者是 S1 样张的入口，`scripts/sample.sh` 断言的是它的产物）。
+    // T-072：两条入口都在内部派发标题编号，所以等式保持——两边吃各自原始输入。
     let p = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/sample/lesson-3p.txt"
@@ -675,7 +689,10 @@ fn test_chapter_start_page_rule() {
     let mut starts: Vec<usize> = Vec::new();
     for i in 0..res.pages.len() {
         let first = page_first_text(&res, i);
-        let expect = chapter_titles.iter().any(|t| first.starts_with(t));
+        // T-072：首块文本带标题编号（`1第一章`…；全角空格是胶、不产字形）。
+        // 期望仍**只从标题正文**推出：剥掉行首的编号（数字与点）再比标题。
+        let body = first.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+        let expect = chapter_titles.iter().any(|t| body.starts_with(t));
         assert_eq!(
             layout::is_chapter_start_page(&res, i),
             expect,
@@ -737,7 +754,8 @@ fn test_chapter_start_page_rule() {
     let mut any_start = 0usize;
     for i in 0..res2.pages.len() {
         let first = page_first_text(&res2, i);
-        let expect = chapter_titles.iter().any(|t| first.starts_with(t));
+        let body = first.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+        let expect = chapter_titles.iter().any(|t| body.starts_with(t));
         assert_eq!(
             layout::is_chapter_start_page(&res2, i),
             expect,

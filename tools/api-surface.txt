@@ -119,7 +119,6 @@ matia-core/layout.rs	content_width	契约
 matia-core/layout.rs	exhausted	非契约
 matia-core/layout.rs	first_baseline	非契约
 matia-core/layout.rs	flows_styled	非契约
-matia-core/layout.rs	flows_styled_with_report	非契约
 matia-core/layout.rs	from_props	非契约
 matia-core/layout.rs	has_fragment_lines	非契约
 matia-core/layout.rs	heading_level	非契约
@@ -247,12 +246,13 @@ matia-core/render/mod.rs	svg_d	非契约
 matia-core/render/pdf.rs	adler32	非契约
 matia-core/render/pdf.rs	layout_to_pdf	非契约
 matia-core/render/pdf.rs	layout_to_pdf_with_bleed	非契约
+matia-core/render/pdf.rs	to_pdf_text	非契约
 matia-core/render/pdf.rs	zlib	非契约
 matia-core/render/pdf_text.rs	bank_count	非契约
 matia-core/render/pdf_text.rs	bank_glyphs	非契约
 matia-core/render/pdf_text.rs	char_procs	非契约
 matia-core/render/pdf_text.rs	glyphs	非契约
-matia-core/render/pdf_text.rs	intern	非契约
+matia-core/render/pdf_text.rs	intern_mapped	非契约
 matia-core/render/pdf_text.rs	is_empty	非契约
 matia-core/render/pdf_text.rs	new	非契约
 matia-core/render/pdf_text.rs	to_unicode_cmap	非契约

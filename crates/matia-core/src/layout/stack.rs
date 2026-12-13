@@ -853,6 +853,8 @@ fn materialize(
     let mut frag: Option<Fragment> = None;
     // T-015：续页重印用的表头行（在搬走行盒之前摘出来；只有表格块有）。
     let headers = table_headers(&items);
+    // T-073：块 id → 块文本（在搬走行盒之前摘出来；只有文本块有）。
+    let texts = block_texts_owned(&items);
     // 每行（全局行序）带自己的引用落点：plan 与行严格同序，所以这两条流可以 zip。
     let mut flat_refs: Vec<Vec<RefSite>> = Vec::new();
     for (item, refs) in items.iter().zip(block_refs.iter()) {
@@ -940,6 +942,7 @@ fn materialize(
                 ascent: p.ascent,
                 descent: p.descent,
                 pitch: p.pitch,
+                text: fragment_text_owned(&texts, p.id),
                 lines: Vec::new(),
             });
         }
@@ -1142,6 +1145,8 @@ fn append_note_block(
         id: FOOTNOTE_AREA_ID,
         fragment: u16::try_from(page_index).unwrap_or(u16::MAX),
         kind: BlockKind::Paragraph,
+        // 注区块没有单一源文本（每页注文/编号都是排版期生成的），留空走字形兜底。
+        text: String::new(),
         lines,
         top,
         ascent: m.ascent,
@@ -1262,6 +1267,52 @@ fn table_headers(items: &[BuiltItem]) -> Vec<(BlockId, Line)> {
         .collect()
 }
 
+/// 块 id → 块文本（T-073 / ADR-0024）：pass 1 的 `BuiltBlock::text` 原样带到
+/// [`Block::text`] 上。生成块（表格/目录/页码）的文本为空 → 不登记（渲染侧兜底）。
+///
+/// 为什么在落页阶段现算而不是放进 [`Placement`]：`Placement` 是 `Copy`（缓存层的
+/// 计划拼接吃它），塞 `String` 会让每行都复制一份块文本；这里只登记 `&str` 借用
+/// （**不 clone**：增量落页每次调用都要扫全部块，复制文本会吃掉 16 ms 的增量预算），
+/// 每个片段头查一次表、克隆一次到 `Block`。
+fn block_texts(items: &[BuiltItem]) -> Vec<(BlockId, &str)> {
+    let mut out = Vec::new();
+    for item in items {
+        if let BuiltItem::Lines(b) = item {
+            if !b.text.is_empty() {
+                out.push((b.id, b.text.as_str()));
+            }
+        }
+    }
+    out
+}
+
+/// 片段文本查表（借用版）：没有登记 → 空串。
+fn fragment_text<'a>(texts: &[(BlockId, &'a str)], id: BlockId) -> &'a str {
+    texts
+        .iter()
+        .find(|(block, _)| *block == id)
+        .map(|(_, text)| *text)
+        .unwrap_or("")
+}
+
+/// 片段文本查表（**搬移版**用）：`materialize` 会把 `items` 搬进行流，借用活不过去，
+/// 所以在搬之前把文本复制成 owned 表。全量落页本来就要搬全部行，这点复制在噪声内。
+fn block_texts_owned(items: &[BuiltItem]) -> Vec<(BlockId, String)> {
+    block_texts(items)
+        .into_iter()
+        .map(|(id, text)| (id, text.to_string()))
+        .collect()
+}
+
+/// [`block_texts_owned`] 的查表（没有登记 → 空串）。
+fn fragment_text_owned(texts: &[(BlockId, String)], id: BlockId) -> String {
+    texts
+        .iter()
+        .find(|(block, _)| *block == id)
+        .map(|(_, text)| text.clone())
+        .unwrap_or_default()
+}
+
 /// 按块 id 取表头行（找不到 → `None`，落页时宁可不重印也不丢内容）。
 fn header_line_of(headers: &[(BlockId, Line)], id: BlockId) -> Option<&Line> {
     headers
@@ -1284,6 +1335,7 @@ fn materialize_copied(
     range: core::ops::Range<usize>,
     grid: Grid,
     headers: &[(BlockId, Line)],
+    texts: &[(BlockId, &str)],
 ) -> MaterializedPages {
     debug_assert!(
         range.start == 0 || plan.get(range.start).map(|p| p.page_break) == Some(true),
@@ -1346,6 +1398,7 @@ fn materialize_copied(
                 ascent: p.ascent,
                 descent: p.descent,
                 pitch: p.pitch,
+                text: fragment_text(texts, p.id).to_string(),
                 lines: Vec::new(),
             });
         }
@@ -1435,7 +1488,8 @@ pub(crate) fn materialize_shared(
     }
     let mut lines = flat_line_refs(items).cloned();
     let headers = table_headers(items);
-    let out = materialize_copied(|| lines.next(), plan, 0..plan.len(), grid, &headers);
+    let texts = block_texts(items);
+    let out = materialize_copied(|| lines.next(), plan, 0..plan.len(), grid, &headers, &texts);
     debug_assert!(
         lines.next().is_none(),
         "pass 1 的行数多于 pass 2 的计划：不能多排内容"
@@ -1541,12 +1595,14 @@ pub(crate) fn materialize_incremental(
     // 行号 == 计划下标（一行一条计划），所以"从计划下标 k 开始"= 跳过前 k 行。
     let mut lines = flat_line_refs(items).skip(rebuild_from).cloned();
     let headers = table_headers(items);
+    let texts = block_texts(items);
     let rebuilt = materialize_copied(
         || lines.next(),
         plan,
         rebuild_from..rebuild_to,
         grid,
         &headers,
+        &texts,
     );
     if rebuilt.pages.is_empty() {
         return None;
@@ -1618,6 +1674,9 @@ struct Fragment {
     descent: Length,
     /// 该块的行距（同上）
     pitch: Length,
+    /// **块文本**（T-073 / ADR-0024）：从 pass 1 的 `BuiltBlock::text` 查表得来，
+    /// 同一块的所有跨页片段各带完整块文本（PDF 书签标题/文本层对齐按块 id 用）。
+    text: String,
     /// 已收进来的行
     lines: Vec<Line>,
 }
@@ -1630,6 +1689,7 @@ fn close_fragment(page: &mut Page, frag: &mut Option<Fragment>) {
                 id: f.id,
                 fragment: f.fragment,
                 kind: f.kind,
+                text: f.text,
                 lines: f.lines,
                 top: f.top,
                 ascent: f.ascent,

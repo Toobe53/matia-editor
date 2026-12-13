@@ -132,14 +132,38 @@ fn page_of_block(res: &LayoutResult, id: u32) -> Option<usize> {
 ///
 /// 用 `LayoutEngine::paragraphs_indexed`（R-02 的公开投影）拿"第几个文本块"，
 /// 这样期望值与排版侧用的是**同一套过滤规则**，不会出现"测试自己数错节点"。
+///
+/// T-072：编号默认启用 → 目录条目文本 = `编号 + 全角空格 + 标题`。这里按编号规格
+/// **独立复算**编号（层级计数 / 更深层归零），再用**字形文本**（不含全角空格——它是
+/// 胶、不产字形）拼期望：`1第一章` / `1.1第一节` / `1.1.1第一小节`。
 fn expected_headings(tree: &Tree) -> Vec<(u32, u8, String)> {
-    Engine
+    let blocks: Vec<(u32, u8, String)> = Engine
         .paragraphs_indexed(tree)
         .into_iter()
         .enumerate()
         .filter_map(|(block_id, (_node, kind, text))| {
             kind.heading_level()
                 .map(|level| (block_id as u32, level, text))
+        })
+        .collect();
+    let mut counts = [0u32; 3];
+    blocks
+        .into_iter()
+        .map(|(block_id, level, text)| {
+            let slot = usize::from(level - 1);
+            if let Some(counter) = counts.get_mut(slot) {
+                *counter = counter.saturating_add(1);
+            }
+            for deeper in counts.iter_mut().skip(slot.saturating_add(1)) {
+                *deeper = 0;
+            }
+            let end = slot.saturating_add(1).min(counts.len());
+            let label = counts[..end]
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(".");
+            (block_id, level, format!("{label}{text}"))
         })
         .collect()
 }
@@ -520,8 +544,8 @@ fn test_toc_incremental_cache_escalates_and_matches_full() {
         let lines = toc_lines(&reflow.res, &edited);
         let (first_title, _) = split_entry(lines.first().expect("目录至少一条"));
         assert_eq!(
-            first_title, "第一章改",
-            "改标题后目录条目标题必须跟着变（防缓存陈旧）"
+            first_title, "1第一章改",
+            "改标题后目录条目标题必须跟着变（防缓存陈旧；T-072 起以编号开头）"
         );
     });
 }

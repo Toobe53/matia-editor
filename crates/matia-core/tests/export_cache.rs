@@ -457,9 +457,9 @@ fn test_cache_key_must_include_font_size() {
 /// - HTML: `6c564ef9…` → `637299a5…`，4,258,969 → 4,258,991 B（+22 B）
 ///   字节数的符号是"位置整数位数随落点变"的正常抖动，不是内容增减：字形数 4843 不变。
 ///   记账位置：`docs/dev/visual-baseline.md`（由 integrator 收口）。
-const GOLDEN_SVG_SHA256: &str = "294ff18f0a72da9303157001f758d6933278c246bc08eb88a10b29484c01053d";
+const GOLDEN_SVG_SHA256: &str = "2157bec76f44e4788ad69374c5d347f30c6c830c26a03620e609957b931b3258";
 /// 同一份 layout 的 HTML（标题固定为 `"bench"`，因此与 CLI 的 `lesson-3p` 标题只差标题字节）。
-const GOLDEN_HTML_SHA256: &str = "637299a5f02834c6a394c5172848f25909c15ddd12522daa58f32909ec8734a3";
+const GOLDEN_HTML_SHA256: &str = "180f24530c1adf56367ae28715679288d1de460e0bfb5efe7a4da022ba165cda";
 
 #[test]
 fn test_svg_bytes_unchanged_by_cache() {
@@ -480,8 +480,9 @@ fn test_svg_bytes_unchanged_by_cache() {
         "SVG 必须与优化前逐字节相同（纯性能优化不得改输出）"
     );
     // 字节数跟着重 bless 一起变：4_259_153（整形前）→ 4_257_437（T-22 kern）
-    // → 4_257_459（T-044 连续标点挤压，+22 B）。见上方重 bless 注记。
-    assert_eq!(cached.len(), 4_257_459, "SVG 字节数必须仍是 4,257,459");
+    // → 4_257_459（T-044 连续标点挤压，+22 B）→ 4_257_712（T-072 标题编号 +253 B：
+    // 标题多一个编号字形，后续所有行/路径整数位数随之抖动）。见上方重 bless 注记。
+    assert_eq!(cached.len(), 4_257_712, "SVG 字节数必须是 4,257,712");
 }
 
 #[test]
@@ -501,8 +502,9 @@ fn test_html_bytes_unchanged_by_cache() {
         GOLDEN_HTML_SHA256,
         "HTML 必须与优化前逐字节相同（纯性能优化不得改输出）"
     );
-    // 4_260_685（整形前）→ 4_258_969（T-22 kern）→ 4_258_991（T-044，+22 B），与 SVG 同一笔账。
-    assert_eq!(cached.len(), 4_258_991, "HTML 字节数必须是 4,258,991");
+    // 4_260_685（整形前）→ 4_258_969（T-22 kern）→ 4_258_991（T-044，+22 B）
+    // → 4_259_244（T-072 标题编号，与 SVG 同一笔账）。
+    assert_eq!(cached.len(), 4_259_244, "HTML 字节数必须是 4,259,244");
 }
 
 /// 单页版（`page_to_svg`）也走同一个缓存，且与多页版的对应片段一致。

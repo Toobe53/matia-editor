@@ -245,6 +245,8 @@ fn synthetic_layout() -> LayoutResult {
         id: BlockId(0),
         fragment: 0,
         kind: BlockKind::Paragraph,
+        // T-073 / ADR-0024：块文本通道（几何测试不消费，空串即旧行为）
+        text: String::new(),
         lines: vec![line],
         top: Length::from_milli(3_664),
         ascent: Length::from_milli(12_086),
@@ -261,6 +263,7 @@ fn synthetic_layout() -> LayoutResult {
         id: BlockId(1),
         fragment: 0,
         kind: BlockKind::Heading1,
+        text: String::new(),
         lines: vec![line_2],
         top: Length::from_milli(19_414),
         ascent: Length::from_milli(12_086),

@@ -30,6 +30,36 @@ fn fixture() -> (Vec<u8>, String) {
     )
 }
 
+/// T-072（D-21）：`layout_blocks` 默认给 `Heading` 块加**标题编号**
+/// （`1` / `1.2` / `1.2.3` + 全角空格 U+3000）。本文件钉的是"产物 == 源文本"，
+/// 所以期望值必须按同一编号规格**独立复算**（全角空格是空白、下面会被过滤掉，
+/// 编号数字则必须计入）。
+fn numbered_blocks(blocks: &[(BlockKind, String)]) -> Vec<(BlockKind, String)> {
+    let mut counts = [0u32; 3];
+    blocks
+        .iter()
+        .map(|(kind, text)| {
+            let Some(level) = kind.heading_level() else {
+                return (*kind, text.clone());
+            };
+            let slot = usize::from(level - 1);
+            if let Some(counter) = counts.get_mut(slot) {
+                *counter = counter.saturating_add(1);
+            }
+            for deeper in counts.iter_mut().skip(slot.saturating_add(1)) {
+                *deeper = 0;
+            }
+            let end = slot.saturating_add(1).min(counts.len());
+            let label = counts[..end]
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(".");
+            (*kind, format!("{label}\u{3000}{text}"))
+        })
+        .collect()
+}
+
 /// 源文本 → 每块**期望**的字形序列。
 ///
 /// `layout_blocks` 的约定：空白字符不入行（只推进 x），cmap 缺字直接跳过。
@@ -88,7 +118,8 @@ fn test_e2e_glyphs_match_source_text() {
     let setup = PageSetup::a4_default();
     let res = layout_blocks(&blocks, &font, &setup);
 
-    let want = expected_block_gids(&font, &blocks);
+    // T-072：编号默认启用 → 期望值按同一编号规格独立复算。
+    let want = expected_block_gids(&font, &numbered_blocks(&blocks));
     let got = actual_block_gids(&res);
 
     // 强断言：整块序列（id + 源字符序列）直接相等。

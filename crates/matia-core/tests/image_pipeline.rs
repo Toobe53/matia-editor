@@ -696,11 +696,13 @@ fn test_invalid_image_rejected() {
 #[test]
 fn test_no_image_document_unchanged() {
     // I2 黄金判据的 T-075 复验：**无图**样张的三格式产物与改前逐字节相同。
-    // 金标来自 `docs/dev/visual-baseline.md` §9.2（2026-12-13 T-044/T-047 三次 bless 之后）
-    // 与 CLI 实跑（`matia typeset docs/sample/lesson-3p.txt --font …`）的三份 sha256。
-    const GOLDEN_PDF: &str = "a0b202650baa1dd1446d8b4932e3088b09c9fc0768c0ee3809d2aa8885ab3abb";
-    const GOLDEN_SVG: &str = "294ff18f0a72da9303157001f758d6933278c246bc08eb88a10b29484c01053d";
-    const GOLDEN_HTML: &str = "53dfe1056cbcc8d103ce40362e7018832bd36ea3225603cbd3c6eb9b22b88ba1";
+    // 金标来自 CLI 实跑（`matia typeset docs/sample/lesson-3p.txt --font …`）的三份 sha256。
+    // T-072 有意义地重 bless：标题编号默认启用 → 标题块多一个编号字形（`1`；全角空格
+    // 是 KP 胶、不产字形），字形数 4843→4844，三格式字节因此全变（PDF +3661 B）。
+    // 判据本身（无图文档 items 全空、三格式 sha 与磁盘产物一致）一条没动。
+    const GOLDEN_PDF: &str = "175883f948830aa6ddc07c42fc06361e5890d3e51bbd13f349b4c7470af8f39e";
+    const GOLDEN_SVG: &str = "2157bec76f44e4788ad69374c5d347f30c6c830c26a03620e609957b931b3258";
+    const GOLDEN_HTML: &str = "9965415ad7b9c2cfee43dde325368ddc726bfd262c196eefb362b7bc1a9c5510";
 
     let Some(fb) = font_bytes() else { return };
     let Ok(font) = FontRef::new(&fb) else { return };
@@ -744,7 +746,7 @@ fn test_no_image_document_unchanged() {
         "无图样张 HTML 必须与改前逐字节相同"
     );
     // 字节数一并钉住：hash 与 size 同时相等才是"逐字节相同"的强证据。
-    assert_eq!(pdf.len(), 165_489, "PDF 字节数必须与基线一致");
-    assert_eq!(svg.len(), 4_257_459, "SVG 字节数必须与基线一致");
-    assert_eq!(html.len(), 4_258_995, "HTML 字节数必须与基线一致");
+    assert_eq!(pdf.len(), 169_150, "PDF 字节数必须与基线一致");
+    assert_eq!(svg.len(), 4_257_712, "SVG 字节数必须与基线一致");
+    assert_eq!(html.len(), 4_259_248, "HTML 字节数必须与基线一致");
 }
