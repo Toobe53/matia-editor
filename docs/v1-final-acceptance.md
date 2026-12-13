@@ -20,7 +20,7 @@ D-20 **page-layout 3 / export-pdf 5 ms/页**、`.app` 冒烟 PASS、全门 **23 
    必须同步修订标准 7 的 v1 验收口径（"插件能装、能配、能显示，但 v1 不执行"）。
 2. **真机 10 条人工验收（A1–A10）**：清单已就绪，但**执行记录 0/10**（§2.3）。IME/剪贴板/崩溃恢复/五语言
    这些只能在真实窗口里过一遍，机器测试不能替代。
-3. **发布打包收尾**：`.app` 未签名/未公证、单架构、无图标、未注册 `.mta` 文件关联（R-57 打包收尾）。
+3. **发布打包收尾**：`.app` 仍未签名/未公证；**已在批次 28 补齐**通用二进制（arm64+x86_64）、占位图标、`.mta` 文件关联注册（`f3425b7`/`63687c4`）；Apple Event 未接（Finder 双击 `.mta` 不保证自动打开）。
 
 > 一句话版本：**"8/9 已达成；v1 差的不是功能，而是 1 项决策/接入 + 人工验收 + 打包收尾。"**
 
@@ -39,7 +39,7 @@ D-20 **page-layout 3 / export-pdf 5 ms/页**、`.app` 冒烟 PASS、全门 **23 
 | 5 | 印刷级 PDF（书签+出血+字体子集+文本层） | ✅ **达成** | `7c5fac2`（`/TrimBox`+`/Outlines` 书签树）、`6ca25d8`（`/BleedBox` 开关）、`d24170a`+`fd45885`（自研 CFF 子集、Flate+字形去重）、`80e14a9`+`8efbf26`（文本层 100%）；测试 `render_outlines.rs` 4 条、`pdf_text_100.rs` 7 条、`pdf_subset.rs` 6 条、`pdf_size.rs` 6 条；验收书文本层 **100.0000%**（正文 13405 + 表格 3986 字符）、单页 **40013 B** < 120000（G6） | RTL/bidi 文本层仍走旧路径（T-41，非 v1 硬要求） |
 | 6 | 一份文档导出三种形态（PDF/SVG/HTML） | ✅ **达成** | `2be9e10`（CLI `--format pdf,svg,html`）、`e2e_formats.rs` 8 条（含逐字节等式）；三格式同源 `Registry`；验收书 PDF **840284 B** / SVG **22471571 B** / HTML **22480605 B**，三格式各 21 页、各 14 图，CLI 与独立核验器 PDF 逐字节相同 | 见下方"口径说明②"：原标准括注的"表格数据"形态未做 |
 | 7 | 插件能装能跑（桌面 Python） | ⚠️ **部分达成** | **已做**：骨架 `cfc7cf7`、命令表 `a97f12d`、撤销分桶 `3ba06ff`、文档 API 27/27 `98dbca5`、`matia.compute` `32ec241`、UI/加载/安装/菜单/工具栏/`when`（`0c3f27b`/`28e777c`/`93125b1`/`bf4b24c`/`8499b49`/`bba7e32`/`7be4758`）、示例包 `5139a7e`；测试 `plugin_store`/`plugin_api`/`skeleton.rs`/`plugin_examples_*`。**未做**：真实 CPython（Tier A）与 wasmi（Tier B）运行时——`grep -rn 'pyo3\|wasmi' crates/` 只有注释，`crates/matia-plugin/Cargo.toml` 明示零第三方依赖；ADR-0023 仍是 **Proposed**（`311d6f8`） | 点插件命令只提示"插件运行时未接入（S-20）"（`palette.rs`）；待 §4.2/§4.3 拍板后接入 |
-| 8 | `make gates` exit 0 | ✅ **达成** | `Makefile` 的 `gates:` 共 **23 步**（fmt/clippy/R1–R14/10 组负控制/全仓测试/清单锁/G5/G6/性能门）；最近一次全门收据：**`5c259e8` GREEN 23/23**（`progress/2026-12-13-技术进度报告.md` 批次 27） | 本报告**未复跑全门**（新流程 worker 只跑 fast；见 §5.3）。`bec2b74` 相对 `5c259e8` 仅 1 个文档提交（`docs/dev/active-leases.md` +3 行） |
+| 8 | `make gates` exit 0 | ✅ **达成** | `Makefile` 的 `gates:` 共 **23 步**（fmt/clippy/R1–R14/10 组负控制/全仓测试/清单锁/G5/G6/性能门）；最近一次全门收据：**`5c259e8` GREEN 23/23**（`progress/2026-12-13-技术进度报告.md` 批次 27） | 本报告**未复跑全门**（新流程每批由 integrator 跑一次；见 §5.3）。`bec2b74` 相对 `5c259e8` 共 **2 个提交**：`4b84186`（批次 27 收口：docs/verify、manifest、CHANGELOG、progress 等 12 文件）+ `bec2b74`（租约 +3 行） |
 | 9 | 不变量清单全部通过 | ✅ **达成** | 本轮复跑：`bash tools/check-verify-list.sh` → **清单条目 472 条，已实现测试 752 个，缺失 0 条**（另有 0 条已知未实现台账；`docs/verify/` 27 个族文件）；`bash tools/check-known-missing.sh` → **0 条**，exit 0；`make land` 全仓测试 **93 个 test binary 全绿、0 失败** | v1 起草时清单 149 条，随实现增长到 472 条（条目只增不删） |
 
 **判定统计**：**8 ✅ + 1 ⚠️**。
@@ -91,12 +91,13 @@ D-20 **page-layout 3 / export-pdf 5 ms/页**、`.app` 冒烟 PASS、全门 **23 
 
 | 项 | 本轮复核结果 | 说明 |
 |---|---|---|
-| 现有产物 | `out/Matia.app` **49 MB**、**arm64**、`CFBundleIdentifier=com.matia.editor`、版本 **0.1.0**、`LSMinimumSystemVersion=11.0` | 主仓现有包 |
-| 签名 | `codesign -dv` → **"code object is not signed at all"** | 未签名/未公证（预期，R-57） |
-| 包内冒烟 | `Contents/MacOS/matia-desktop --smoke-test` → **SMOKE PASS**：pages=2 / glyphs=1573 / layout 55 ms / regions R1–R5=ok / png 非白 67.57% | 既有二进制，非本 HEAD 重建 |
-| LaunchServices | `open -W -n out/Matia.app --args --smoke-test` → **exit 0** | 双击链路 PASS |
-| 组装体检 | `bash scripts/build-macos-app.sh --check-only` → **check-only 通过**：工具链 / Info.plist / 字体 sha256 / 样张均就绪 | 不构建，只体检 |
-| **未复跑** | release 重建 + 组装（`--debug`/`--smoke` 全流程） | 时间盒内不做冷 release 构建；现有包不能绑定 `bec2b74`（见 §5.3） |
+| 现有产物（批次 28 更新） | 通用二进制 `.app` **59 MB**（二进制 19 MB + 字体 39 MB）、`lipo -archs = x86_64 arm64`、`CFBundleIdentifier=com.matia.editor`、版本 **0.1.0**、`LSMinimumSystemVersion=11.0` | `--universal`（`63687c4`，aarch64 176s + x86_64 96s + lipo） |
+| 图标 / 文件关联 | `AppIcon.icns` 127 KB（占位设计）；`CFBundleDocumentTypes[0] = Matia Document / .mta / Editor / Owner`（`CFBundleIconFile=AppIcon`） | `f3425b7`+`63687c4`；Apple Event 未接 → 双击 `.mta` 不保证自动打开 |
+| 签名 | `codesign -dv` → **"code object is not signed at all"** | 未签名/未公证（预期，R-57 ③） |
+| 包内冒烟 | `Contents/MacOS/matia-desktop --smoke-test` → **SMOKE PASS**：pages=2 / glyphs=1573 / regions R1–R5=ok；`arch -x86_64` Rosetta 下也 **SMOKE PASS** | 双架构两个 slice 都可执行 |
+| LaunchServices | `open -W -n out/Matia.app --args --smoke-test` → **exit 0** | 双击链路 PASS（不含 .mta 双击打开） |
+| 组装体检 | `bash scripts/build-macos-app.sh --check-only` → **check-only 通过**：工具链 / Info.plist（含关联字段）/ 字体 sha256 / 样张 / 图标工具 / universal 可行性 | 不构建，只体检 |
+| **未复跑** | release 冷重建绑定本报告快照 | 批次 28 的产物构建于 `bec2b74`；报告快照 `bec2b74` 之后仅有 docs/脚本提交（见 §6） |
 
 ### 2.3 10 条人工验收清单状态
 
@@ -120,7 +121,7 @@ D-20 **page-layout 3 / export-pdf 5 ms/页**、`.app` 冒烟 PASS、全门 **23 
 | 4 | **debug 大图导出慢** | 本样张 export-pdf 内部 **~139 ms/页**（14 张 1400×875 PNG 在 debug 下纯 Rust DEFLATE）；**不是** D-20 口径（D-20 用 `matia bench` 合成语料，实测 3/5 ms/页） | debug 构建导出大图文档慢；release + 图片编码优化前，大图样张墙钟只记录、不判红 |
 | 5 | **插件运行时未接（S-20）** | 包能发现/校验/安装/启用/禁用，贡献菜单/工具栏/命令/主题；点命令只提示"插件运行时未接入（S-20）"（`palette.rs`）；`crates/matia-plugin` 零第三方依赖 | 标准 7 只到"能装能配能显示"；v1 不能宣称"插件能跑"；示例插件只能做数据/校验，不能执行 |
 | 6 | **鸿蒙未开始（Tier B）** | 无 ArkTS 渲染器/壳；缺外部 SDK/设备（D-20 已定 v1 不做；`docs/v1-readiness-report.md` V-4） | v1 只覆盖 macOS 桌面 + CLI；跨端能力（含鸿蒙 pure-Python 插件）排在 M2+ |
-| 7 | **打包未签名/公证、单架构、无图标、无 `.mta` 关联** | `codesign`：未签名；`build-macos-app.sh` 只产 arm64 本机包；无 `CFBundleIconFile`；无 Apple Event 入口 | 分发时首次需右键打开（Gatekeeper 拦一次）；不能作为正式发行物；R-57 打包收尾 |
+| 7 | **打包未签名/公证、Apple Event 未接** | `codesign`：未签名；通用二进制/图标/`.mta` 关联已在批次 28 补齐（`63687c4`/`f3425b7`）；壳未接 Apple Event（`odoc`） | 首次需右键打开（Gatekeeper 拦一次）；Finder 双击 `.mta` 不保证自动打开，可用「文件→打开」/`--open`；R-57 ③④ |
 | 8 | **230 条内置命令只有 4 条真实现** | `file.open` / `file.save` / `file.save_as` / `file.export.pdf`；其余为禁用占位（点击提示"未实现（占位命令）"）（`docs/dev/manual-acceptance.md` §3） | 菜单里大量灰色项；v1 定位是"能开、能编辑、能存、能导出"的最小闭环 |
 | 9 | **打印预览/系统打印不支持** | 无打印菜单项、无打印命令（A7 验收目的就是确认"明确不支持"） | 用户需"导出 PDF → 用预览打印"；明确记录，不算失败 |
 | 10 | **表格 v1 限制** | 单元格不换行、无 rowspan/colspan、无表目录（`TableList`）；越界按 MT-1005/MT-1002 拒绝 | 复杂表格（合并单元格/多行单元格）不能排；表目录生成不了（MT-2005 点名） |
@@ -206,7 +207,7 @@ bash tools/check-known-missing.sh     # 期望：已知未实现台账 0 条，e
 | D-20 `page-layout 3 / export-pdf 5 ms/页` | 同上，§7 中 `matia bench --size 100 --rounds 5` 的 `page-layout 实测 3 ms`、`export-pdf 实测 5 ms/页` 两行 |
 | 页数/单页字节 | `pdfinfo <产物>.pdf`；`wc -c <pdf>` ÷ 页数（G6 口径 120000） |
 | 文本层 100% | verify.sh §6 或直接 `pdftotext -enc UTF-8 <pdf> -` 后跑 `python3 bench/v1-acceptance/text_report.py bench/v1-acceptance/book.mta <txt>` |
-| `.app` 49 MB / 冒烟 / LaunchServices / 未签名 | `du -sh out/Matia.app`；见 §5.1 的三条命令；`codesign -dv out/Matia.app` |
+| `.app` 59 MB universal / 图标 / 关联 / 冒烟 / LaunchServices / 未签名 | `du -sh out/Matia.app`；`lipo -archs`；`plutil -extract CFBundleDocumentTypes json`；`codesign -dv out/Matia.app`（§5.1） |
 | 472 条不变量 / 752 个测试 / 缺失 0 | `bash tools/check-verify-list.sh` 输出原文；`docs/verify/*.verify.md` 27 个族文件 |
 | `make land` 结果 | `time make land`（同 target 目录二次跑更快；本报告首次冷跑 **4m44.663s**） |
 | 全仓测试全绿 | `make land` 中 `cargo test --workspace`：93 个 test binary、0 failed |
@@ -218,7 +219,7 @@ bash tools/check-known-missing.sh     # 期望：已知未实现台账 0 条，e
 
 | 未复跑项 | 原因 | 替代证据 |
 |---|---|---|
-| `make gates` 全门 23 步 | 本轮按**新流程**只跑 fast 档（worker 时间盒；全门由 integrator 每批跑一次） | 批次 27 收据 `5c259e8` GREEN 23/23；本轮 `make land` 全绿；`bec2b74-5c259e8` 只差 1 个文档提交（+3 行） |
+| `make gates` 全门 23 步 | 全门由 integrator 每批跑一次，报告快照上未单独复跑（§5.3）；本轮**实跑 `make land`（4m44.663s）全绿** + `verify.sh` 40/40 | 批次 27 收据 `5c259e8` GREEN 23/23；`bec2b74-5c259e8` 为 2 个提交（`4b84186` 收口 + `bec2b74` 租约） |
 | macOS `.app` release 重建 + 组装 | 时间盒（release 冷构建 + 组装不在 60–80 分钟内；且会写 `out/`） | 本轮 `--check-only` 通过、现有包冒烟/LaunchServices 复跑 PASS；批次 26 的构建记录（`e1ef7b1` / CHANGELOG，2026-12-14） |
 | 10 条人工验收 A1–A10 | 需要真实窗口 + 人（IME/剪贴板/五语言/崩溃恢复手感） | 清单与预期已就绪（§2.3）；机器侧无头自动化全绿 |
 | 鸿蒙壳/Tier B | 缺外部 SDK/设备，v1 不做 | 记录在 §3-6 / V-4 |
