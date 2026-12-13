@@ -21,16 +21,36 @@
 ### 0.1 构建与自动冒烟（先过，再看窗口）
 
 ```bash
-# 0) 逐项体检：工具链 / Info.plist 模板 / 字体（sha256）/ 样张；不构建
+# 0) 逐项体检：工具链 / Info.plist 模板（含 .mta 关联字段与 CFBundleIconFile）/
+#    字体（sha256）/ 样张 / 图标工具（python3+sips+iconutil）/ universal 可行性；不构建
 bash scripts/build-macos-app.sh --check-only
 
 # 1) release 构建 + 组装 out/Matia.app + 跑 .app 内启动器的冒烟（headless，不开窗）
 bash scripts/build-macos-app.sh --smoke
+
+# 2) 可选：通用二进制（arm64 + x86_64 各构建一次 + lipo 合并；
+#    任一 target 装不上/构建失败/lipo 失败 → 明确打印降级原因并继续 arm64 单架构）
+bash scripts/build-macos-app.sh --universal --smoke
 ```
 
 预期：`--check-only` 全 ✅ 且结尾 `check-only 通过`；`--smoke` 打印 `SMOKE PASS`（exit 0）。
+
+打包增强项（图标 / 文件关联 / 架构）的产物自检——真构建后贴进证据：
+
+```bash
+plutil -p out/Matia.app/Contents/Info.plist | grep -A8 CFBundleDocumentTypes  # .mta 关联字段
+plutil -extract CFBundleIconFile raw out/Matia.app/Contents/Info.plist        # AppIcon
+ls -l out/Matia.app/Contents/Resources/AppIcon.icns                           # 图标存在
+lipo -archs out/Matia.app/Contents/Resources/matia-desktop-bin                # 默认 1 个架构；--universal 后 arm64 x86_64
+```
+
 参考实测（2026-12-14，macOS 26.3 / arm64）：产物 `out/Matia.app` 约 49 MB（真二进制 9.5 MB + 字体 39 MB），
 冒烟 `pages=2 / glyphs=1573 / SMOKE PASS`。**数字仅供对照，以本次运行输出为准。**
+
+打包收尾实测（2026-12-14，`bash scripts/build-macos-app.sh --universal --smoke`）：产物 `out/Matia.app` 约 59 MB
+（通用二进制 20 MB + 字体 39 MB + 占位图标 0.12 MB）；`lipo -archs` = `x86_64 arm64`（`file` 认 2 个架构）；
+两次 `--target` 构建 176 s（aarch64）+ 96 s（x86_64，复用依赖缓存）；冒烟 `pages=2 / glyphs=1573 / SMOKE PASS`。
+**数字仅供对照，以本次运行输出为准。**
 
 ### 0.2 启动方式与启动器行为
 
@@ -40,6 +60,7 @@ bash scripts/build-macos-app.sh --smoke
 | 终端 Fn | `open out/Matia.app` | 等价于双击（经 LaunchServices） |
 | 直接执行 | `out/Matia.app/Contents/MacOS/matia-desktop [参数]` | 启动器（wrapper），参数与产品二进制一致 |
 | 指定文档 | `out/Matia.app/Contents/MacOS/matia-desktop --open /abs/路径/book.mta` | 建议用**绝对路径** |
+| 打开 .mta（argv） | `out/Matia.app/Contents/MacOS/matia-desktop /abs/路径/book.mta` | 启动器把**首个位置（文件）参数**转成 `--open <绝对路径>`（argv 带路径的入口可用；Finder 双击走 Apple Event，见 §0.5） |
 
 启动器行为（设计见构建脚本头注释）：
 
@@ -49,6 +70,7 @@ bash scripts/build-macos-app.sh --smoke
 | 默认字体 | 未给 `--font` 时用 `Resources/assets/fonts/SourceHanSerifSC-Regular.otf`（**绝对路径**注入） |
 | 工作目录 | 切到 `~/Library/Application Support/Matia/run`（可用 `MATIA_APP_WORKDIR` 覆盖）；截图/导出/journal 都落在这里，**不写进 .app 包** |
 | 相对路径参数 | 换算成相对**你当前 shell 目录**的绝对路径（cd 到工作目录前解析） |
+| 首个文件参数 | 位置参数里第一个文件路径转成 `--open <绝对路径>`（`main.rs` 的 `Args::parse` 两种写法都认；Apple Event 入口未接，见 §0.5） |
 
 ### 0.3 环境记录（本次验收）
 
@@ -58,6 +80,8 @@ bash scripts/build-macos-app.sh --smoke
 | macOS 版本 / 机型 / 架构 | |
 | 应用版本（`CFBundleShortVersionString`） | |
 | 构建 commit（`git rev-parse --short HEAD`） / 构建脚本输出 | |
+| 打包方式与架构（默认单架构 / `--universal` 成功或降级原因） | |
+| 图标 / `.mta` 关联自检（§0.1 的四条命令输出） | |
 | 显示器缩放 / 是否有第二屏 | |
 | 中文输入法（如「简体拼音」）版本 | |
 
@@ -67,6 +91,16 @@ bash scripts/build-macos-app.sh --smoke
 - 截图/日志统一放 `out/manual-acceptance/`（`out/` 在 `.gitignore` 里，不会污染仓库）；
   文件名建议 `A<编号>-<步骤>-<PASS或FAIL>.png`。
 - 终端辅助日志：启动器输出、`ls -la`、`file`、`plutil -p` 等贴进对应条目的「证据」格。
+
+### 0.5 打包现状（图标 / .mta 文件关联 / 通用二进制 / 未签名）
+
+| 项 | 现状 | 说明 / 证据 |
+|---|---|---|
+| 应用图标 | **已做（占位设计）**：构建脚本用 `python3` 纯 stdlib（zlib）生成 1024×1024 PNG → `sips` 缩 10 档 iconset → `iconutil -c icns`，产物 `Contents/Resources/AppIcon.icns`，Info.plist 写 `CFBundleIconFile=AppIcon` | 缺 `python3`/`sips`/`iconutil` 或生成失败时**打印警告并优雅跳过**（不失败；应用显示系统默认图标）。图标是占位图，后续可换设计稿 |
+| `.mta` 文件关联 | **部分**：Info.plist 已写 `CFBundleDocumentTypes`（`CFBundleTypeName=Matia Document`、`CFBundleTypeExtensions=["mta"]`、`CFBundleTypeRole=Editor`、`LSHandlerRank=Owner`），Finder 会把 Matia 列为 `.mta` 的候选打开方式 | **但壳没有 Apple Event（open-documents/odoc）入口**：Finder 双击 `.mta` 经 LaunchServices 发 Apple Event 而非 argv，会启动 Matia 但**不保证自动打开该文件**。请用「文件 → 打开」或 `--open`；argv 带路径的入口（直接执行启动器 / `open -a Matia --args x.mta`）已转 `--open`。真正双击打开需后续在 src 接 Apple Event（本轮不改 src，见 §3） |
+| 通用二进制 | **可选**：默认构建本机单架构（Apple Silicon 上是 arm64）；`bash scripts/build-macos-app.sh --universal` 用 `rustup target add` + 两套 `cargo build --release --target {aarch64,x86_64}-apple-darwin` + `lipo -create` 合并，产物 `lipo -archs` 同时含 `arm64` 与 `x86_64` | target 不可安装 / 任一构建失败 / lipo 失败时**明确打印降级原因并继续 arm64 单架构**（不静默；`--check-only` 只看可行性不安装）。x86_64 slice 供 Intel / Rosetta；不需要外部 Python 包（图标生成只用 stdlib） |
+| 代码签名 / 公证 | **未做**（v0 本机包）：未签名、未公证 | 首次打开：Finder 里 `out/Matia.app`（或 `.mta` 关联到的 Matia 图标）**右键 → 打开**，Gatekeeper 拦一次后放行（属预期，不是失败） |
+| UTI 声明 | **未做**：只有扩展名关联（`CFBundleTypeExtensions`），未注册 `UTExportedTypeDeclarations`/`UTTypeIdentifier` | v1 范围外；扩展名关联已满足 Finder「打开方式」候选列出 Matia |
 
 ---
 
@@ -250,8 +284,10 @@ menus = "ui/menus.json"
 | 插件真实运行时（Python/wasm 执行） | **未接入**（S-20）：包能装/能启用/能渲染菜单，命令点击只提示「插件运行时未接入（S-20）」 | ADR-0019 / `docs/dev/plugin-spec.md`；AGENTS.md 口径纪律 |
 | 阿拉伯语 RTL 布局镜像 | 未做（T-41 范围）；只切换文案 | A10 步骤 4；AGENTS.md 口径 |
 | 语言选择持久化 | 未做（`ui.conf` 只存主题/侧栏/底部面板/页眉页脚/禁用插件） | `crates/matia-desktop/src/ui_theme.rs` 的 `UiConfig` |
-| `.mta` 文件关联（Finder「用 Matia 打开」） | 未做：壳没有 Apple Event 入口；请用「文件 → 打开」或 `--open` | `scripts/build-macos-app.sh` 的非目标说明 |
-| 代码签名 / 公证 / app 图标 / universal 二进制 | 未做：v0 本机包，首次右键打开 | 同上 |
+| `.mta` 文件关联（Finder「用 Matia 打开」） | **部分**：Info.plist `CFBundleDocumentTypes` 已注册（`Matia Document` / `.mta` / `Editor` / `Owner`）→ Finder 的「打开方式」会把 Matia 列出来；**但壳未接 Apple Event（odoc）**，双击会启动 Matia 而不保证自动打开文件。请用「文件 → 打开」或 `--open` | `scripts/build-macos-app.sh` 的「文件关联现状」；§0.5 |
+| app 图标 | **已做占位图**：脚本生成 `Contents/Resources/AppIcon.icns` + `CFBundleIconFile=AppIcon`；工具缺失时优雅跳过 | §0.5；`scripts/build-macos-app.sh` 的组装输出 |
+| 通用二进制（universal） | **可选、默认不做**：默认本机单架构；`--universal` 构建 arm64+x86_64 并用 lipo 合并，失败明确降级为 arm64（不静默） | §0.5；构建脚本输出 |
+| 代码签名 / 公证 | 未做：v0 本机包，首次 Finder 右键 → 打开（Gatekeeper 拦一次，属预期） | `scripts/build-macos-app.sh` 的非目标说明 |
 | 页眉页脚默认开启 | 默认关（`ui.conf` 的 `headers=1` 才开） | `docs/dev/desktop-shell.md`；`ui_theme.rs` |
 | 230 条内置命令 | 只有 `file.open` / `file.save` / `file.save_as` / `file.export.pdf` 真正实现，其余是禁用占位（点击提示「未实现（占位命令）」） | `crates/matia-presenter/src/commands.rs` 的 `GROUPS`/`COMMAND_COUNT` |
 | 状态栏引擎摘要中的「页码 1/y」 | 已知 UI 缺陷：斜杠前恒为 1，不随翻页更新；以最前面的「第 x/y 页」为准（A4 步骤 5） | `crates/matia-desktop/src/engine.rs` 的 `status_text`（建议 integrator 另开任务修） |
