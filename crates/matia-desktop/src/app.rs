@@ -118,7 +118,7 @@ use matia_presenter::ui_desc::ThemeContribution;
 
 use crate::edit_view::{next_blink_wait_ms, CanvasMap};
 use crate::editor::{draw_edit_overlay, Editor, InputInfo};
-use crate::engine::{length_from_pt, JournalState, ShellEngine};
+use crate::engine::{length_from_pt, JournalState, ShellEngine, MAX_DIAGNOSTIC_ITEMS};
 use crate::palette::{
     self, CommandAction, CommandPalette, NOT_IMPLEMENTED_NOTICE, PLUGIN_RUNTIME_UNAVAILABLE_NOTICE,
 };
@@ -420,6 +420,8 @@ pub(crate) struct MatiaApp {
     draft_ui: DraftUi,
     /// 一行提示（导出成功/失败、MT 错误码都在这里）
     note: Option<String>,
+    /// 「文档诊断」详情窗口是否打开（R-48：视图菜单/状态栏按钮的唯一可见性真值）。
+    diagnostics_open: bool,
     /// 文档是否有**未保存改动**（V-5 保存闭环的脏状态真值）。
     ///
     /// 置位：`edit_frame` 的编辑成功一帧（文档内容真的变了）；清除：保存成功、打开文档。
@@ -528,6 +530,7 @@ impl MatiaApp {
             open_dialog: None,
             draft_ui,
             note: None,
+            diagnostics_open: false,
             dirty: false,
             save_dialog: None,
             pending_recovery: None,
@@ -1624,6 +1627,75 @@ impl MatiaApp {
         }
     }
 
+    /// 打开「文档诊断」详情窗口（视图菜单/状态栏按钮的唯一落点；无头测试直接调）。
+    fn open_diagnostics_window(&mut self) {
+        self.diagnostics_open = true;
+    }
+
+    /// 「文档诊断」窗口是否可见（测试断言入口接线；窗口关闭由 egui 的 × 写回）。
+    fn diagnostics_window_open(&self) -> bool {
+        self.diagnostics_open
+    }
+
+    /// 诊断详情窗口的只读行（与状态栏摘要**同源**：`ShellEngine::recent_diagnostics`）。
+    ///
+    /// 空 = 当前文档没有诊断（窗口显示"没有诊断"，不留一份过期列表）。
+    fn diagnostics_lines(&self) -> Vec<String> {
+        self.engine
+            .recent_diagnostics
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    /// 「文档诊断」窗口（R-48 最小实现）：**只读**列表，不提供自动修复/跳转。
+    ///
+    /// 内容每帧从引擎重算（编辑/重开文档后自动更新）；窗口关闭时把 × 写回
+    /// [`MatiaApp::diagnostics_open`]（与打开/保存对话框的可见性同一套记账）。
+    fn diagnostics_window(&mut self, ui: &mut egui::Ui) {
+        if !self.diagnostics_window_open() {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let lines = self.diagnostics_lines();
+        let total = lines.len();
+        let cached = self.engine.diagnostics_cached;
+        let tokens = *self.theme.tokens();
+        let mut open = true;
+        egui::Window::new("文档诊断")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(&ctx, |ui| {
+                if lines.is_empty() {
+                    ui.label("当前文档没有诊断。");
+                    return;
+                }
+                ui.label(format!(
+                    "共 {total} 条（状态栏摘要最多显示 {MAX_DIAGNOSTIC_ITEMS} 条 + 「另 N 条」计数）"
+                ));
+                if cached {
+                    ui.colored_label(
+                        tokens.fg_secondary,
+                        "缓存结果：本次增量重排未重建流，诊断来自最近一次全量排版。",
+                    );
+                }
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for line in &lines {
+                            ui.label(line);
+                        }
+                    });
+            });
+        if !open {
+            self.diagnostics_open = false;
+        }
+    }
+
     /// R5 状态栏文本（与 `ShellEngine::status_text` 同源，另加当前页与缩放）。
     pub(crate) fn status_text(&self) -> String {
         let pages = self.engine.res().pages.len();
@@ -1784,6 +1856,7 @@ impl MatiaApp {
         self.open_window(ui);
         self.save_window(ui);
         self.recovery_window(ui);
+        self.diagnostics_window(ui);
         // V-5：脏状态变化 → 窗口标题（`*书名 - Matia`）同步；只在变化时发命令。
         self.sync_window_title(ui);
     }
@@ -1917,6 +1990,19 @@ impl MatiaApp {
         }
         if group == "view" {
             self.view_theme_menu(ui);
+            // R-48：诊断详情窗口的菜单入口。无诊断时禁用（不弹空窗口）；
+            // 状态栏那条 `· …` 旁边还有同一个入口（有诊断时才出现）。
+            let has_diagnostics = self.engine.diagnostics_summary().is_some();
+            if ui
+                .add_enabled(
+                    has_diagnostics,
+                    egui::Button::new("诊断详情…").min_size(egui::vec2(200.0, 0.0)),
+                )
+                .on_disabled_hover_text("当前文档没有诊断")
+                .clicked()
+            {
+                self.open_diagnostics_window();
+            }
         }
         // 插件菜单条目按 slot 锚点挂到**本组宿主菜单**末尾（§4.1：内置项之后 + 分隔线）。
         // 今天 presenter 的 `MenuSlot` 只有 tools/view/help，所以实际只有"视图"菜单可能
@@ -2234,6 +2320,12 @@ impl MatiaApp {
                 if let Some(note) = self.status_note() {
                     ui.separator();
                     ui.colored_label(tokens.fg_secondary, format!("· {note}"));
+                    // R-48：有诊断时给一个最小入口（状态栏 → 只读诊断列表窗口）。
+                    if self.engine.diagnostics_summary().is_some()
+                        && ui.small_button("诊断详情").clicked()
+                    {
+                        self.open_diagnostics_window();
+                    }
                 }
             });
         });
@@ -6233,6 +6325,222 @@ when = "export.format == \"html\""
             Some(format!("已打开 {}", doc.display())),
             "正常文档的 note 不得残留旧诊断"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // R-48：桌面诊断展示（状态栏摘要 + 诊断详情窗口 + 缓存默认路径）
+    // ─────────────────────────────────────────────────────────────
+
+    /// R-48 夹具：canonical + 可选 resources → 打开成 app（无插件、不读真实 HOME）。
+    ///
+    /// 返回 `(app, ctx, painter, 容器路径)`；临时目录由调用方从容器父目录清掉。
+    fn open_container_app(
+        tag: &str,
+        canonical: &[u8],
+        title: Option<&str>,
+        resources: &[(&str, &[u8])],
+    ) -> Option<(
+        MatiaApp,
+        egui::Context,
+        crate::headless::FramePainter,
+        std::path::PathBuf,
+    )> {
+        let (_, font) = sample_paths()?;
+        let dir = app_test_dir(tag);
+        let plugins = dir.join("plugins");
+        std::fs::create_dir_all(&plugins).expect("建插件目录");
+        let conf = dir.join("ui.conf");
+        std::fs::write(&conf, "theme=light\n").expect("写 ui.conf");
+        let path = write_test_container(&dir, "book.mta", canonical, title, resources);
+        let engine = crate::open_document(&path.to_string_lossy(), Some(&font.to_string_lossy()))
+            .expect("测试容器必须能打开");
+        let mut app = MatiaApp::new_with_plugins(
+            engine,
+            font.to_string_lossy().to_string(),
+            Some(&plugins),
+            Some(conf),
+        );
+        // 与既有无头夹具同口径：不写崩溃恢复 journal（临时目录也不留垃圾）。
+        app.journal_enabled = false;
+        let ctx = egui::Context::default();
+        MatiaApp::install_context(&ctx, app.engine().font_bytes());
+        let painter = crate::headless::FramePainter::new();
+        Some((app, ctx, painter, path))
+    }
+
+    /// R-48：V-6 不支持节点（`Formula`）→ 状态栏摘要**点类型 + 数量 + MT-2005**；
+    /// 诊断详情窗口（只读列表）同源可见；缓存默认路径（无资源/无 headers）也覆盖。
+    #[test]
+    fn test_unsupported_node_diagnostic_shown_in_status() {
+        let canonical = "format_version\t3\n\
+                         doc-0001\tDocument\t-\t0\t\n\
+                         par-0002\tParagraph\t0\t0\t公式之间的正文。\n\
+                         formula-0003\tFormula\t0\t0\tx + y = z\n\
+                         formula-0004\tFormula\t0\t0\ta = b\n";
+        let Some((mut app, ctx, mut painter, path)) = open_container_app(
+            "r48-unsupported",
+            canonical.as_bytes(),
+            Some("unsupported"),
+            &[],
+        ) else {
+            return;
+        };
+        // ① 引擎摘要：MT-2005 + 类型 + 数量（同类合并，不是每节点一条）。
+        let summary = app
+            .engine()
+            .diagnostics_summary()
+            .expect("不支持的 Formula 节点必须产诊断");
+        assert!(
+            summary.contains("MT-2005") && summary.contains("Formula") && summary.contains("2 个"),
+            "摘要必须点名 MT-2005 + 类型 + 数量：{summary}"
+        );
+        // ② 状态栏 note：操作反馈不吞诊断（"已打开"后面追加摘要）。
+        app.open_path(&path.to_string_lossy());
+        let note = app.status_note().expect("状态栏必须显示诊断");
+        assert!(
+            note.contains("已打开") && note.contains("MT-2005") && note.contains("Formula"),
+            "状态栏 note 必须保留操作反馈并追加诊断：{note}"
+        );
+        // ③ 诊断详情入口：最小只读列表窗口，内容与摘要同源。
+        assert!(!app.diagnostics_window_open(), "诊断窗口默认不弹");
+        app.open_diagnostics_window();
+        assert!(app.diagnostics_window_open(), "入口必须打开诊断窗口");
+        let lines = app.diagnostics_lines();
+        assert!(
+            lines.iter().any(|line| line.contains("MT-2005")
+                && line.contains("Formula")
+                && line.contains("2 个")),
+            "详情列表必须列出 MT-2005 / 类型 / 数量：{lines:?}"
+        );
+        // 窗口真的画出来（无头一帧；不 panic 即过）。
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        let dir = path.parent().expect("容器路径有父目录").to_path_buf();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R-48：缺图资源（`Figure` 指向资源表里没有的图）→ MT-4001 必须出现在状态栏
+    /// 与诊断详情里（点名资源名）。
+    #[test]
+    fn test_missing_figure_diagnostic_shown() {
+        let canonical = "format_version\t3\n\
+                         doc-0001\tDocument\t-\t0\t\n\
+                         par-0002\tParagraph\t0\t0\t图前正文。\n\
+                         fig-0003\tFigure\t0\t0\tfigs/absent.png\n\
+                         cap-0004\tFigureCaption\t0\t0\t图说明\n";
+        let Some((mut app, ctx, mut painter, path)) =
+            open_container_app("r48-missing", canonical.as_bytes(), Some("missing"), &[])
+        else {
+            return;
+        };
+        app.open_path(&path.to_string_lossy());
+        let note = app.status_note().expect("缺图必须出现在状态栏 note");
+        assert!(
+            note.contains("已打开") && note.contains("figs/absent.png") && note.contains("MT-4001"),
+            "缺图 note 必须点名资源名 + MT-4001：{note}"
+        );
+        let lines = app.diagnostics_lines();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("figs/absent.png") && line.contains("MT-4001")),
+            "详情列表必须点名缺图资源 + MT-4001：{lines:?}"
+        );
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        let dir = path.parent().expect("容器路径有父目录").to_path_buf();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R-48 负控制：正常文档（A-10 样张）状态栏 note 保持原样、诊断详情为空，
+    /// 不因新增诊断通道多出任何一段文本。
+    #[test]
+    fn test_normal_document_status_unchanged() {
+        let Some((mut app, ctx, mut painter)) = open_sample() else {
+            return;
+        };
+        let doc = repo_path("bench/a10-minimal/book.mta");
+        // ① 引擎无诊断；状态栏 note 仍为 None（打开前没有任何提示）。
+        assert_eq!(
+            app.engine().diagnostics_summary(),
+            None,
+            "正常样张不得有诊断"
+        );
+        assert!(
+            app.engine().recent_diagnostics.is_empty(),
+            "正常样张的诊断列表必须为空"
+        );
+        assert_eq!(app.status_note(), None, "正常文档 note 必须保持原样");
+        assert!(app.diagnostics_lines().is_empty());
+        // ② 打开样张：note 恰好是"已打开 <路径>"，不追加诊断（逐字符相等）。
+        app.open_path(&doc.to_string_lossy());
+        assert_eq!(
+            app.status_note(),
+            Some(format!("已打开 {}", doc.display())),
+            "正常文档 note 不得多出诊断段"
+        );
+        // ③ R5 状态栏文本保持稳定（诊断不污染 status_text）。
+        let before = app.status_text();
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        assert_eq!(app.status_text(), before, "正常文档 R5 文本必须不变");
+        // ④ 诊断详情窗口：可以是空态，但不得出现任何诊断行（不残留旧诊断）。
+        app.open_diagnostics_window();
+        assert!(
+            app.diagnostics_lines().is_empty(),
+            "正常文档详情列表必须为空"
+        );
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        assert!(
+            app.diagnostics_window_open(),
+            "空态窗口仍可打开（显示『当前文档没有诊断』）"
+        );
+    }
+
+    /// R-48：**缓存默认路径**（无资源/无 headers → `LayoutCache` 增量）编辑后
+    /// "最近一次诊断"不丢——MT-2005 在重排前后都在状态栏与详情里。
+    #[test]
+    fn test_cached_document_diagnostics_survive_relayout() {
+        let canonical = "format_version\t3\n\
+                         doc-0001\tDocument\t-\t0\t\n\
+                         par-0002\tParagraph\t0\t0\t正文第一段。\n\
+                         formula-0003\tFormula\t0\t0\tx + y = z\n\
+                         formula-0004\tFormula\t0\t0\ta = b\n";
+        let Some((mut app, ctx, mut painter, path)) =
+            open_container_app("r48-cache", canonical.as_bytes(), Some("cached"), &[])
+        else {
+            return;
+        };
+        let before_summary = app
+            .engine()
+            .diagnostics_summary()
+            .expect("打开即应显示最近一次诊断");
+        assert!(
+            before_summary.contains("MT-2005"),
+            "打开时的摘要必须含 MT-2005：{before_summary}"
+        );
+        // 编辑一个字：默认缓存路径 → 增量重排；诊断必须原样保留（不是"重排后清空"）。
+        focus_and_type_one_char(&mut app, &ctx, &mut painter);
+        assert!(
+            app.is_dirty(),
+            "夹具必须真的改了文档（否则这条测试不证明缓存路径）"
+        );
+        let after = &app.engine().recent_diagnostics;
+        assert!(
+            after.iter().any(|entry| entry.code == "MT-2005"
+                && entry.message.contains("Formula")
+                && entry.message.contains('2')),
+            "编辑后 MT-2005 不得消失：{after:?}"
+        );
+        assert_eq!(
+            app.engine().diagnostics_summary().as_deref(),
+            Some(before_summary.as_str()),
+            "缓存路径重排前后摘要必须逐字相同"
+        );
+        let note = app.status_note().expect("状态栏仍必须显示诊断");
+        assert!(
+            note.contains("MT-2005") && note.contains("Formula"),
+            "编辑后状态栏必须仍显示 MT-2005：{note}"
+        );
+        let dir = path.parent().expect("容器路径有父目录").to_path_buf();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
