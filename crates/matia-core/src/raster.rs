@@ -37,8 +37,11 @@
 //!    等效于 `N×∞` 超采样，比纯 2×2 更干净且不慢；
 //! 3. **合成**：字形按 `(gid, 字号)` 缓存位图，逐字形 `max` 合成（覆盖率不是透明度，
 //!    重叠不应越叠越黑）；
-//! 4. **非行内容**：`Page.items` 里的 [`crate::layout::PageItem::Rule`] 画成实心横线
-//!    （几何与 PDF/SVG/HTML 导出同口径，见 [`RuleCanvas::draw`]；R-29①）；
+//! 4. **非行内容**：`Page.items` 按 items 顺序消费——
+//!    [`crate::layout::PageItem::Rule`] 画成实心横线（R-29①）、
+//!    [`crate::layout::PageItem::Image`] 按页内矩形缩放绘制（R-34①）；
+//!    几何与 PDF/SVG/HTML 导出同口径（见 [`ItemCanvas::draw_rule`] /
+//!    [`ItemCanvas::draw_image`]）；
 //! 5. **输出**：灰度覆盖率 → RGBA8（白纸黑字，alpha 恒 255）。
 //!
 //! 已知边界（**诚实清单**，M1 之前不修）：
@@ -48,12 +51,15 @@
 //! - 位图按整数像素落点（亚像素定位误差 ≤ 0.5px，肉眼不可见）；
 //! - `PageItem::Rule` 画成**整数像素整行/整列**（无抗锯齿、无亚像素），与字形的
 //!   覆盖率抗锯齿不同——表格三线在 1–2px 量级，实心比"一行 128 + 一行 127"更像印刷。
+//! - `PageItem::Image` 用**最近邻**缩放（v1 的确定性选择，见
+//!   [`ItemCanvas::draw_image`]）：导出把原图交给 PDF/SVG/HTML 由阅读器做高质量缩放，
+//!   GUI 预览在非整数倍缩放下会有锯齿/摩尔纹；这是有意的"简单确定"而不是最终质量版。
 #![deny(missing_docs)]
 
 use crate::doc::Tree;
 use crate::error::{Code, MatiaError, Result};
 use crate::geom::Length;
-use crate::layout::{LayoutResult, PageItem, PageSetup};
+use crate::layout::{LayoutResult, PageImage, PageItem, PageSetup};
 use crate::outline::PathCmd;
 use skrifa::FontRef;
 use std::collections::HashMap;
@@ -447,9 +453,11 @@ impl<'a> Renderer<'a> {
                 }
             }
         }
-        // P3 非行内容通道（R-29①）：`PageItem::Rule` 与 PDF/SVG/HTML 同几何。
+        // P3 非行内容通道（R-29①/R-34①）：`PageItem::Rule` / `PageItem::Image`
+        // 与 PDF/SVG/HTML 同几何（L1→L2 走 `page_point`，L2→L3 走 `CanvasGeometry`）。
+        // 按 items 顺序叠放；合成沿用字形的 `max`（覆盖率取并集，图/线/字重叠不互相擦除）。
         // `items` 为空时这个循环零次迭代，像素输出与改前逐字节相同（I2）。
-        let rules = RuleCanvas {
+        let canvas = ItemCanvas {
             geom: &geom,
             res,
             buf_w: cw,
@@ -458,8 +466,15 @@ impl<'a> Renderer<'a> {
             off_y,
         };
         for item in &pg.items {
-            if let PageItem::Rule { top, thickness } = item {
-                rules.draw(&mut gray, *top, *thickness);
+            match item {
+                PageItem::Rule { top, thickness } => {
+                    canvas.draw_rule(&mut gray, *top, *thickness);
+                }
+                PageItem::Image(img) => canvas.draw_image(&mut gray, img),
+                // 其它变体（`Text`/`TableSlice`）今天在 GUI 也还没有消费者；
+                // 与导出侧的 MT-4001 门禁不同，GUI 预览跳过它们（渲染预览不是交付物，
+                // 报错会让"打开文档"直接失败）。接上消费者时同批改这里。
+                _ => {}
             }
         }
         image.gray = gray;
@@ -472,15 +487,15 @@ impl<'a> Renderer<'a> {
     }
 }
 
-/// 一次光栅化的画布上下文（`Rule` 绘制用；R-29①）。
+/// 一次光栅化的画布上下文（`PageItem` 绘制用；R-29①/R-34①）。
 ///
 /// 整页路径下它就是整条画布（`off_x`/`off_y` = 0）；局部路径下它是 `rect` 子画布，
-/// `off_*` 是子画布在整页画布中的平移量。`Rule` 的**几何**来自 `geom`/`res`，
+/// `off_*` 是子画布在整页画布中的平移量。图元的**几何**来自 `geom`/`res`，
 /// **写入位置**来自画布的尺寸与平移——两者分开，是"局部 == 整页逐字节相同"的前提。
-struct RuleCanvas<'a> {
+struct ItemCanvas<'a> {
     /// 画布几何（L2→L3 的唯一来源）
     geom: &'a CanvasGeometry,
-    /// 排版结果（边距/版心宽与 Rule 的坐标口径都在里面）
+    /// 排版结果（边距/版心宽与 Rule 的坐标口径、Image 的 page_point 口径都在里面）
     res: &'a LayoutResult,
     /// `gray` 的画布宽（像素）
     buf_w: u32,
@@ -492,7 +507,7 @@ struct RuleCanvas<'a> {
     off_y: u32,
 }
 
-impl RuleCanvas<'_> {
+impl ItemCanvas<'_> {
     /// 把一条 [`PageItem::Rule`] 画成实心横线（整页与局部光栅化共用；R-29①）。
     ///
     /// # 几何（与三个导出器同口径）
@@ -522,7 +537,7 @@ impl RuleCanvas<'_> {
     /// 写入坐标是"整页绝对坐标 − 平移"（`buf_*` = 画布尺寸、`off_*` = 平移量，
     /// 整页路径 `off = 0`），因此局部结果与整页结果的同区域逐像素相同；
     /// 合成沿用字形的 `max`（覆盖率取并集，线与文字重叠不叠黑）。
-    fn draw(&self, gray: &mut [u8], top: Length, thickness: Length) {
+    fn draw_rule(&self, gray: &mut [u8], top: Length, thickness: Length) {
         let (geom, res, buf_w, buf_h, off_x, off_y) = (
             self.geom, self.res, self.buf_w, self.buf_h, self.off_x, self.off_y,
         );
@@ -579,6 +594,126 @@ impl RuleCanvas<'_> {
             for px in line.iter_mut() {
                 if *px < 255 {
                     *px = 255;
+                }
+            }
+        }
+    }
+
+    /// 把一张 [`PageItem::Image`] 按页内矩形缩放绘制成墨覆盖率（R-34①）。
+    ///
+    /// # 几何（与三个导出器同口径）
+    ///
+    /// - 矩形：`left/top/width/height` 是版心坐标（L1，1/1000pt），与 [`crate::layout::Block::top`]
+    ///   同口径；`width/height` 是页内**绘制**尺寸（pt），与源图像素尺寸 `px_w/px_h` 无关
+    ///   （排版/调用方可以缩放图片）；
+    /// - L1→L2 走 [`crate::layout::page_point`]（H3：本模块不自己加页边距、不写"页高减 y"），
+    ///   L2→L3 走 [`CanvasGeometry::page_pt_to_px`]，四个边各自 `round` 到整数像素。
+    ///   导出侧（PDF `/ImageMatrix`、SVG `<image>` 的 x/y/w/h、HTML 的绝对定位）用的是
+    ///   同一组 L2 坐标，本模块只多一步像素量化；
+    /// - 写入坐标是"整页绝对坐标 − 子画布平移"（`off_*`），量化之后**全是整数运算**，
+    ///   所以局部路径与整页路径的同一矩形逐像素相同（T-E7 不变量）。
+    ///
+    /// # 缩放：最近邻（v1 的有意选择）
+    ///
+    /// 目标像素中心映射到源图坐标后取整：
+    /// `sx = (2·dx+1)·px_w / (2·dst_w)`（行同理，`dy` 换成 `sy/px_h/dst_h`），其中
+    /// `dx ∈ [0, dst_w)` 是目标像素相对图矩形左上角的偏移。整除全是整数，没有浮点
+    /// **换算**（浮点只用于既有两个映射的一次性量化）。
+    ///
+    /// 与导出渲染的差异（诚实清单）：导出把**原图**交给 PDF/SVG/HTML，缩放算法由
+    /// 阅读器决定（通常平滑/双线性）；GUI 预览用最近邻——实现简单、结果确定（同一
+    /// 像素任何平台一致），非整数倍缩放时会有锯齿/摩尔纹。v1 先保证"看得见图"，
+    /// 质量版换双线性不需要改本函数的几何/合成契约。
+    ///
+    /// # 颜色与合成（全整数）
+    ///
+    /// - 颜色 → 亮度：整数公式 `luma = (r·299 + g·587 + b·114) / 1000`（整除/floor，
+    ///   值域 0..=255；`299+587+114 = 1000`，纯白得 255）；
+    /// - alpha 混合到**白底**：`ink = ((255 − luma) · a + 127) / 255`（四舍五入；
+    ///   `a = 255` 时就是 `255 − luma`，`a = 0` 时是 0 = 纸白）；
+    /// - 写入与字形同一个 `max` 合成：灰度通道是**覆盖率不是透明度**（重叠不越叠越黑），
+    ///   图与文字/表格线重叠时后来者不会擦掉先画的内容（"互不覆盖"）。
+    ///
+    /// # 防御性检查（不 panic、不越界读）
+    ///
+    /// `px_w == 0` / `px_h == 0` / `pixels.len() != px_w·px_h·4` / 矩形宽高非正 /
+    /// 坐标非有限时**跳过**该图（[`PageImage`] 文档说明这是防御性检查，正常解码路径
+    /// 不可达；三个导出器也是同一口径）。
+    fn draw_image(&self, gray: &mut [u8], img: &PageImage) {
+        let (geom, res, buf_w, buf_h, off_x, off_y) = (
+            self.geom, self.res, self.buf_w, self.buf_h, self.off_x, self.off_y,
+        );
+        // 防御：空图 / 像素长度不自洽（手工构造的坏 PageImage）直接跳过，不读越界。
+        let (px_w, px_h) = (img.px_w, img.px_h);
+        if px_w == 0 || px_h == 0 {
+            return;
+        }
+        let expected_len = (px_w as usize)
+            .saturating_mul(px_h as usize)
+            .saturating_mul(4);
+        if img.pixels.len() != expected_len {
+            return;
+        }
+        if img.width.milli() <= 0 || img.height.milli() <= 0 {
+            return;
+        }
+        // L1→L2：与三个导出器同一个入口（不自己算页边距偏移）
+        let (x0_pt, y0_pt) = crate::layout::page_point(res, img.left, img.top);
+        let (x1_pt, y1_pt) =
+            crate::layout::page_point(res, img.left + img.width, img.top + img.height);
+        // L2→L3：唯一来源；这两次映射之后全部量化成整数
+        let (fx0, fy0) = geom.page_pt_to_px(x0_pt, y0_pt);
+        let (fx1, fy1) = geom.page_pt_to_px(x1_pt, y1_pt);
+        if !(fx0.is_finite() && fy0.is_finite() && fx1.is_finite() && fy1.is_finite()) {
+            return;
+        }
+        let (x0, y0) = (fx0.round() as i64, fy0.round() as i64);
+        let (x1, y1) = (fx1.round() as i64, fy1.round() as i64);
+        let (dst_w, dst_h) = (x1 - x0, y1 - y0);
+        if dst_w <= 0 || dst_h <= 0 {
+            // 矩形在像素网格上退化为 0（小于半个像素）：没有可见像素
+            return;
+        }
+        // 与子画布求交（整页路径 off = 0、buf = 整画布）
+        let row_start = y0.max(i64::from(off_y));
+        let row_end = y1.min(i64::from(off_y) + i64::from(buf_h));
+        let col_start = x0.max(i64::from(off_x));
+        let col_end = x1.min(i64::from(off_x) + i64::from(buf_w));
+        if row_end <= row_start || col_end <= col_start {
+            return;
+        }
+        let stride = buf_w as usize;
+        let src_stride = px_w as usize;
+        // 最近邻的分母：2 × 目标边长（目标像素中心 → 源坐标，见函数文档）
+        let denom_x = dst_w.saturating_mul(2);
+        let denom_y = dst_h.saturating_mul(2);
+        let (px_w_i, px_h_i) = (i64::from(px_w), i64::from(px_h));
+        for y in row_start..row_end {
+            let dy = y - y0; // 0 .. dst_h
+            let sy = (dy.saturating_mul(2).saturating_add(1)).saturating_mul(px_h_i) / denom_y;
+            let src_row = (sy as usize).saturating_mul(src_stride);
+            let dst_row = (y - i64::from(off_y)) as usize;
+            let base = dst_row.saturating_mul(stride);
+            for x in col_start..col_end {
+                let dx = x - x0; // 0 .. dst_w
+                let sx = (dx.saturating_mul(2).saturating_add(1)).saturating_mul(px_w_i) / denom_x;
+                let src_idx = (src_row + sx as usize).saturating_mul(4);
+                let Some(px4) = img.pixels.get(src_idx..src_idx.saturating_add(4)) else {
+                    continue;
+                };
+                let r = u32::from(px4[0]);
+                let g = u32::from(px4[1]);
+                let b = u32::from(px4[2]);
+                let a = u32::from(px4[3]);
+                // 颜色 → 亮度（整数/floor，公式见函数文档）
+                let luma = (r * 299 + g * 587 + b * 114) / 1000;
+                // alpha 混合到白底 → 该像素的墨覆盖率（0..=255）
+                let ink = (((255 - luma) * a + 127) / 255) as u8;
+                let dst = base.saturating_add((x - i64::from(off_x)) as usize);
+                if let Some(px) = gray.get_mut(dst) {
+                    if *px < ink {
+                        *px = ink;
+                    }
                 }
             }
         }
