@@ -304,6 +304,14 @@ pub(crate) enum ActivityButton {
     Palette,
 }
 
+/// 活动栏 4 个按钮的**纯文字**标签（D-21 第三批裁决：v1 用纯文字按钮，不引图标资产/
+/// 字体，R-16 的 emoji 豆腐块由此消失）。
+///
+/// 顺序与 [`ActivityButton`] 一一对应。宽度按 48px 活动栏算过：内容宽 = 48 − 2×4px
+/// 内边距 = 40px；两个汉字在默认按钮字号（14pt，汉字全角）下占 28px，加 2×4px
+/// 按钮内边距 = 36px，放得下。完整命令名/快捷键仍在悬停提示里。
+pub(crate) const ACTIVITY_BAR_LABELS: [&str; 4] = ["打开", "导出", "主题", "命令"];
+
 /// 活动栏/命令面板动作的调用计数（无头测试用：动作真的被调用了几次）。
 ///
 /// 字段与 [`ActivityButton`] 一一对应；`palette_open` 是"命令面板被打开"的次数。
@@ -1297,16 +1305,11 @@ impl MatiaApp {
                 }
                 self.plugin_menu(ui);
                 ui.separator();
-                if ui
-                    .button(format!("📂 {}", t(self.lang, "file.open")))
-                    .clicked()
-                {
+                // D-21：纯文字按钮（emoji 在思源宋体里无字形 → 无头 PNG 豆腐块，R-16）
+                if ui.button(t(self.lang, "file.open")).clicked() {
                     self.dispatch_activity(ActivityButton::Open);
                 }
-                if ui
-                    .button(format!("📄 {}", t(self.lang, "file.export.pdf")))
-                    .clicked()
-                {
+                if ui.button(t(self.lang, "file.export.pdf")).clicked() {
                     self.dispatch_activity(ActivityButton::Export);
                 }
                 ui.separator();
@@ -1523,6 +1526,9 @@ impl MatiaApp {
     ///
     /// 按钮只调 [`MatiaApp::dispatch_activity`]，所以按钮接线可被无头测试逐个调用
     /// （`test_activity_bar_buttons_dispatch`）。
+    ///
+    /// 标签是**纯文字**（D-21：v1 不引图标资产/字体）：活动栏只有 48px 宽，两个汉字
+    /// 正好放得下（见 [`ACTIVITY_BAR_LABELS`]）；完整命令名/快捷键走悬停提示。
     fn activity_bar(&mut self, ui: &mut egui::Ui) {
         let tokens = *self.theme.tokens();
         let frame = egui::Frame::new()
@@ -1534,33 +1540,39 @@ impl MatiaApp {
             .show_inside(ui, |ui| {
                 self.regions_drawn[1] = true;
                 ui.spacing_mut().item_spacing.y = 8.0;
-                let icon = |emoji: &str| egui::Button::new(emoji).min_size(egui::vec2(36.0, 34.0));
-                let open = ui.add(icon("📂")).on_hover_text(format!(
-                    "{}（{}）",
-                    t(self.lang, "file.open"),
-                    palette::OPEN_SHORTCUT_LABEL
-                ));
+                let button = |text: &str| egui::Button::new(text).min_size(egui::vec2(36.0, 34.0));
+                let open = ui
+                    .add(button(ACTIVITY_BAR_LABELS[0]))
+                    .on_hover_text(format!(
+                        "{}（{}）",
+                        t(self.lang, "file.open"),
+                        palette::OPEN_SHORTCUT_LABEL
+                    ));
                 if open.clicked() {
                     self.dispatch_activity(ActivityButton::Open);
                 }
-                let export = ui.add(icon("📄")).on_hover_text(format!(
-                    "{}（导出到 out/i1/）",
-                    t(self.lang, "file.export.pdf")
-                ));
+                let export = ui
+                    .add(button(ACTIVITY_BAR_LABELS[1]))
+                    .on_hover_text(format!(
+                        "{}（导出到 out/i1/）",
+                        t(self.lang, "file.export.pdf")
+                    ));
                 if export.clicked() {
                     self.dispatch_activity(ActivityButton::Export);
                 }
                 let theme = ui
-                    .add(icon("◐"))
+                    .add(button(ACTIVITY_BAR_LABELS[2]))
                     .on_hover_text(format!("主题：{}（点击切换）", self.theme_label()));
                 if theme.clicked() {
                     self.dispatch_activity(ActivityButton::Theme);
                 }
-                let commands = ui.add(icon("⌘")).on_hover_text(format!(
-                    "{}（{}）",
-                    t(self.lang, "view.command_palette"),
-                    palette::OPEN_SHORTCUT_LABEL
-                ));
+                let commands = ui
+                    .add(button(ACTIVITY_BAR_LABELS[3]))
+                    .on_hover_text(format!(
+                        "{}（{}）",
+                        t(self.lang, "view.command_palette"),
+                        palette::OPEN_SHORTCUT_LABEL
+                    ));
                 if commands.clicked() {
                     self.dispatch_activity(ActivityButton::Palette);
                 }
@@ -3009,6 +3021,33 @@ mod tests {
             "面板已展开时再次点按钮不得重复计数"
         );
         let _ = std::fs::remove_file(&conf);
+    }
+
+    /// D-21「v1 用纯文字按钮」的回归钉：活动栏 4 个标签必须是纯文字，且放得下 48px 活动栏。
+    ///
+    /// 为什么钉字符类别而不是像素：豆腐块也是墨，冒烟的「PNG 非白比例 > 0.5%」抓不到
+    /// R-16；无头截图只能证明"画了东西"，这里从源头证明"画的是文字而不是 emoji 图标"。
+    /// 宽度判据与 [`ACTIVITY_BAR_LABELS`] 的文档同口径（内容宽 40px、按钮内边距 2×4px、
+    /// 默认按钮字号 14pt 下汉字全角 14px）。
+    #[test]
+    fn test_activity_bar_labels_are_plain_text() {
+        const PANEL_CONTENT_WIDTH: f32 = 48.0 - 2.0 * 4.0; // exact_size − 左右内边距
+        const BUTTON_PADDING_X2: f32 = 2.0 * 4.0; // egui 默认 button_padding.x = 4
+        const CJK_GLYPH_WIDTH: f32 = 14.0; // TextStyle::Button 默认 14pt，汉字全角
+        for label in ACTIVITY_BAR_LABELS {
+            assert!(!label.is_empty(), "活动栏按钮不得有无字标签");
+            assert!(
+                label
+                    .chars()
+                    .all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+                "D-21：活动栏标签必须是纯文字（不得含 emoji/图标字形）：{label:?}"
+            );
+            let width = label.chars().count() as f32 * CJK_GLYPH_WIDTH + BUTTON_PADDING_X2;
+            assert!(
+                width <= PANEL_CONTENT_WIDTH,
+                "活动栏标签 {label:?} 宽 {width}px 超出 48px 活动栏内容宽 {PANEL_CONTENT_WIDTH}px"
+            );
+        }
     }
 
     /// 命令面板：过滤结果内容等式 + Esc 关闭（快捷键走真实事件路径）。
