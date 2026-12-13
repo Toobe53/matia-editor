@@ -148,7 +148,7 @@ lipo -archs out/Matia.app/Contents/Resources/matia-desktop-bin                # 
 | 2 | 点菜单栏 `◀` / `▶` 按钮 | 同上；到第一页/最后一页继续翻时停在边界，不崩溃、不白屏 | |
 | 3 | 鼠标滚轮上/下滚 | 触发上一页/下一页（阈值翻页） | |
 | 4 | 在侧栏「大纲」点一条标题 | 跳到该标题所在页（大纲条目 `… · pN` 与跳转页一致） | |
-| 5 | 注视状态栏 | 已知 UI 缺陷：引擎摘要里仍写「页码 1/2」（不随翻页更新）。**以最前面的「第 x/y 页」为准**；本条不因该缺陷判 FAIL（另登记） | |
+| 5 | 注视状态栏 | 引擎摘要「页码 x/y」应随翻页更新（R-57① 已修，`5adcd1b` 起生效）；若摘要仍恒为 1 → 记 FAIL 并附状态栏文本 | |
 
 ### A5 调字号
 
@@ -290,7 +290,7 @@ menus = "ui/menus.json"
 | 代码签名 / 公证 | 未做：v0 本机包，首次 Finder 右键 → 打开（Gatekeeper 拦一次，属预期） | `scripts/build-macos-app.sh` 的非目标说明 |
 | 页眉页脚默认开启 | 默认关（`ui.conf` 的 `headers=1` 才开） | `docs/dev/desktop-shell.md`；`ui_theme.rs` |
 | 230 条内置命令 | 只有 `file.open` / `file.save` / `file.save_as` / `file.export.pdf` 真正实现，其余是禁用占位（点击提示「未实现（占位命令）」） | `crates/matia-presenter/src/commands.rs` 的 `GROUPS`/`COMMAND_COUNT` |
-| 状态栏引擎摘要中的「页码 1/y」 | 已知 UI 缺陷：斜杠前恒为 1，不随翻页更新；以最前面的「第 x/y 页」为准（A4 步骤 5） | `crates/matia-desktop/src/engine.rs` 的 `status_text`（建议 integrator 另开任务修） |
+| 状态栏引擎摘要「页码 x/y」 | 已修复（R-57①，`5adcd1b`）：与「第 x/y 页」同帧更新、越界夹取、空文档 1/0；测试 `test_status_text_page_follows_navigation` / `test_status_text_updates_after_page_navigation` | `engine.rs::status_text(page)` |
 
 ---
 
