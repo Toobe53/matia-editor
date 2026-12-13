@@ -114,3 +114,57 @@ pub mod pdf_text;
 /// 导出器注册表（唯一扩展点）。
 pub mod registry;
 pub mod svg;
+
+/// 把一张 RGBA8 图重新编码成 `data:image/png;base64,…`（SVG/HTML 共用的资源内联）。
+///
+/// **为什么重新编码而不是内联原始 PNG**：`PageItem::Image` 只携带**解码后**的 RGBA
+/// 像素（PDF 需要 RGB、SVG/HTML 需要 PNG，一条像素来源三种投影）；重新编码用已批准
+/// 的纯 Rust `png` crate，零新依赖。编码是确定性的（同一像素 → 同一字节），
+/// 所以三个导出格式对同一份 `LayoutResult` 仍然逐字节可复现。
+///
+/// 返回 `None` = `px_w/px_h` 与 `rgba.len()` 不自洽（`decode_png` 的输出不会出现；
+/// 手搓的防御性输入），调用方跳过该图而不是写出一个坏引用。
+pub(crate) fn png_data_uri(px_w: u32, px_h: u32, rgba: &[u8]) -> Option<String> {
+    let expected = (px_w as usize).checked_mul(px_h as usize)?.checked_mul(4)?;
+    if expected == 0 || rgba.len() != expected {
+        return None;
+    }
+    let mut png: Vec<u8> = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png, px_w, px_h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().ok()?;
+        writer.write_image_data(rgba).ok()?;
+    }
+    let mut out = String::with_capacity(22 + png.len().div_ceil(3) * 4);
+    out.push_str("data:image/png;base64,");
+    base64_encode(&png, &mut out);
+    Some(out)
+}
+
+/// 标准 base64（RFC 4648，含 `=` 补齐）。
+///
+/// 手写而不是引 `base64` crate：一条内联用不到第三方实现，`deny.toml` 也不欢迎
+/// 为 20 行编码新增依赖。正确性由 `tests/image_pipeline.rs` 的 data URI 解码断言钉住。
+fn base64_encode(data: &[u8], out: &mut String) {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = if chunk.len() > 1 { chunk[1] } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] } else { 0 };
+        let triple = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+        out.push(ALPHABET[((triple >> 18) & 63) as usize] as char);
+        out.push(ALPHABET[((triple >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(ALPHABET[((triple >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(ALPHABET[(triple & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+}

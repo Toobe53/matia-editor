@@ -3,6 +3,8 @@
 //! 文档模型（.mta 语义树 + 版本迁移）。
 #![deny(missing_docs)]
 
+pub mod resources;
+
 use crate::error::{Code, MatiaError};
 use crate::geom::Length;
 

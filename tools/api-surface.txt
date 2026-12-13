@@ -56,6 +56,7 @@ matia-core/doc/mod.rs	from_canonical	契约
 matia-core/doc/mod.rs	is_default	非契约
 matia-core/doc/mod.rs	is_readable	契约
 matia-core/doc/mod.rs	to_canonical	契约
+matia-core/doc/resources.rs	decode_png	非契约
 matia-core/edit/caret.rs	caret_blink_visible	非契约
 matia-core/edit/caret.rs	caret_rect	非契约
 matia-core/edit/caret.rs	move_caret	非契约
@@ -241,6 +242,7 @@ matia-core/render/html.rs	to_single_html_with	非契约
 matia-core/render/mod.rs	glyph	非契约
 matia-core/render/mod.rs	is_empty	非契约
 matia-core/render/mod.rs	len	非契约
+matia-core/render/mod.rs	png_data_uri	非契约
 matia-core/render/mod.rs	svg_d	非契约
 matia-core/render/pdf.rs	adler32	非契约
 matia-core/render/pdf.rs	layout_to_pdf	非契约
