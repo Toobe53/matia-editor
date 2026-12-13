@@ -263,6 +263,11 @@ impl Tree {
             ));
         }
         let mut nodes = Vec::new();
+        // 节点 id 的唯一性：`to_canonical` 会原样写出，重复 id 一旦进内存，
+        // 编辑层/插件按 id 寻址就会命中"两份不同内容"，且没有稳定判据判断哪份算数。
+        // canonical 是外部输入，所以在这里整份拒绝（MT-1002），不静默留第一份。
+        let mut seen_ids: std::collections::HashSet<&str> =
+            std::collections::HashSet::with_capacity(s.len() / 32);
         for line in lines {
             if line.trim().is_empty() {
                 continue;
@@ -272,6 +277,13 @@ impl Tree {
                 return Err(MatiaError::new(
                     Code::DocMalformed,
                     format!("节点行格式错误: {line}"),
+                ));
+            }
+            let id = f[0];
+            if !seen_ids.insert(id) {
+                return Err(MatiaError::new(
+                    Code::DocMalformed,
+                    format!("节点 id 重复: {id}"),
                 ));
             }
             // 严格解析：任何字段不合法都必须报错，不得静默丢数据（开发规范 §3）
@@ -337,7 +349,7 @@ impl Tree {
                 }
             };
             nodes.push(Node {
-                id: f[0].to_string(),
+                id: id.to_string(),
                 kind: f[1].to_string(),
                 parent,
                 unknown,
@@ -349,6 +361,20 @@ impl Tree {
             nodes,
             format_version: ver,
         })
+    }
+
+    /// 从 canonical **字节流**解析（容器里的 `content.canonical` 就是以 `&[u8]` 拿到的）。
+    ///
+    /// 与 [`Tree::from_canonical`] 的唯一区别：先做**严格** UTF-8 校验，非法字节返回
+    /// `MT-1002`，**不做有损替换**。存在的理由很具体——`doc` 的解析入口只吃 `&str`，
+    /// 调用方从容器拿到 `&[u8]` 时就只剩两条路：自己 `String::from_utf8_lossy`
+    /// （坏字节静默变 U+FFFD，等于接受一份被改写过的文档）或自己 `unwrap`。这里给出
+    /// 第三条：一个不需要 `unwrap`、也不改写内容的入口。
+    pub fn from_canonical_bytes(bytes: &[u8]) -> crate::error::Result<Tree> {
+        let text = core::str::from_utf8(bytes).map_err(|_| {
+            MatiaError::new(Code::DocMalformed, "canonical 不是合法的 UTF-8 字节流")
+        })?;
+        Self::from_canonical(text)
     }
 }
 

@@ -19,8 +19,10 @@
 //! | 其他 method（bzip2/12、lzma/14、AES…） | ❌ `MT-1001` | 不知道就不猜 |
 //! | ZIP64 | ❌ `MT-1001` | 需要 >4 GiB 或 >65535 条目才用得上，`.mta` 用不到 |
 //! | 加密容器（`encrypted: true`，AES-256-GCM） | ❌ `MT-1001` | 密钥派生在口令层，不在容器层 |
-//! | CRC-32 校验 | ❌ 不校验 | 与 `zipread.rs` 行为一致；`meta/checksums.txt` 才是完整性通道 |
+//! | STORE 条目的 CRC-32 | ✅ 校验（CRC 字段非 0 时） | CRC 字段写 0 是历史写入器的"未填"约定，按未填跳过（旧夹具兼容）；非 0 值与实际数据不符 → `MT-1001` |
+//! | DEFLATE 条目的 CRC-32 | ❌ 不校验 | 与 `zipread.rs` 行为一致（`container_api.rs` 的 bitflip 判据锁定"解压不校验 CRC"）；完整性通道仍是 `meta/checksums.txt` |
 //! | data descriptor（flag bit 3） | ✅ 隐式支持 | 只信**中央目录**里的尺寸，不信本地头 |
+//! | 重复条目名 | ❌ `MT-1001` | zip 允许同名条目，多个解析器各取一份就是"同一容器两种内容"；`.mta` 里没有合法用途，直接拒绝 |
 //!
 //! # 错误码（只有两个，别再加）
 //!
@@ -38,7 +40,9 @@
 //!
 //! 全部偏移运算走 `checked_add` / `slice::get`，手写 INFLATE 的每一次读位都返回
 //! `Option`。证据在 `crates/matia-core/tests/container_api.rs`：500 条随机字节序列、
-//! 每一个截断前缀、以及逐字节比特翻转都只允许 `Err`/`None`。
+//! 每一个截断前缀、以及逐字节比特翻转都只允许 `Err`/`None`；对抗性用例（坏 CRC、
+//! 垃圾目录、重复条目、zip-bomb 解压比上限）在
+//! `crates/matia-core/tests/robustness_adversarial.rs`。
 //!
 //! # 例
 //!
@@ -56,6 +60,8 @@
 //! # }
 //! ```
 #![deny(missing_docs)]
+
+use std::collections::HashSet;
 
 use crate::error::{Code, MatiaError, Result};
 
@@ -75,6 +81,39 @@ const MAX_ENTRY_BYTES: usize = 256 * 1024 * 1024;
 const SIG_LOCAL: [u8; 4] = [0x50, 0x4b, 0x03, 0x04];
 const SIG_CENTRAL: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
 const SIG_EOCD: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
+
+/// CRC-32（IEEE 802.3，zip 用的那个）查表。
+///
+/// 用 `const` 表而不是运行时建表：STORE 条目的校验是**逐字节**的（canonical 可达
+/// 几百 KB），运行期建表会把"打开文档"变成每个进程再算一遍的常数开销。
+const CRC32_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+            k += 1;
+        }
+        table[i] = c;
+        i += 1;
+    }
+    table
+};
+
+/// 算一段字节的 CRC-32（`!` 收尾，与 zip 的 CRC 字段同口径）。
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in data {
+        c = CRC32_TABLE[((c ^ u32::from(b)) & 0xFF) as usize] ^ (c >> 8);
+    }
+    !c
+}
 
 // ---------------------------------------------------------------- 小工具（不 panic）
 
@@ -126,6 +165,8 @@ struct DirEntry {
     name_off: usize,
     /// 条目名长度
     name_len: usize,
+    /// 原始数据的 CRC-32（**中央目录**是权威来源；本地头在 data descriptor 模式下可能是 0）
+    crc: u32,
     /// 压缩方法（0 = STORE，8 = DEFLATE）
     method: u16,
     /// 压缩后字节数（**只信中央目录**：本地头在 data descriptor 模式下可能是 0）
@@ -172,11 +213,13 @@ fn directory(bytes: &[u8]) -> Result<Vec<DirEntry>> {
 
     let mut off = cd_off;
     let mut out = Vec::with_capacity(count);
+    let mut seen_names: HashSet<&[u8]> = HashSet::with_capacity(count);
     for _ in 0..count {
         if bytes.get(off..off.saturating_add(4)) != Some(SIG_CENTRAL.as_slice()) {
             return Err(broken("中央目录损坏（条目签名不对）"));
         }
         let method = u16_at(bytes, off + 10).ok_or_else(|| broken("条目方法损坏"))?;
+        let crc = u32_at(bytes, off + 16).ok_or_else(|| broken("条目 CRC 损坏"))?;
         let comp_size = u32_at(bytes, off + 20).ok_or_else(|| broken("条目压缩尺寸损坏"))? as usize;
         let uncomp_size =
             u32_at(bytes, off + 24).ok_or_else(|| broken("条目原始尺寸损坏"))? as usize;
@@ -192,13 +235,21 @@ fn directory(bytes: &[u8]) -> Result<Vec<DirEntry>> {
         let name_end = name_off
             .checked_add(fn_len)
             .ok_or_else(|| broken("条目名越界"))?;
-        if bytes.get(name_off..name_end).is_none() {
-            return Err(broken("条目名越界"));
+        let raw_name = bytes
+            .get(name_off..name_end)
+            .ok_or_else(|| broken("条目名越界"))?;
+        // 重复条目名：zip 规范不禁止，但同一路径两份字节会让不同解析器给出不同内容
+        // （经典的"同一容器两种文档"）。`.mta` 里没有合法用途，整份拒绝，不猜哪份算数。
+        if !seen_names.insert(raw_name) {
+            return Err(broken(format!(
+                "容器含重复条目（{fn_len} 字节的条目名出现两次）"
+            )));
         }
 
         out.push(DirEntry {
             name_off,
             name_len: fn_len,
+            crc,
             method,
             comp_size,
             uncomp_size,
@@ -248,6 +299,13 @@ fn decode(bytes: &[u8], e: &DirEntry) -> Result<Vec<u8>> {
             // STORE：两个尺寸必须相等，否则容器自相矛盾
             if e.comp_size != e.uncomp_size || raw.len() != e.uncomp_size {
                 return Err(broken("STORE 条目的压缩/原始尺寸不一致"));
+            }
+            // CRC 字段为 0 视为"写入器未填"（旧夹具/骨架写入器就是这么写的），不校验；
+            // 非 0 就必须与数据一致——这是 STORE 条目唯一的数据损坏信号。
+            // DEFLATE 条目**不做** CRC 校验：既有行为（与 zipread 一致）由
+            // `tests/container_api.rs::test_bitflip_in_deflate_payload_never_panic` 锁定。
+            if e.crc != 0 && crc32(raw) != e.crc {
+                return Err(broken("STORE 条目 CRC 校验失败（数据被截断或篡改）"));
             }
             Ok(raw.to_vec())
         }
