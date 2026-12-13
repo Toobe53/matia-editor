@@ -24,3 +24,8 @@
 - [ ] 插件命令进命令面板候选（按 id 可搜）；执行后 note 逐字 `"插件运行时未接入（S-20）"`、不执行其它动作、面板关闭（test_plugin_commands_in_palette）
 - [ ] 坏插件包不阻塞启动：合法插件仍加载、错误列表点名目录名与码 `MT-7001`、状态栏 note 逐字（test_invalid_plugin_bundle_does_not_crash）
 - [ ] 配置的插件主题找不到 → 回退内置亮色 + note 含"插件主题/回退"（test_plugin_theme_missing_falls_back_with_note）
+
+## 插件菜单与热更新（T-V2 第二阶段，`bf4b24c`）
+- [ ] 插件菜单渲染：条目 label 顺序（插件发现序→描述符序、不按 order 排）与命令 id 内容等式；点击后 note 逐字 `"插件运行时未接入（S-20）"` 且不执行打开/导出动作；内置命令走既有执行入口（test_plugin_menus_rendered）
+- [ ] 禁用热更新：禁用插件后菜单/命令面板候选立即消失、已选插件主题回退内置 light（12 token 逐项相等）、`ui.conf` 写 `plugins_disabled=` 且 theme 不残留 plugin: 引用；再启用后恢复且该行消失（test_plugin_disable_hides_menus_and_falls_back_theme）
+- [ ] 重新加载：启动空目录无插件菜单；写入新插件后 reload → 菜单/命令面板出现且内容等式、note 逐字 `"插件已重新加载（1 个插件）"`（test_plugin_reload_discovers_new_plugin）

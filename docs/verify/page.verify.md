@@ -45,3 +45,7 @@
   - [ ] 寡行侧：断点在第 1 行后时整块下推，上一页留 0 行（test_orphan_rule_pushes_whole_paragraph）
   - [ ] 对照组：断点在第 2 行后时正常切成 2+3（test_split_at_two_lines_is_allowed_control）
   - [ ] 孤行侧：断点在第 4 行后时回移一行成 3+2（test_widow_rule_pulls_break_back）
+
+## 编号入口零行为（T-071，`cafa3f7`）
+- [ ] 无编号对象文档：编号入口结果 == 旧入口逐字段相同（页/行/字形全同；负控制：无编号对象文档不得因入口切换产生任何差异）（test_numbering_does_not_affect_documents_without_numbers）
+- [ ] TOC 与标题同源：编号入口下目录条目文本以标题编号开头（`编号+全角空格+标题`），与标题块文本一致（test_numbered_toc_entries_match_heading_numbers）

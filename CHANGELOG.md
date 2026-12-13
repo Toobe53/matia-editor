@@ -5,6 +5,31 @@
 ## [Unreleased]
 
 ### Added
+- **T-071 自动编号 + 交叉引用（TD-18 收口，2026-12-13）**。
+  新增编号入口（`layout_numbered` / `layout_with_diagnostics`，`layout()` 默认路径不变）：
+  Heading 编号 `1 / 1.2 / 1.2.3`（显示 = 编号 + 全角空格 + 标题）、图/表按章编号
+  `图 {章}-{序}` / `表 {章}-{序}`（章前对象章号 0、题注 9pt）；`CrossRef` 节点 `node.text` = 目标 id，
+  解析为行内标签文本（Heading→编号、图/表→标签），悬空/重复目标记 `LayoutDiagnostic` 不 panic、
+  原文保留。编号是**派生量**（Tree 前后 `to_canonical()` 逐字节相同，重排自动重算）。
+  证据：`tests/numbering.rs` 5 条（逐级连续/0 悬空/改序同步/无编号对象零变化/TOC 一致）+
+  `known-missing` 删 TD-18 三行（9→4 条：仅剩 TD-16/17）；样张三形态 sha 不变。
+  已知残留：`layout()` 默认未接编号（props_channel/TOC 既有断言需同批改，R-27）、编辑层未接编号入口、
+  引用标签可被行内断行、b1 未实测。
+- **PageItem::Rule 渲染通道 v1（R-11 收口第一步，2026-12-13）**。
+  三个内置导出器真正渲染 `PageItem::Rule`：PDF 在每页 `/Contents [正文流 规则流]` 追加
+  `q 0 0 0 RG {w} w {x0} {y} m {x1} {y} l S Q`（坐标经 `layout::page_point` + `to_pdf_space`，
+  两条页对象 Type0/Type3 同批）；SVG 追加 `<line>`；HTML 追加绝对定位 rule div；
+  R-11 门禁从"任何非空 items 都拒"改为**按变体判定**（Rule 渲染；`Text`/`TableSlice` 仍 MT-4001
+  且文案点名变体）。证据：`render` 3 条新测试（三格式手算几何逐字符、Rule 不改文本层、越界不 panic）
+  + `test_render_rejects_unrenderable_page_items` 语义升级；items 空时样张三形态 sha 不变、
+  10 条 Rule 导出增量 <0.02ms。这为注区分隔线/三线表框线（R-23/R-17）铺好渲染通道。
+- **插件 UI 渲染第二阶段：`[ui]` 菜单 + 启用/禁用热更新（2026-12-13）**。
+  桌面菜单栏新增顶层「插件」菜单（按插件发现序→描述符序平铺；label i18n：当前语言→主标签→en→
+  `"*"`→id；插件命令点击走既有 `"插件运行时未接入（S-20）"` 提示、内置命令走既有执行入口）；
+  「已安装插件」子菜单可勾选启用/禁用（`ui.conf` 写 `plugins_disabled=`，无禁用时字节不变），
+  禁用立即同步菜单/命令面板/主题，已选插件主题立即回退内置 light；「重新加载插件」重新发现目录
+  （1 包 ~0.55ms）。证据：desktop 66 条测试（新增 3 条：菜单渲染内容等式/禁用回退主题/reload 发现新插件）。
+  已知残留：工具栏按钮未渲染、菜单 slot 锚点/order 排序未做、`when` 未求值、禁用名单不 prune（R-28）。
 - **T-015 表格布局 + 跨页表（2026-12-13）**。
   新增 `layout/table.rs`：`Table` 节点 → 表盒（列宽先 max-内容、超出按比例压到版心、
   余量按列均分且 `Σwidths == 可用宽`；行高 = max 单元格行高）；**行块策略**接线

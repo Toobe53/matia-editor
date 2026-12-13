@@ -39,3 +39,8 @@
 ## 导出门禁与出血（R-11/R-07，`6ca25d8`）
 - [ ] **`PageItem` 非空必须拒绝导出（MT-4001）**：构造带 `PageItem` 的 `LayoutResult` → PDF/SVG/HTML 全部 `Err`（code `ExportUnsupported`、文案含 MT-4001/PageItem/页面元素未实现）；清空 items → `Ok`（负控制：拒的是 items 而非别的原因）（test_render_rejects_unrenderable_page_items）
 - [ ] 出血框开关：`ExportOpts.bleed = Some(3mm)` 时 PDF 两条页对象路径都写精确 `/BleedBox [-8.504 -8.504 603.780 850.394]`（逐字符、每页一次），`/TrimBox`/`/MediaBox` 值不变；`None` 时产物**不含** `/BleedBox`（默认逐字节不变）（test_render_bleed_box）
+
+## PageItem::Rule 渲染通道（R-11 v1，`47751b3`）
+- [ ] Rule 三格式真渲染：PDF 内容流算子手算精确逐字符（含 y 翻转与线宽）、SVG `<line>` 与 HTML rule div 几何内容等式；两页对象路径（Type0/Type3）同批覆盖；多页时只有含 Rule 的页写规则流（test_render_rule_items_are_drawn）
+- [ ] Rule 不产生字形/不改文本层：带 Rule 与不带 Rule 的 PDF 正文流逐字节相同、glyph_count 相等；负控制：0 条 Rule 规则流为 0、2 条恰 2（test_rule_items_do_not_change_text_layer）
+- [ ] 越界 Rule 确定性不 panic：top 为负/超页高 → 两次导出逐字节相同、PDF 照画（策略=照画不裁剪）（test_rule_outside_content_box_does_not_panic）

@@ -30,6 +30,6 @@
 > - **数据依赖（当前缺）**：引用目标 id 存在 `props.target`，`doc::Node` 尚无 `props`；实现时补访问器。`ref-` 语义沿用 `citation_ids_from_node_ids`（id 约定 `前缀-4位序号`，不新造文本语法）。
 > - 三条判据的负控制都**必须是"改对的文档变红"**，不是"造一个空文档"——空文档三条都恒真。
 
-- [ ] **自动编号按章连续、格式固定**：每章范围内 `Figure` / `Table` / `MathBlock` 的序为 1..n，无跳号无重号；打印文本 == `图 {章标号}-{序}` / `表 {章标号}-{序}` / `（{章标号}-{序}）`，其中**章标号**取该章 `Heading(level=1)` 在全文的编号标签（正文章为 1、2、3…；附录为 A、B…，按 `Heading` 的 `props.numbering` 或附录节属性解析），逐字比对。b1 基准（含附录 A/B）逐条比对，0 处差异。负控制：删一章后重排，其后各章编号必须整体前移，若不变即判失败（test_numbering_is_contiguous_per_chapter）
-- [ ] **0 悬空引用，且引用数不许为 0**：每个引用节点的目标 id（`props.target`，或 `ref-` 前缀指向的 id）必须存在于同一文档的节点 id 集合；悬空数 == 0。同时断言引用节点数 == 语料里实际引用数（b1 = 261，允许 0 处偏差）——**引用数为 0 的文档"0 悬空"是假绿**，必须判失败。畸形/越界 id（`ref-9999`、`ref-abc`）计入悬空（沿用 `citation_ids_from_node_ids` 的解析口径）（test_crossref_has_no_dangling_targets）
-- [ ] **改序后引用与编号同步**：把第 k 章整体移到第 1 章之前重排，逐引用比对文本 == 其目标的新编号（0 处不匹配），悬空数仍为 0；同时断言"至少 N 条引用的文本发生了变化"（N == 被移动章内的引用数），一条都没变说明引用是硬编码字符串而非解析目标，必须判失败。负控制：只移动章而不重排的旧产物上，本条必须红（test_crossref_text_tracks_renumbering）
+- [ ] **自动编号按章连续、格式固定（TD-18 新口径，`docs/dev/numbering-crossref-spec.md`）**：Heading 编号 1 / 1.2 / 1.2.3；图/表按章编号 `图 {章}-{序}` / `表 {章}-{序}`（章 = 最近 Heading level1 的编号，章前对象章号 0）；编号是**派生量**、重排自动重算、不回写 Tree（`to_canonical()` 前后逐字节相同）；打印文本与题注文本内容等式（test_numbering_is_contiguous_per_chapter）
+- [ ] **0 悬空引用（TD-18 新寻址：`CrossRef` 的 `node.text` = 目标节点 id，不加 props 通道）**：夹具内所有 `CrossRef` 都能解析为标签文本（Heading→编号、Figure/Table→`图/表 章-序`）；诊断列表为空；负控制：注入不存在目标 → 诊断非空且原文保留（不 panic、不静默改内容）（test_crossref_has_no_dangling_targets）
+- [ ] **改序后引用与编号同步（TD-18）**：交换两章节点顺序后重排，标题编号与引用标签同步变化（新标签内容等式）；至少一条引用文本发生变化（防硬编码）；负控制：只移动章不重排的旧产物必须红（test_crossref_text_tracks_renumbering）

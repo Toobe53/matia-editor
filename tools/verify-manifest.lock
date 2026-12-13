@@ -163,6 +163,8 @@ test_multicolumn_balance	docs/verify/page.verify.md
 test_no_blank_pages	docs/verify/typeset.verify.md
 test_no_footnote_document_unchanged	docs/verify/notes.verify.md
 test_note_area_height_within_limit	docs/verify/notes.verify.md
+test_numbered_toc_entries_match_heading_numbers	docs/verify/page.verify.md
+test_numbering_does_not_affect_documents_without_numbers	docs/verify/page.verify.md
 test_numbering_is_contiguous_per_chapter	docs/verify/verify.verify.md
 test_orphan_levels	docs/verify/page.verify.md
 test_orphan_rule_pushes_whole_paragraph	docs/verify/page.verify.md
@@ -201,6 +203,7 @@ test_plugin_command_id_prefixed	docs/verify/plugin.verify.md
 test_plugin_command_title_fallback	docs/verify/plugin.verify.md
 test_plugin_commands_in_palette	docs/verify/ui.verify.md
 test_plugin_commands_never_enter_builtin_registry	docs/verify/plugin.verify.md
+test_plugin_disable_hides_menus_and_falls_back_theme	docs/verify/ui.verify.md
 test_plugin_lifecycle_rejects_illegal_transition	docs/verify/plugin.verify.md
 test_plugin_loader_absent_ui_is_backwards_compatible	docs/verify/plugin.verify.md
 test_plugin_loader_rejects_invalid_theme_json	docs/verify/plugin.verify.md
@@ -215,7 +218,9 @@ test_plugin_manifest_rejects_missing_field	docs/verify/plugin.verify.md
 test_plugin_manifest_rejects_non_declarative_when	docs/verify/plugin.verify.md
 test_plugin_manifest_rejects_unknown_permission	docs/verify/plugin.verify.md
 test_plugin_manifest_rejects_unknown_runtime	docs/verify/plugin.verify.md
+test_plugin_menus_rendered	docs/verify/ui.verify.md
 test_plugin_permission_denied_without_grant	docs/verify/plugin.verify.md
+test_plugin_reload_discovers_new_plugin	docs/verify/ui.verify.md
 test_plugin_skeleton_boots_under_both_backends	docs/verify/plugin.verify.md
 test_plugin_store_install_list_remove_roundtrip	docs/verify/plugin.verify.md
 test_plugin_store_rejects_invalid_bundle	docs/verify/plugin.verify.md
@@ -257,12 +262,15 @@ test_render_bookmarks_plan	docs/verify/render.verify.md
 test_render_font_embed_required	docs/verify/render.verify.md
 test_render_pdf_text_searchable	docs/verify/render.verify.md
 test_render_rejects_unrenderable_page_items	docs/verify/render.verify.md
+test_render_rule_items_are_drawn	docs/verify/render.verify.md
 test_retreat_budget_exhaustion_hard_cuts	docs/verify/page.verify.md
 test_retreat_rollback_preserves_content	docs/verify/page.verify.md
 test_reverse_selection_text_order	docs/verify/edit.verify.md
 test_robust_canonical_length_bounds	docs/verify/doc.verify.md
 test_robust_canonical_random_input_never_panics	docs/verify/doc.verify.md
 test_robust_version_gate	docs/verify/doc.verify.md
+test_rule_items_do_not_change_text_layer	docs/verify/render.verify.md
+test_rule_outside_content_box_does_not_panic	docs/verify/render.verify.md
 test_run_split_mixed	docs/verify/font.verify.md
 test_sample_layout_identical_to_pre_change	docs/verify/typeset.verify.md
 test_selection_rects_cover_exactly	docs/verify/edit.verify.md
