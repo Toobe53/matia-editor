@@ -64,6 +64,18 @@ integrator 已用 `grep -rn 'fn save\|file.save' crates/` 复核确认：
 
 **结论修正**：v1 仍不可交付，且阻塞榜首从“插件运行时”变为 **V-5 保存闭环**。
 
+## 1.6 v1 验收材料（2026-12-14 就绪）
+
+- **21 页验收文档** `bench/v1-acceptance/`：只含已支持特性（标题/编号、段落、三线表跨页表头、图+图题、
+  表题、TOC、FigureList、脚注+分隔线、CrossRef、PageNumber、页眉页脚），`verify.sh` **40 项产物断言全过**：
+  页数 21、PDF 840284B（单页 40013B）、三格式成功、**文本层一致率 100.0000%**（pdftotext + mutool 交叉）、
+  D-20 口径 page-layout 3 / export-pdf 5 ms/页、确定性 sha 不变。
+- **macOS `.app` 打包**：`scripts/build-macos-app.sh` 产 49MB arm64 未签名包，包内 `--smoke-test` 与
+  LaunchServices `open -W -n out/Matia.app` 均 PASS；`docs/dev/manual-acceptance.md` 10 条人工验收清单。
+- **还差"人"做的两件事**：① 真机执行 10 条人工清单（IME/选区/翻页/导出/插件/崩溃恢复/五语言）；
+  ② 决定是否签名/公证与图标/通用二进制（打包收尾，R-57）。
+- 已知 UI 缺陷（本批发现，未改）：状态栏"页码 1/y"不随翻页更新（R-57①）。
+
 ## 2. 剩余缺口（按阻塞程度）
 
 ### 2.1 阻塞 v1 的（必须做）

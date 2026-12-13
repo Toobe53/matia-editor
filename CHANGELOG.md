@@ -5,6 +5,28 @@
 ## [Unreleased]
 
 ### Added
+- **R-55 integrate.sh batch 善后（2026-12-14）**：batch 落地时若 main 在集成期间被并发推进 →
+  **fail-closed**（main 不被本批推进），整批已验证结果在移除临时树**前**钉到
+  `refs/matia/batch-final/<时间>`，错误提示给出可执行善后（重跑批或 `git merge <ref>` + 清理 ref），
+  不再误导 `--ff-only`；gates 红时建议"按 land 收据二分/拆批"；低磁盘清理列出被删目录与阈值。
+  证据：单候选 selftest 4/4、batch selftest **5/5**（新增"main 前进"场景：真实推进 main、断言候选未进
+  main、rescue ref 含全部候选、提示的 merge 实际执行成功）。
+- **v1 验收文档（外部审查 P1④，2026-12-14）**：`bench/v1-acceptance/` ——21 页中文教材章节
+  （TOC/FigureList/10 标题/101 段/3 表含跨页表头/14 图+图题/3 表题/3 脚注含分隔线/9 处 CrossRef/
+  PageNumber/页眉页脚），`make_book.py` 确定性生成 `.mta`，`verify.sh` **40 项产物断言全过**：
+  页数 21≥20、PDF 840284B（单页 40013B<120000）、三格式成功、**文本层一致率 100.0000%**
+  （正文 13405 + 表格 3986 字符；pdftotext 与 mutool 交叉）、页眉页脚开关不改页数/字形、
+  D-20 口径 page-layout 3 / export-pdf 5 ms/页；`book.mta` 与 PDF 重跑逐字节相同。
+  已知限制：`matia build` 只导 PDF（SVG/HTML 由 `export3` 同 core 入口导出）、dev 下 14 张大图使
+  export-pdf 内部 ~137ms/页（非 D-20 口径，release 未验）、`features_required` 目前只登记 table。
+- **macOS 打包 + 人工验收清单（外部审查 P0③，2026-12-14）**：`scripts/build-macos-app.sh`
+  （`--check-only` 体检 + release 构建 + 组装 `out/Matia.app`：Info.plist 合法、字体进 Resources、
+  启动器 wrapper 处理 cwd 隔离/参数转发/绝对字体；49MB arm64、未签名、幂等组装、二次运行 0.28s）；
+  实测 `.app` 内 `--smoke-test` **SMOKE PASS**、`open -W -n out/Matia.app --args --smoke-test` 也通过
+  （LaunchServices 双击链路）。`docs/dev/manual-acceptance.md`：**10 条人工验收清单**（A1–A10，
+  含打印预览明确"不支持"、"插件运行时未接入"提示、崩溃恢复四分支、五语言限制）。
+  遗留：无图标/单架构/未注册 .mta 关联；**发现既有 UI 缺陷——状态栏"页码 1/y"不随翻页更新**
+  （已记录，未改 src，R-57）。
 - **R-53 layout 第三步拆分（纯移动，2026-12-14）**：`layout/mod.rs` 2204 → **885** 行，新增
   `layout/{flows,toc,entries}.rs`（858/69/451）。多重集审计：删除的 1295 条非空行全部在新文件出现
   （披露的 3 处调用点改 `flows_styled_with_resources`、2 个 generated 结构体 `pub(super)`、可见性标注）；

@@ -222,6 +222,10 @@ grep -rn 'test_contract_block_height_and_page_fields' crates/        # → 0 命
 | **T-101**（R-53） | layout 第三步拆分：flows/toc/entries（纯移动） | `layout/mod.rs` + 新 3 文件 · api-surface 路径迁移（批准例外） | R-53 | 1 | 多重集 1295 行全出现；三 sha 不变；R8 新增 0 | — | **已完成（`59b7717`，经 `9c73ca3` 进 main）**；mod.rs 余 885 行 |
 | **T-102**（R-54） | 诊断收尾：菜单占位隐藏 + recent_diagnostics 登记 API + 缓存标注断言 | `desktop/{app,engine}.rs` · api-surface 追加 2 行（批准例外） | R-54 | 3 | desktop 97 passed；smoke PASS | — | **已完成（`6897f8a`，经 `96979cd` 进 main）** |
 | **T-103**（R-52 收尾） | integrate.sh batch 模式（每候选 land + 一次 gates）+ 持久 target/integ | `scripts/integrate.sh` | R-52 | 3 | selftest 4/4 + batch selftest 4/4（land×3/gates×1/红退回/哨兵保留） | — | **已完成（`5867230`，经 `d95a77e` 进 main）**；main 前进场景善后文案待修 |
+| **T-104**（R-55） | integrate.sh batch 善后：main 前进 fail-closed+rescue ref+可执行提示、gates 红建议拆批、清理提示 | `scripts/integrate.sh` | R-55 | 2 | selftest 4/4 + batch 5/5（含真实 main 前进场景） | — | **已完成（`26aa9ac`，经 `ab4dcc0` 进 main）** |
+| **T-105**（v1 验收材料） | 21 页验收文档 + 40 项产物断言（文本层 100%/页数/单页字节/D-20） | `bench/v1-acceptance/**`（新） | — | 10 | verify.sh 40/40 PASS；确定性 sha | — | **已完成（`326be4a`，经 `1a95985` 进 main；verifier 5 处口径已修 `8823521`）** |
+| **T-106**（打包/手验） | macOS .app 打包脚本（--check-only/真构建/启动器）+ 10 条人工验收清单 | `scripts/build-macos-app.sh` · `docs/dev/manual-acceptance.md` | — | 2 | check-only+真构建 smoke/LaunchServices PASS | — | **已完成（`e1ef7b1`，经 `547b0e9` 进 main）** |
+
 
 
 
