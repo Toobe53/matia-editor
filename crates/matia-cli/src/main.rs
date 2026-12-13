@@ -15,6 +15,7 @@ fn main() -> ExitCode {
     match args.first().map(|s| s.as_str()) {
         Some("build") => cmd_build(&args[1..]),
         Some("dump-doc") => cmd_dump_doc(&args[1..]),
+        Some("save") => cmd_save(&args[1..]),
         Some("verify") => cmd_verify(&args[1..]),
         Some("bench-check") => cmd_bench_check(&args[1..]),
         Some("lines") => cmd_lines(&args[1..]),
@@ -39,6 +40,9 @@ fn print_help() {
     println!("用法：");
     println!("  matia build <book.mta> -o <out.pdf> [--headers]  导出 PDF（--headers 加页眉页脚）");
     println!("  matia dump-doc <book.mta> -o <out.txt>    导出规范化文档（供三端比对/合规检查）");
+    println!(
+        "  matia save <book.mta> [-o <out.mta>]     写回 .mta（省略 -o = 原地保存，原子替换）"
+    );
     println!("  matia verify <doc.canonical|doc.mta> --check all|rules [--strict]  合规检查");
     println!("  matia bench-check [measurements.env]      性能绝对阈值门（G8）");
     println!("  matia lines <text.txt> --width <pt> --em <pt>  查看断行结果（KP）");
@@ -300,6 +304,101 @@ fn cmd_dump_doc(args: &[String]) -> ExitCode {
     }
     println!("已导出规范化文档 {output}（{} 字节）", content.len());
     ExitCode::SUCCESS
+}
+
+/// `matia save <in.mta> [-o <out.mta>]`：读入 → 语义树 + manifest + 附属条目透传 → 原子写回。
+///
+/// 省略 `-o` = **原地保存**（同目录临时文件 → rename，原文件要么完整、要么被整体替换）。
+/// 保存闭环的实现在 core（`matia_core::mtafile::save_book`），CLI 只做参数/报告：
+/// 容器解码、manifest 与 `resources/**` 的逐字节透传、原子写盘都是同一份代码。
+fn cmd_save(args: &[String]) -> ExitCode {
+    let mut input = None;
+    let mut output = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--output" => {
+                output = args.get(i + 1).cloned();
+                if output.is_none() {
+                    eprintln!("用法：matia save <book.mta> [-o <out.mta>]");
+                    return ExitCode::from(2);
+                }
+                i += 2;
+            }
+            other => {
+                if input.is_none() {
+                    input = Some(other.to_string());
+                }
+                i += 1;
+            }
+        }
+    }
+    let Some(input) = input else {
+        eprintln!("用法：matia save <book.mta> [-o <out.mta>]");
+        return ExitCode::from(2);
+    };
+    // 省略 -o = 原地保存（同一路径：core 用同目录临时文件 + rename 原子替换）。
+    let output = output.unwrap_or_else(|| input.clone());
+
+    let bytes = match std::fs::read(&input) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("MT-1002 无法读取 {input}：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let archive = match matia_core::container::MtaArchive::open(&bytes) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(manifest) = archive.manifest() else {
+        eprintln!("MT-1004 容器缺少 manifest.json，无法保存（拒绝生成假 manifest）");
+        return ExitCode::FAILURE;
+    };
+    let Some(canonical) = archive.canonical() else {
+        eprintln!("MT-1004 容器缺少 content.canonical，无法保存");
+        return ExitCode::FAILURE;
+    };
+    let tree = match matia_core::doc::Tree::from_canonical_bytes(canonical) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // 附属条目（content.json / resources/** / meta/** / 未知条目）逐字节透传：
+    // 保存不得把"打开时不存在于内存"的条目悄悄丢掉。
+    let extras = match matia_core::mtafile::passthrough_entries(&bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match matia_core::mtafile::save_book(
+        std::path::Path::new(&output),
+        &tree,
+        Some(manifest),
+        &extras,
+    ) {
+        Ok(report) => {
+            for diagnostic in &report.diagnostics {
+                eprintln!("警告：{diagnostic}");
+            }
+            println!(
+                "已保存 {output}（{} 条 / {} 字节）",
+                report.entries, report.bytes
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn cmd_verify(args: &[String]) -> ExitCode {

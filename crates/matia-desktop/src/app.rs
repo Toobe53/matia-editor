@@ -419,6 +419,16 @@ pub(crate) struct MatiaApp {
     draft_ui: DraftUi,
     /// 一行提示（导出成功/失败、MT 错误码都在这里）
     note: Option<String>,
+    /// 文档是否有**未保存改动**（V-5 保存闭环的脏状态真值）。
+    ///
+    /// 置位：`edit_frame` 的编辑成功一帧（文档内容真的变了）；清除：保存成功、打开文档。
+    /// 窗口标题星号、状态栏"未保存"、保存失败后"脏状态保留"都只读它——不另算第二套判据。
+    dirty: bool,
+    /// 另存为对话框里的路径（`Some` = 对话框显示中；无 rfd 依赖，最小实现见
+    /// [`MatiaApp::save_window`]）。
+    save_dialog: Option<String>,
+    /// 最近一次实际发到窗口的标题（变了才发 `ViewportCommand::Title`，不每帧发命令）
+    last_window_title: Option<String>,
     /// 六个区域本轮是否都处理到了（折叠态也算"处理"；可见性见 `regions_visible`）
     regions_drawn: [bool; 6],
     /// 主题（12 token；窗口 chrome 与光标/选区叠层的唯一颜色来源）
@@ -506,6 +516,9 @@ impl MatiaApp {
             open_dialog: None,
             draft_ui,
             note: None,
+            dirty: false,
+            save_dialog: None,
+            last_window_title: None,
             regions_drawn: [false; 6],
             theme: Theme::for_kind(ui_config.theme),
             applied_theme: None,
@@ -803,6 +816,90 @@ impl MatiaApp {
         self.dispatch.export = self.dispatch.export.saturating_add(1);
         if !self.record_only_actions {
             self.export_default();
+        }
+    }
+
+    /// `file.save`（Ctrl/Cmd+S）：保存到当前文档路径；没有可写路径（内存文档）时退化为另存为。
+    fn dispatch_save(&mut self) {
+        let path = self.engine.doc_path().to_string();
+        if path.is_empty() || path.starts_with("mem://") {
+            self.dispatch_save_as();
+            return;
+        }
+        let _ = self.save_to(std::path::Path::new(&path));
+    }
+
+    /// `file.save_as`：打开壳内"另存为"路径输入框（无新依赖；见 [`MatiaApp::save_window`]）。
+    ///
+    /// 默认路径 = 当前文档同目录的 `<原名>-另存为.mta`；内存文档落到 `out/未命名.mta`。
+    fn dispatch_save_as(&mut self) {
+        let current = self.engine.doc_path();
+        let suggested = if current.is_empty() || current.starts_with("mem://") {
+            std::path::PathBuf::from("out").join("未命名.mta")
+        } else {
+            let path = std::path::Path::new(current);
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "未命名".to_string());
+            let name = format!("{stem}-另存为.mta");
+            match path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
+                _ => std::path::PathBuf::from(name),
+            }
+        };
+        self.save_dialog = Some(suggested.to_string_lossy().to_string());
+    }
+
+    /// 当前是否有**未保存改动**（窗口标题星号与状态栏"未保存"的唯一真值）。
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// 窗口标题：脏 = `*<书名> - Matia`；干净 = `<书名> - Matia`。
+    ///
+    /// 书名取 manifest 的 title；无标题文档显示短名"未命名"（占位名不冒充书名，
+    /// 与页眉页脚口径一致）。
+    pub(crate) fn window_title(&self) -> String {
+        let title = self.engine.doc().title.as_str();
+        let title = if title == crate::mtafile::UNTITLED {
+            "未命名"
+        } else {
+            title
+        };
+        if self.is_dirty() {
+            format!("*{title} - {APP_TITLE}")
+        } else {
+            format!("{title} - {APP_TITLE}")
+        }
+    }
+
+    /// 保存当前文档到 `path`（Ctrl/Cmd+S、另存为、无头测试共用的**唯一落点**）。
+    ///
+    /// - 成功：清脏 + 状态栏 `已保存 <路径>（N 条 / M 字节）`；
+    /// - 失败：状态栏原样显示 `MT-xxxx`，**脏状态保留**（改动还在内存里）、原文件不变
+    ///   （原子写保证：core 的临时文件→rename 在失败时清理 tmp）。
+    pub(crate) fn save_to(&mut self, path: &std::path::Path) -> Result<usize, String> {
+        match self.engine.save_to(path) {
+            Ok(report) => {
+                self.dirty = false;
+                let mut note = format!(
+                    "已保存 {}（{} 条 / {} 字节）",
+                    path.display(),
+                    report.entries,
+                    report.bytes
+                );
+                for diagnostic in &report.diagnostics {
+                    note.push_str("；警告：");
+                    note.push_str(diagnostic);
+                }
+                self.note = Some(note);
+                Ok(report.bytes)
+            }
+            Err(e) => {
+                self.note = Some(e.clone());
+                Err(e)
+            }
         }
     }
 
@@ -1215,40 +1312,51 @@ impl MatiaApp {
     /// Ctrl/Cmd+Shift+P 开/关命令面板、Esc 关闭、↑/↓ 移动高亮、Enter 执行；
     /// Ctrl/Cmd+B 侧栏、Ctrl/Cmd+J 底部面板。
     fn handle_shortcuts(&mut self, ui: &egui::Ui) {
-        let (open_palette, close_palette, up, down, enter, sidebar, bottom) = ui.input(|i| {
-            let key = |k: egui::Key| i.key_pressed(k);
-            (
-                // 判定函数只认 `events` 里的 Key（修饰键语义完整），不另写一套组合键逻辑。
-                i.events.iter().any(|event| match event {
-                    egui::Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } => palette::is_open_shortcut(*key, modifiers),
-                    _ => false,
-                }),
-                i.events.iter().any(|event| match event {
-                    egui::Event::Key {
-                        key, pressed: true, ..
-                    } => palette::is_close_shortcut(*key),
-                    _ => false,
-                }),
-                key(egui::Key::ArrowUp),
-                key(egui::Key::ArrowDown),
-                key(egui::Key::Enter),
-                // Ctrl/Cmd+B / Ctrl/Cmd+J：`command` 在 macOS 上是 ⌘、其它平台是 Ctrl；
-                // 再兼容显式 Ctrl（spec 写的是"Ctrl+B"，两类按键都接受，避免平台差异）。
-                key(egui::Key::B)
-                    && (i.modifiers.command || i.modifiers.ctrl)
-                    && !i.modifiers.shift
-                    && !i.modifiers.alt,
-                key(egui::Key::J)
-                    && (i.modifiers.command || i.modifiers.ctrl)
-                    && !i.modifiers.shift
-                    && !i.modifiers.alt,
-            )
-        });
+        let (open_palette, close_palette, up, down, enter, sidebar, bottom, save, save_as) = ui
+            .input(|i| {
+                let key = |k: egui::Key| i.key_pressed(k);
+                (
+                    // 判定函数只认 `events` 里的 Key（修饰键语义完整），不另写一套组合键逻辑。
+                    i.events.iter().any(|event| match event {
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } => palette::is_open_shortcut(*key, modifiers),
+                        _ => false,
+                    }),
+                    i.events.iter().any(|event| match event {
+                        egui::Event::Key {
+                            key, pressed: true, ..
+                        } => palette::is_close_shortcut(*key),
+                        _ => false,
+                    }),
+                    key(egui::Key::ArrowUp),
+                    key(egui::Key::ArrowDown),
+                    key(egui::Key::Enter),
+                    // Ctrl/Cmd+B / Ctrl/Cmd+J：`command` 在 macOS 上是 ⌘、其它平台是 Ctrl；
+                    // 再兼容显式 Ctrl（spec 写的是"Ctrl+B"，两类按键都接受，避免平台差异）。
+                    key(egui::Key::B)
+                        && (i.modifiers.command || i.modifiers.ctrl)
+                        && !i.modifiers.shift
+                        && !i.modifiers.alt,
+                    key(egui::Key::J)
+                        && (i.modifiers.command || i.modifiers.ctrl)
+                        && !i.modifiers.shift
+                        && !i.modifiers.alt,
+                    // V-5 保存闭环：Ctrl/Cmd+S = `file.save`；Ctrl/Cmd+Shift+S = `file.save_as`。
+                    // `command` 覆盖 macOS ⌘ 与其它平台 Ctrl；同时兼容显式 Ctrl（同 B/J 口径）。
+                    key(egui::Key::S)
+                        && (i.modifiers.command || i.modifiers.ctrl)
+                        && !i.modifiers.shift
+                        && !i.modifiers.alt,
+                    key(egui::Key::S)
+                        && (i.modifiers.command || i.modifiers.ctrl)
+                        && i.modifiers.shift
+                        && !i.modifiers.alt,
+                )
+            });
         if open_palette {
             if self.palette.is_open() {
                 self.close_command_palette();
@@ -1261,6 +1369,14 @@ impl MatiaApp {
         }
         if bottom {
             self.toggle_bottom_panel();
+        }
+        // 保存快捷键与命令面板互斥（面板打开时 S 是输入字符，不是命令）。
+        if !self.palette.is_open() {
+            if save {
+                self.dispatch_save();
+            } else if save_as {
+                self.dispatch_save_as();
+            }
         }
         if self.palette.is_open() {
             let lang = self.lang;
@@ -1364,8 +1480,15 @@ impl MatiaApp {
         } else {
             ""
         };
+        // V-5 脏状态：未保存时状态栏明确标出（与窗口标题的 `*` 同一真值）；
+        // 干净文档这段是空串 → 既有状态栏文本逐字节不变（冒烟断言的对象不变）。
+        let unsaved = if self.is_dirty() {
+            " · 未保存（Ctrl/Cmd+S 保存）"
+        } else {
+            ""
+        };
         format!(
-            "第 {shown}/{pages} 页 · {} · 缩放 {:.0}%{paint}{furniture}",
+            "第 {shown}/{pages} 页 · {} · 缩放 {:.0}%{paint}{furniture}{unsaved}",
             self.engine.status_text(),
             self.zoom * 100.0
         )
@@ -1417,6 +1540,8 @@ impl MatiaApp {
                 // 新文档 = 新的 Tree：DocMap 与插入点必须重建（光标不能沿用旧文档的节点）
                 self.reset_edit_state();
                 self.open_dialog = None;
+                // V-5：打开新文档 = 内存内容与磁盘一致，脏状态清零。
+                self.dirty = false;
                 self.note = Some(match headers_error {
                     Some(error) => format!("已打开 {path}；页眉页脚启用失败：{error}"),
                     None => format!("已打开 {path}"),
@@ -1476,6 +1601,9 @@ impl MatiaApp {
         self.canvas_panel(ui);
         self.command_palette(ui);
         self.open_window(ui);
+        self.save_window(ui);
+        // V-5：脏状态变化 → 窗口标题（`*书名 - Matia`）同步；只在变化时发命令。
+        self.sync_window_title(ui);
     }
 
     // ---------------------------------------------------------------- 区域 0：菜单栏
@@ -1591,6 +1719,15 @@ impl MatiaApp {
         if group == "file" {
             if ui.button(t(self.lang, "file.open")).clicked() {
                 self.dispatch_activity(ActivityButton::Open);
+            }
+            // V-5 保存闭环：Ctrl/Cmd+S 与 Ctrl/Cmd+Shift+S 的菜单入口。
+            // `file.save_as` 没有 i18n 键（i18n 表不在本任务写域），硬编码中文——
+            // 与 R4 面板"重新排版/重置"同口径；补齐五语后改成 `t()`。
+            if ui.button(t(self.lang, "file.save")).clicked() {
+                self.dispatch_save();
+            }
+            if ui.button("另存为…").clicked() {
+                self.dispatch_save_as();
             }
             if ui.button(t(self.lang, "file.export.pdf")).clicked() {
                 self.dispatch_activity(ActivityButton::Export);
@@ -2321,6 +2458,8 @@ impl MatiaApp {
         //      没有（未知来源）→ `relayout`（全量兜底，永远可用）
         let tree = editor.tree().clone();
         self.engine.set_tree(tree);
+        // V-5 脏状态：文档内容确实变了（不管重排是否成功——树变了就是"未保存"）。
+        self.dirty = true;
         let reflow = match dirty {
             Some(dirty) => self.engine.relayout_dirty(&dirty),
             None => self.engine.relayout(),
@@ -2570,6 +2709,60 @@ impl MatiaApp {
         } else {
             self.open_dialog = Some(path);
         }
+    }
+
+    /// 「另存为」对话框：**最小实现**——壳内路径输入框（与「打开」同款控件）。
+    ///
+    /// 取舍：生产级"另存为"该用系统文件对话框（rfd / 平台原生 API），但本仓
+    /// **不引新依赖**（任务硬规则），且"打开"在 v0 已经用同一种壳内路径框。
+    /// 所以这里与既有交互保持一致：输入路径 → 保存。无头测试不经过 UI，直接调
+    /// [`MatiaApp::save_to`]（保存落点与 Ctrl/Cmd+S 完全相同）。
+    fn save_window(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let Some(mut path) = self.save_dialog.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut confirm = false;
+        egui::Window::new("另存为 .mta")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(&ctx, |ui| {
+                ui.label("保存路径（相对仓根或绝对路径）：");
+                ui.add(egui::TextEdit::singleline(&mut path).desired_width(420.0));
+                ui.horizontal(|ui| {
+                    if ui.button("保存").clicked() {
+                        confirm = true;
+                    }
+                    if ui.button("取消").clicked() {
+                        self.save_dialog = None;
+                    }
+                });
+            });
+        if confirm {
+            self.save_dialog = None;
+            let _ = self.save_to(std::path::Path::new(&path));
+        } else if !open {
+            self.save_dialog = None;
+        } else {
+            self.save_dialog = Some(path);
+        }
+    }
+
+    /// 把当前窗口标题（含 `*` 脏标记）同步到真实窗口；**只在变化时**发命令。
+    ///
+    /// 无头路径（测试/冒烟）里 `ViewportCommand` 只是被 egui 收下，无副作用；
+    /// 有头路径下一帧 winit 改标题。标题文案由 [`MatiaApp::window_title`] 唯一决定。
+    fn sync_window_title(&mut self, ui: &egui::Ui) {
+        let title = self.window_title();
+        if self.last_window_title.as_deref() == Some(title.as_str()) {
+            return;
+        }
+        self.last_window_title = Some(title.clone());
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::Title(title));
     }
 }
 
@@ -3920,6 +4113,8 @@ mod tests {
                 path: doc.to_string_lossy().to_string(),
                 title: "B1 压力书".to_string(),
                 tree,
+                manifest: Vec::new(),
+                passthrough: Vec::new(),
             },
             font_bytes,
             font.to_string_lossy().to_string(),
@@ -5780,6 +5975,217 @@ when = "export.format == \"html\""
             app.status_note(),
             Some(format!("已打开 {}", doc.display())),
             "正常文档的 note 不得残留旧诊断"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// V-5 保存闭环的桌面无头夹具：聚焦画布 + IME 上屏一个字（文档真的变了）。
+    fn focus_and_type_one_char(
+        app: &mut MatiaApp,
+        ctx: &egui::Context,
+        painter: &mut crate::headless::FramePainter,
+    ) {
+        // 预热一帧：建画布纹理（无事件）。
+        run_frame(ctx, app, painter, Vec::new());
+        let pos = egui::pos2(640.0, 400.0);
+        run_frame(
+            ctx,
+            app,
+            painter,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(
+            ctx,
+            app,
+            painter,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        // 上屏：Preedit → Commit（走 app 的编辑 → set_tree → 重排真实路径）。
+        run_frame(
+            ctx,
+            app,
+            painter,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Preedit("ni".into())),
+                egui::Event::Ime(egui::ImeEvent::Commit("你".into())),
+            ],
+        );
+    }
+
+    /// **V-5 桌面保存闭环**：编辑 → 脏（标题 `*` / 状态栏未保存）→ 保存 → 清脏 →
+    /// 重开内容一致（语义树逐字段 + canonical 逐字节 + manifest 标题保留）。
+    #[test]
+    fn test_save_clears_dirty_and_reopens_identical() {
+        let Some((mut app, ctx, mut painter)) = open_sample() else {
+            return;
+        };
+        let dir = app_test_dir("save-roundtrip");
+        let out = dir.join("saved.mta");
+        let title_before = app.engine().doc().title.clone();
+
+        // 打开即干净：标题无星号、状态栏无"未保存"。
+        assert!(!app.is_dirty(), "刚打开的文档必须是干净态");
+        assert!(
+            !app.window_title().starts_with('*'),
+            "干净文档标题不得有星号：{}",
+            app.window_title()
+        );
+        assert!(
+            app.window_title().contains(&title_before),
+            "窗口标题必须含 manifest 书名：{}",
+            app.window_title()
+        );
+        assert!(
+            !app.status_text().contains("未保存"),
+            "干净文档状态栏不得有未保存：{}",
+            app.status_text()
+        );
+
+        // 编辑一个字 → 必须变脏（标题星号 / 状态栏 / is_dirty 三处同一真值）。
+        focus_and_type_one_char(&mut app, &ctx, &mut painter);
+        let tree_before = app.engine().doc().tree.clone();
+        assert!(app.is_dirty(), "编辑后必须变脏");
+        assert!(
+            app.window_title().starts_with('*'),
+            "脏标题必须带星号：{}",
+            app.window_title()
+        );
+        assert!(
+            app.status_text().contains("未保存"),
+            "脏状态栏必须标未保存：{}",
+            app.status_text()
+        );
+
+        // 保存 → 清脏 + 报告。
+        let bytes = app.save_to(&out).expect("保存必须成功");
+        assert!(bytes > 0, "保存必须报告写出字节数");
+        assert!(!app.is_dirty(), "保存成功必须清脏");
+        assert!(
+            !app.window_title().starts_with('*'),
+            "保存后标题必须去星号：{}",
+            app.window_title()
+        );
+        let note = app.status_note().expect("保存成功必须有状态栏 note");
+        assert!(
+            note.contains("已保存") && note.contains("条 /") && note.contains("字节"),
+            "状态栏必须报告 `已保存 …（N 条 / M 字节）`：{note}"
+        );
+        assert_eq!(
+            app.engine().doc_path(),
+            out.to_string_lossy().as_ref(),
+            "保存成功后文档路径必须指向新文件"
+        );
+
+        // 重开文件：内容一致（容器 canonical == 编辑后的树 == 重开后的树）。
+        let saved = std::fs::read(&out).expect("读保存结果");
+        let archive = matia_core::container::MtaArchive::open(&saved).expect("保存结果必须能打开");
+        assert_eq!(
+            archive.canonical(),
+            Some(tree_before.to_canonical().as_bytes()),
+            "容器里的 canonical 必须等于编辑后的语义树序列化"
+        );
+        let reopened = crate::open_document(&out.to_string_lossy(), Some(app.font_path.as_str()))
+            .expect("保存结果必须能重新打开");
+        assert_eq!(
+            reopened.doc().tree,
+            tree_before,
+            "重开后语义树必须逐字段相等"
+        );
+        assert_eq!(
+            reopened.doc().tree.to_canonical(),
+            tree_before.to_canonical(),
+            "重开后 canonical 必须逐字节相等"
+        );
+        assert_eq!(
+            reopened.doc().title,
+            title_before,
+            "重开后 manifest 标题必须保留"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **V-5 保存失败**：脏状态保留、状态栏显示 `MT-xxxx`、原文件字节不变、无 tmp 残留。
+    ///
+    /// 两种注入：① 父路径是文件（确定性，不依赖权限）；② 只读目录（真实不可写目标，
+    /// 根用户下跳过并说明）。
+    #[test]
+    fn test_save_failure_keeps_dirty_and_original() {
+        let Some((mut app, ctx, mut painter)) = open_sample() else {
+            return;
+        };
+        let dir = app_test_dir("save-failure");
+        // 把样张复制到临时目录：失败注入不能改仓库里的样张。
+        let target = dir.join("doc.mta");
+        let original = std::fs::read(repo_path("bench/a10-minimal/book.mta")).expect("读样张");
+        std::fs::write(&target, &original).expect("写临时样张");
+        app.open_path(&target.to_string_lossy());
+        assert!(!app.is_dirty(), "打开复制的样张后应是干净态");
+        focus_and_type_one_char(&mut app, &ctx, &mut painter);
+        assert!(app.is_dirty(), "编辑后必须变脏");
+
+        // ① 确定性失败：目标路径的父路径是文件。
+        let err = app
+            .save_to(&target.join("sub.mta"))
+            .expect_err("父路径是文件时必须失败");
+        assert!(err.contains("MT-4002"), "写失败必须带 MT-4002：{err}");
+        assert!(app.is_dirty(), "保存失败后脏状态必须保留");
+        let note = app.status_note().expect("失败必须有状态栏 note");
+        assert_eq!(note, err, "状态栏必须原样显示保存错误（不吞 MT 码）");
+        assert_eq!(
+            std::fs::read(&target).expect("原文件必须还在"),
+            original,
+            "保存失败后原文件字节必须不变"
+        );
+
+        // ② 只读目录：真实不可写目标（chmod 0555 后建临时文件失败）。
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))
+            .expect("chmod 只读目录");
+        let probe = dir.join(".probe-write");
+        let can_write = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+            .is_ok();
+        if can_write {
+            let _ = std::fs::remove_file(&probe);
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).ok();
+            eprintln!("跳过只读目录断言：当前用户可写 0555 目录（如 root）");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let err = app.save_to(&target).expect_err("只读目录下保存必须失败");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
+            .expect("恢复目录权限");
+        assert!(err.contains("MT-4002"), "只读目录失败必须带 MT-4002：{err}");
+        assert!(app.is_dirty(), "只读目录失败后脏状态必须保留");
+        assert_eq!(
+            std::fs::read(&target).expect("原文件必须还在"),
+            original,
+            "只读目录失败后原文件字节必须不变"
+        );
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .expect("列目录")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["doc.mta".to_string()],
+            "保存失败后不得留临时文件：{names:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

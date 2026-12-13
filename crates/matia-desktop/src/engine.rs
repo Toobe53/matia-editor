@@ -803,6 +803,23 @@ impl ShellEngine {
         &self.doc
     }
 
+    /// 当前文档路径（Ctrl/Cmd+S 的默认保存目标；另存为后跟着更新）
+    pub(crate) fn doc_path(&self) -> &str {
+        &self.doc.path
+    }
+
+    /// 把**当前语义树 + 打开时保留的原始条目**原子写回 `path`（V-5 保存闭环）。
+    ///
+    /// 实现在 [`crate::mtafile::save`] → `matia_core::mtafile::save_book`：
+    /// 同目录临时文件 → fsync → rename → fsync 目录；失败时原文件不变。
+    /// 成功后 `doc.path` 更新为 `path`（另存为后继续保存写新文件）。
+    pub(crate) fn save_to(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Result<matia_core::mtafile::SaveReport, String> {
+        crate::mtafile::save(&mut self.doc, path)
+    }
+
     /// 排版结果
     pub(crate) fn res(&self) -> &LayoutResult {
         &self.res
@@ -1053,6 +1070,8 @@ mod tests {
                     }],
                     format_version: matia_core::doc::SUPPORTED_FORMAT,
                 },
+                manifest: Vec::new(),
+                passthrough: Vec::new(),
             },
             resources: ResourceMap::new(),
             headers: false,
@@ -1129,6 +1148,8 @@ mod tests {
             path: "mem://incremental".into(),
             title: "incremental".into(),
             tree: tree.clone(),
+            manifest: Vec::new(),
+            passthrough: Vec::new(),
         };
         let font_for_check = font_bytes.clone();
         let mut engine = ShellEngine::new(doc, font_bytes, "FONT.otf".into()).expect("首次排版");
@@ -1224,6 +1245,8 @@ mod tests {
                 path: "mem://x".into(),
                 title: "t".into(),
                 tree,
+                manifest: Vec::new(),
+                passthrough: Vec::new(),
             },
             resources: ResourceMap::new(),
             headers: false,
@@ -1427,6 +1450,8 @@ mod tests {
             path: "mem://engine-figure".into(),
             title: "engine-figure".into(),
             tree,
+            manifest: Vec::new(),
+            passthrough: Vec::new(),
         }
     }
 

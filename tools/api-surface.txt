@@ -15,8 +15,8 @@
 # 注意：从本表消失（降级 pub(crate)/删除）不算红，只打提示——因为 §32 R1 的收窄
 #       工作（docs/dev/api-narrowing-plan.md S2–S8）正在把 pub fn 一批批降级。
 #
-# 条目数：408（其中契约 51，非契约 357）
-# 按 crate：matia-cli 3 / matia-core 237 / matia-desktop 66 / matia-ffi 14 / matia-i18n 2 / matia-plugin 42 / matia-presenter 28
+# 条目数：416（其中契约 51，非契约 365）
+# 按 crate：matia-cli 3 / matia-core 240 / matia-desktop 71 / matia-ffi 14 / matia-i18n 2 / matia-plugin 42 / matia-presenter 28
 matia-cli/pdfwrite.rs	one_page_pdf	非契约
 matia-cli/pdfwrite.rs	sanitize_ascii	非契约
 matia-cli/zipread.rs	read_entry	非契约
@@ -46,6 +46,7 @@ matia-core/compute/select.rs	select	非契约
 matia-core/compute/sort.rs	sort_by	非契约
 matia-core/container.rs	canonical	非契约
 matia-core/container.rs	content_json	非契约
+matia-core/container.rs	encode	非契约
 matia-core/container.rs	entries	非契约
 matia-core/container.rs	manifest	非契约
 matia-core/container.rs	open	非契约
@@ -221,6 +222,8 @@ matia-core/line/mod.rs	last_char	非契约
 matia-core/line/mod.rs	tokenize_items	非契约
 matia-core/line/mod.rs	tokenize_items_shaped	非契约
 matia-core/migrate.rs	v3_to_v4	非契约
+matia-core/mtafile.rs	passthrough_entries	非契约
+matia-core/mtafile.rs	save_book	非契约
 matia-core/outline.rs	advance	契约
 matia-core/outline.rs	glyph_for	契约
 matia-core/outline.rs	glyph_path	契约
@@ -337,12 +340,15 @@ matia-core/verify/mod.rs	rule_ref_order	非契约
 matia-desktop/app.rs	draw	非契约
 matia-desktop/app.rs	engine	非契约
 matia-desktop/app.rs	export_to	非契约
+matia-desktop/app.rs	is_dirty	非契约
 matia-desktop/app.rs	install_context	非契约
 matia-desktop/app.rs	last_ink	非契约
 matia-desktop/app.rs	new	非契约
 matia-desktop/app.rs	regions_drawn	非契约
 matia-desktop/app.rs	request_window_screenshot	非契约
+matia-desktop/app.rs	save_to	非契约
 matia-desktop/app.rs	status_text	非契约
+matia-desktop/app.rs	window_title	非契约
 matia-desktop/app.rs	dispatch_activity	非契约
 matia-desktop/app.rs	execute_palette_selected	非契约
 matia-desktop/app.rs	open_command_palette	非契约
@@ -375,6 +381,7 @@ matia-desktop/engine.rs	dirty_pages	非契约
 matia-desktop/engine.rs	dirty_rect_on_page	非契约
 matia-desktop/engine.rs	diagnostics_summary	非契约
 matia-desktop/engine.rs	doc	非契约
+matia-desktop/engine.rs	doc_path	非契约
 matia-desktop/engine.rs	draft	非契约
 matia-desktop/engine.rs	draft_mut	非契约
 matia-desktop/engine.rs	export_pdf	非契约
@@ -393,6 +400,7 @@ matia-desktop/engine.rs	relayout	非契约
 matia-desktop/engine.rs	relayout_dirty	非契约
 matia-desktop/engine.rs	res	非契约
 matia-desktop/engine.rs	reset_draft	非契约
+matia-desktop/engine.rs	save_to	非契约
 matia-desktop/engine.rs	setup	非契约
 matia-desktop/engine.rs	set_headers	非契约
 matia-desktop/engine.rs	status_text	非契约
@@ -405,7 +413,7 @@ matia-desktop/main.rs	open_document	非契约
 matia-desktop/mtafile.rs	json_string	非契约
 matia-desktop/mtafile.rs	json_string_array	非契约
 matia-desktop/mtafile.rs	open	非契约
-matia-desktop/mtafile.rs	read_entry	非契约
+matia-desktop/mtafile.rs	save	非契约
 matia-desktop/palette.rs	action_for	非契约
 matia-desktop/palette.rs	action	非契约
 matia-desktop/palette.rs	close	非契约

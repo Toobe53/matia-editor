@@ -577,6 +577,173 @@ impl MtaArchive {
     }
 }
 
+// ---------------------------------------------------------------- 编码（写回）
+
+/// 条目数上限（EOCD 的条目计数字段是 u16；ZIP64 不支持，理由同读取侧）。
+const MAX_ENCODED_ENTRIES: usize = u16::MAX as usize;
+
+/// 固定 DOS 时间戳：1980-01-01 00:00（zip 纪元；非零，对第三方 zip 读取器也是合法值）。
+///
+/// 写固定值而不是当前时间是有意的：**同一批条目必须编码出同字节**（确定性输出，
+/// 与 `Tree::to_canonical` 的确定性要求同口径）。容器字节里出现"保存时刻"会让
+/// "同内容不同字节"变成两套真相。
+const DOS_DATE_1980_01_01: u16 = 0x0021;
+
+/// 一个不能编码成合法 zip 的输入（条目数/名字/尺寸超界、重名、空容器）。
+fn unencodable(detail: impl Into<String>) -> MatiaError {
+    MatiaError::new(Code::DocContainerBroken, detail)
+}
+
+/// 把一批条目编码成 `.mta` 容器（zip 风格：**STORE** 存储 + 真实 CRC-32）。
+///
+/// 这是 [`MtaArchive::open`] / [`read_entries`] 的**唯一写侧入口**：写出的字节必须能被
+/// 本模块的读取路径读回，不存在"写一套、读另一套"的第二份容器格式。
+///
+/// # 为什么是 STORE（而不是 DEFLATE）
+///
+/// 读取侧支持 STORE + DEFLATE，但写侧只写 STORE：
+/// - core 不为保存引入**压缩**依赖：读取侧的 INFLATE 是自研只读实现，用 `flate2`
+///   写压缩会改变整个工作区的依赖图与许可证面（见模块文档的依赖纪律）；
+/// - `.mta` 现存语料全是 STORE（`bench/**/*.mta` 实测），写出 STORE 与既有文件同构；
+/// - STORE 的容器字节 = 条目字节直出，**确定性**与"逐字节相等"的判据都最简单。
+///
+/// # 确定性
+///
+/// 同一批条目（同顺序、同名字、同字节）编码两次必须逐字节相同：时间戳写死为
+/// [`DOS_DATE_1980_01_01`]、无 extra 字段、无注释、无 ZIP64。这是保存 roundtrip
+/// 测试"canonical 逐字节相等"能成立的前提（容器头不得因保存时刻而漂移）。
+///
+/// # 拒绝的输入（`MT-1004`，不 panic、不产出半截容器）
+///
+/// - 空条目列表（`.mta` 至少要有 `manifest.json` 与 `content.canonical`）；
+/// - 条目名重复（读取侧同样拒绝重复条目：同一容器不能有两种内容）；
+/// - 条目名为空、条目数 > 65535、单条名字/数据或总长度超出 zip 的 32 位字段。
+///
+/// # 例
+///
+/// ```
+/// let container = matia_core::container::encode(&[
+///     ("manifest.json", b"{\"format_version\": 3}".as_slice()),
+///     ("content.canonical", b"format_version\t3\n".as_slice()),
+/// ])?;
+/// let archive = matia_core::container::MtaArchive::open(&container)?;
+/// assert_eq!(archive.entries(), vec!["manifest.json", "content.canonical"]);
+/// # Ok::<(), matia_core::error::MatiaError>(())
+/// ```
+pub fn encode(entries: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+    if entries.is_empty() {
+        return Err(unencodable(
+            "拒绝编码空容器（.mta 至少需要 manifest.json 与 content.canonical）",
+        ));
+    }
+    if entries.len() > MAX_ENCODED_ENTRIES {
+        return Err(unencodable(format!(
+            "条目数 {} 超过 zip 上限 {MAX_ENCODED_ENTRIES}（不支持 ZIP64）",
+            entries.len()
+        )));
+    }
+
+    // 先整体校验，再开始写：任何一条不合法都不产出半截容器字节。
+    let mut seen: HashSet<&str> = HashSet::with_capacity(entries.len());
+    // 本地头（30）+ 中央目录头（46）+ EOCD（22）的固定开销，按条目数预检总尺寸。
+    let mut total: usize = 22;
+    for (name, data) in entries {
+        if name.is_empty() {
+            return Err(unencodable("条目名不得为空"));
+        }
+        if name.len() > usize::from(u16::MAX) {
+            return Err(unencodable(format!(
+                "条目名过长（{} 字节 > 65535）",
+                name.len()
+            )));
+        }
+        if data.len() > u32::MAX as usize {
+            return Err(unencodable(format!(
+                "条目 {name} 数据 {} 字节超过 zip 的 32 位尺寸",
+                data.len()
+            )));
+        }
+        if !seen.insert(name) {
+            return Err(unencodable(format!("条目名重复：{name}")));
+        }
+        total = total
+            .checked_add(76)
+            .and_then(|v| v.checked_add(name.len()))
+            .and_then(|v| v.checked_add(data.len()))
+            .ok_or_else(|| unencodable("容器总长度溢出 usize"))?;
+    }
+    if total > u32::MAX as usize {
+        return Err(unencodable(format!(
+            "容器总长度 {total} 字节超过 zip 的 32 位偏移上限（不支持 ZIP64）"
+        )));
+    }
+
+    let mut out: Vec<u8> = Vec::with_capacity(total);
+    let mut central: Vec<u8> = Vec::with_capacity(entries.len() * 46);
+    for (name, data) in entries {
+        let local_off = u32::try_from(out.len())
+            .map_err(|_| unencodable("本地头偏移超过 32 位（不支持 ZIP64）"))?;
+        let size = u32::try_from(data.len())
+            .map_err(|_| unencodable("条目尺寸超过 32 位（不支持 ZIP64）"))?;
+        let name_len = u16::try_from(name.len()).map_err(|_| unencodable("条目名过长"))?;
+        let crc = crc32(data);
+        // bit 11 = 条目名是 UTF-8（非 ASCII 名字必须置位，第三方 zip 读取器才知道怎么解）；
+        // 读取侧不看 flags（条目名一律按 UTF-8 解），这里只为格式正确。
+        let flags: u16 = if name.is_ascii() { 0 } else { 0x0800 };
+
+        // --- 本地文件头 + 数据（STORE：压缩后 == 原始）
+        out.extend_from_slice(&SIG_LOCAL);
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // method = STORE
+        out.extend_from_slice(&0u16.to_le_bytes()); // time
+        out.extend_from_slice(&DOS_DATE_1980_01_01.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes()); // comp size
+        out.extend_from_slice(&size.to_le_bytes()); // uncomp size
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+
+        // --- 中央目录条目
+        central.extend_from_slice(&SIG_CENTRAL);
+        central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        central.extend_from_slice(&flags.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // method = STORE
+        central.extend_from_slice(&0u16.to_le_bytes()); // time
+        central.extend_from_slice(&DOS_DATE_1980_01_01.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        central.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        central.extend_from_slice(&0u16.to_le_bytes()); // disk start
+        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&local_off.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+
+    let cd_off = u32::try_from(out.len())
+        .map_err(|_| unencodable("中央目录偏移超过 32 位（不支持 ZIP64）"))?;
+    let cd_size = u32::try_from(central.len())
+        .map_err(|_| unencodable("中央目录尺寸超过 32 位（不支持 ZIP64）"))?;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&SIG_EOCD);
+    out.extend_from_slice(&0u16.to_le_bytes()); // 当前磁盘号
+    out.extend_from_slice(&0u16.to_le_bytes()); // 中央目录起始磁盘号
+    let count = u16::try_from(entries.len()).map_err(|_| unencodable("条目数超过 16 位"))?;
+    out.extend_from_slice(&count.to_le_bytes()); // 本磁盘条目数
+    out.extend_from_slice(&count.to_le_bytes()); // 总条目数
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_off.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // 注释长度
+    Ok(out)
+}
+
 // ---------------------------------------------------------------- DEFLATE（RFC 1951）
 
 /// 手写 INFLATE：不引依赖（core 的依赖表只有 `skrifa`/`read-fonts`），
@@ -965,5 +1132,118 @@ mod inflate {
             assert_eq!(h.decode(&mut Bits::new(&[0xFF])), None);
             assert_eq!(h.decode(&mut Bits::new(&[])), None, "空输入不许 panic");
         }
+    }
+}
+
+/// 编码器（写侧）的单元判据：确定性、解码互操作、坏输入拒绝。
+///
+/// 集成层的完整保存 roundtrip 在 `tests/save_roundtrip.rs`；这里只钉编码器本身，
+/// 避免"保存层测试绿了，但编码器单独不可用"的假绿。
+#[cfg(test)]
+mod encode_tests {
+    use super::*;
+
+    fn sample_entries() -> Vec<(&'static str, Vec<u8>)> {
+        vec![
+            (
+                MANIFEST_ENTRY,
+                b"{\"format_version\": 3, \"title\": \"x\"}".to_vec(),
+            ),
+            (
+                CANONICAL_ENTRY,
+                b"format_version\t3\ndoc-0001\tDocument\t-\t0\t\n".to_vec(),
+            ),
+            ("resources/figs/one.txt", b"resource-bytes".to_vec()),
+            ("meta/checksums.txt", b"sha256 00\n".to_vec()),
+        ]
+    }
+
+    fn refs<'a>(entries: &'a [(&'static str, Vec<u8>)]) -> Vec<(&'static str, &'a [u8])> {
+        entries.iter().map(|(n, d)| (*n, d.as_slice())).collect()
+    }
+
+    #[test]
+    fn test_encode_roundtrips_through_decoder() {
+        let entries = sample_entries();
+        let container = encode(&refs(&entries)).expect("合法条目必须能编码");
+        // 解码互操作：目录顺序、逐条内容、必需条目都要与编码输入一致。
+        let archive = MtaArchive::open(&container).expect("编码结果必须能 open");
+        assert_eq!(
+            archive.entries(),
+            vec![
+                MANIFEST_ENTRY,
+                CANONICAL_ENTRY,
+                "resources/figs/one.txt",
+                "meta/checksums.txt"
+            ],
+            "条目顺序必须等于编码输入顺序"
+        );
+        assert_eq!(
+            archive.canonical(),
+            Some(b"format_version\t3\ndoc-0001\tDocument\t-\t0\t\n".as_slice())
+        );
+        assert_eq!(archive.manifest(), Some(entries[0].1.as_slice()));
+        let all = read_entries(&container).expect("编码结果必须能整批读出");
+        assert_eq!(all.len(), entries.len());
+        for (got, (name, want)) in all.iter().zip(entries.iter()) {
+            assert_eq!(got.0.as_str(), *name);
+            assert_eq!(&got.1, want, "条目 {name} 内容必须逐字节相等");
+        }
+    }
+
+    #[test]
+    fn test_encode_is_deterministic() {
+        let entries = sample_entries();
+        let a = encode(&refs(&entries)).expect("第一次编码");
+        let b = encode(&refs(&entries)).expect("第二次编码");
+        assert_eq!(
+            a, b,
+            "同 entries 两次编码必须逐字节相同（时间戳/字段不得漂移）"
+        );
+    }
+
+    #[test]
+    fn test_encode_rejects_bad_inputs() {
+        // 空容器
+        assert!(encode(&[]).is_err(), "空条目列表必须拒绝");
+        // 重名
+        let dup = encode(&[("a", b"1".as_slice()), ("a", b"2".as_slice())]);
+        assert!(dup.is_err(), "重复条目名必须拒绝");
+        assert_eq!(
+            dup.expect_err("重复条目必须 Err").code,
+            Code::DocContainerBroken
+        );
+        // 空名字
+        assert!(
+            encode(&[("", b"x".as_slice())]).is_err(),
+            "空条目名必须拒绝"
+        );
+    }
+
+    #[test]
+    fn test_encode_writes_real_crc32() {
+        let entries = sample_entries();
+        let container = encode(&refs(&entries)).expect("编码");
+        // 读出本地头里的 CRC 字段并与独立算出的一致（解码侧只信非 0 CRC，
+        // 所以"能读回"本身就隐含了 CRC 正确；这里再把数值钉死一次）。
+        let first_name_len = u16::from_le_bytes([container[26], container[27]]) as usize;
+        let crc_at = 14;
+        let crc = u32::from_le_bytes([
+            container[crc_at],
+            container[crc_at + 1],
+            container[crc_at + 2],
+            container[crc_at + 3],
+        ]);
+        assert_eq!(crc, crc32(&entries[0].1));
+        assert_ne!(crc, 0, "写侧必须填 CRC（0 = 未填约定，读侧会跳过校验）");
+        let data_at = 30 + first_name_len;
+        let size = entries[0].1.len();
+        // 篡改一个数据字节 → 非 0 CRC 校验必须抓住（读不回来），证明 CRC 真在守数据。
+        let mut corrupted = container.clone();
+        corrupted[data_at + size / 2] ^= 0xFF;
+        assert!(
+            MtaArchive::open(&corrupted).is_err(),
+            "数据被篡改后必须被 CRC 校验拒绝"
+        );
     }
 }
