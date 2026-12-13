@@ -79,3 +79,8 @@
 - [ ] 未知谓词/and/or/not/裸路径/!= 在 UI 解析期被拒（原样携带 T-064 的错误），求值器对未知形态返回 false 不 panic（test_plugin_when_unknown_predicate_is_rejected）
 - [ ] 无 when / 空串 / 空白串恒可见（test_plugin_when_empty_always_true）
 - [ ] 桌面菜单按上下文过滤 + 工具栏 false 灰显：真实画布事件切上下文后可见项内容等式（test_plugin_menu_when_filters_by_context）
+
+## 命令面板命令级 when（R-28 收口，`7be4758`）
+- [ ] 插件命令表按 when 求值：同一张表在两组上下文下可见命令集内容等式、逐条真值、无 when 恒 true、空表为空（test_plugin_command_table_when_evaluation）
+- [ ] 桌面命令面板候选 = when 求值为 true 的插件命令（隐藏 false 项）；真实事件切上下文后集合变化；菜单与面板候选 id 集合相等（同一份上下文）（test_palette_filters_plugin_commands_by_when）
+- [ ] 内置 230 条 + 已实现 2 条候选逐条不变；插件命令全隐藏时面板仍含内置候选；过滤语义不受影响（test_palette_keeps_builtin_commands）

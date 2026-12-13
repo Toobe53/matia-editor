@@ -5,6 +5,24 @@
 ## [Unreleased]
 
 ### Added
+- **R-33 生成块文本层 100% 收尾（2026-12-13）**。
+  表格行块/目录行/页码/脚注区块现在都携带 `Block.text`：表格块 = 行内单元格文本空格连接（行间无分隔符、
+  空单元格跳过）、目录块 = 条目（编号+全角空格+标题）+页码标签、页码块 = 页标签、注区块 = 编号+注文。
+  PDF 文本层对含表/目录/脚注文档也 100% 序列保真（旧字形反推在 5 页夹具上丢 102B 表格列间空格，现全部找回）。
+  证据：`tests/pdf_text_100.rs` 7 条（生成块口径/含表目录序列/注区序列/无生成块文档三形态 sha 不变）。
+  已知残留：源文本自带行首空白仍会丢（T-073 通道方向性）、TOC 多行条目未钉测试、RTL 仍旧路径（T-41）。
+- **GUI 光栅器画 `PageItem::Image`（R-34①，2026-12-13）**。
+  `raster.rs` 整页与局部矩形路径都按页内 rect 绘制解码图像（最近邻缩放、整数灰度公式、
+  alpha 整数混白；`max` 合成与字形/线一致）；局部 == 整页逐字节、无图页零变化、Image+Rule+文字混排
+  像素越界为 0。证据：`tests/raster_image.rs` 4 条 + 无图指纹由既有 `raster_rule` 守护。
+  已知残留：GUI 预览仍是灰度（`RasterImage` 仅有 gray 通道）、大图 debug ~50ms/页（release 未测）、
+  图与文字真正重叠的合成语义未钉（R-34）。
+- **命令面板按命令级 `when` 过滤（R-28 收口，2026-12-13）**。
+  `PluginCommandTable` 暴露 `when_satisfied`/`visible_commands`（复用 `eval_when`）；桌面命令面板候选
+  对插件命令按当前上下文过滤（`when=false` 隐藏），与菜单/工具栏共用同一个 `plugin_when_context()`；
+  内置 230 条与已实现 2 条不变。证据：presenter `test_plugin_command_table_when_evaluation` +
+  desktop `test_palette_filters_plugin_commands_by_when`/`test_palette_keeps_builtin_commands`
+  （含"菜单==面板"同上下文断言）；过滤开销 ~5.4µs/次。已知残留：ArkTS 侧 when 未接（R-28）。
 - **T-072 自动编号默认启用（D-21，2026-12-13）**。
   默认 `layout()`（含 `layout_with_toc_report`/门面 `layout_tree`/编辑缓存/`layout_blocks`/`layout_slides`）
   现在走编号路径：Heading `1 / 1.2 / 1.2.3`、图/表按章编号、CrossRef 解析默认生效。

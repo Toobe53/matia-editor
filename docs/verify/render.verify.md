@@ -49,3 +49,9 @@
 - [ ] 块文本通道：`Block.text` 逐字节等于源文本（跨页片段各带完整块文本；生成块为空串）（test_block_text_channel_is_source_text）
 - [ ] PDF `/Outlines` 标题按块文本：中文+空格+连字标题解码后逐字相等（UTF-16BE），负控制证明旧字形反推会丢空格/连字多码点（test_pdf_outlines_title_from_block_text）
 - [ ] 文本层序列 100% 保真：中英混排+连字多码点抽取序列逐字节等于源文本（空格一个不少）（test_text_layer_sequence_roundtrip_100pct）
+
+## 生成块文本层 100%（R-33，`8efbf26`）
+- [ ] 生成块 `Block.text` 口径：目录块 = 条目标题+页码标签、表格块 = 行内单元格空格连接（行间无分隔符、空单元格跳过）、页码块 = 页标签、注区块 = 编号+注文（test_generated_block_text_channels）
+- [ ] 含表格+目录文档的文本层序列逐字节等于期望（含全角空格与列间空格、表头重印），`got == want`（test_text_layer_100pct_with_tables_and_toc）
+- [ ] 含脚注文档注区块文本层序列 == 编号+注文（英文空格不丢），全文序列内容等式（test_text_layer_footnote_area_100pct）
+- [ ] 负控制：无生成块文档三形态 sha 与改前逐字节相同（test_no_generated_block_document_unchanged）

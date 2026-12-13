@@ -100,6 +100,7 @@ test_footnote_rollback_when_notes_overflow	docs/verify/notes.verify.md
 test_footnote_same_page	docs/verify/notes.verify.md
 test_fragments_have_no_widow_or_orphan	docs/verify/page.verify.md
 test_gate_g6_typeset_invariants	docs/verify/typeset.verify.md
+test_generated_block_text_channels	docs/verify/render.verify.md
 test_geom_em_per_mille	docs/verify/geom.verify.md
 test_geom_pt_mm_conversion	docs/verify/geom.verify.md
 test_glyphbox_carries_cluster_range	docs/verify/typeset.verify.md
@@ -168,6 +169,7 @@ test_many_footnotes_under_watchdog	docs/verify/notes.verify.md
 test_multicolumn_balance	docs/verify/page.verify.md
 test_no_blank_pages	docs/verify/typeset.verify.md
 test_no_footnote_document_unchanged	docs/verify/notes.verify.md
+test_no_generated_block_document_unchanged	docs/verify/render.verify.md
 test_no_image_document_unchanged	docs/verify/image.verify.md
 test_no_table_document_has_no_rules	docs/verify/table.verify.md
 test_note_area_height_within_limit	docs/verify/notes.verify.md
@@ -186,6 +188,8 @@ test_page_number_label_matches_page	docs/verify/page.verify.md
 test_page_occupancy_fits_measure	docs/verify/typeset.verify.md
 test_page_point_follows_contract	docs/verify/line.verify.md
 test_paginate_deterministic	docs/verify/page.verify.md
+test_palette_filters_plugin_commands_by_when	docs/verify/plugin.verify.md
+test_palette_keeps_builtin_commands	docs/verify/plugin.verify.md
 test_partial_repaint_equals_full_repaint	docs/verify/edit.verify.md
 test_partial_repaint_perf_budget	docs/verify/edit.verify.md
 test_paste_inserts_text_at_caret	docs/verify/edit.verify.md
@@ -209,6 +213,7 @@ test_plugin_api_tier_b_bulk_is_denied	docs/verify/plugin.verify.md
 test_plugin_api_tier_b_node_limit_boundary_is_128	docs/verify/plugin.verify.md
 test_plugin_api_write_is_plugin_patch_and_undoable	docs/verify/plugin.verify.md
 test_plugin_command_id_prefixed	docs/verify/plugin.verify.md
+test_plugin_command_table_when_evaluation	docs/verify/plugin.verify.md
 test_plugin_command_title_fallback	docs/verify/plugin.verify.md
 test_plugin_commands_in_palette	docs/verify/ui.verify.md
 test_plugin_commands_never_enter_builtin_registry	docs/verify/plugin.verify.md
@@ -270,9 +275,13 @@ test_prop_paginate_never_overflows	docs/verify/page.verify.md
 test_punct_compress_consecutive	docs/verify/line.verify.md
 test_px_to_layout_inverts_page_point	docs/verify/edit.verify.md
 test_px_to_layout_roundtrip_bounded_at_each_zoom	docs/verify/edit.verify.md
+test_raster_image_is_drawn	docs/verify/raster.verify.md
+test_raster_image_matches_page_rect	docs/verify/raster.verify.md
+test_raster_image_partial_equals_full	docs/verify/raster.verify.md
 test_raster_partial_equals_full_with_rules	docs/verify/raster.verify.md
 test_raster_rule_is_drawn	docs/verify/raster.verify.md
 test_raster_rule_matches_export_geometry	docs/verify/raster.verify.md
+test_raster_without_images_unchanged	docs/verify/raster.verify.md
 test_raster_without_items_unchanged	docs/verify/raster.verify.md
 test_redo_routes_patch_back_to_own_bucket	docs/verify/plugin.verify.md
 test_registry_has_three_builtin_exporters	docs/verify/render.verify.md
@@ -317,6 +326,8 @@ test_table_split_points_are_legal	docs/verify/table.verify.md
 test_table_three_line_rules_emitted	docs/verify/table.verify.md
 test_table_without_span_still_loads	docs/verify/table.verify.md
 test_text_edit_yields_dirty_blocks	docs/verify/edit.verify.md
+test_text_layer_100pct_with_tables_and_toc	docs/verify/render.verify.md
+test_text_layer_footnote_area_100pct	docs/verify/render.verify.md
 test_text_layer_sequence_roundtrip_100pct	docs/verify/render.verify.md
 test_theme_persist_roundtrip	docs/verify/ui.verify.md
 test_theme_switch_does_not_rerasterize_paper	docs/verify/ui.verify.md
