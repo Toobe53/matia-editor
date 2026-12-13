@@ -5,6 +5,29 @@
 ## [Unreleased]
 
 ### Added
+- **V-1 图的生产接线（2026-12-13）**：`.mta` 的 `resources/**` → `decode_resources` → `layout_with_resources`。
+  CLI `build`/`typeset` 打开容器后构建资源表并把图排进导出（PDF 含 `/Subtype /Image`，尺寸=PNG 像素）；
+  桌面 `ShellEngine` 打开含图文档同样接资源（GUI 光栅器显示图；含图文档暂回退全量重排）。
+  坏图/缺资源/超限逐条 `ResourceIssue` 诊断（stderr；不 panic、不阻断、无引用资源不改字节）；
+  上限：单图 ≤8MiB、容器 PNG 总量 ≤32MiB、数量 ≤64。证据：`e2e_figure.rs` 4 条（含图 PDF XObject/
+  坏图/缺资源/无引用不变）+ core resources 5 条单测 + desktop 3 条；无图样张 PDF sha 不变。
+  已知残留：GUI 不展示资源/布局诊断（图没出来无提示）、含图文档编辑全量重排、多图导出受自研
+  deflate 限制（≈91ms/图 release）、解码后内存无总量预算（R-37）。
+- **T-077 页眉页脚 v1（TD-16，2026-12-13）**：新 `PageItem::Furniture(Block)` 通道 +
+  `layout_with_furniture` 入口（默认 `layout()` 零行为变化）：页眉 9pt（奇=当前章名去编号、偶=书名，
+  居中于页边距区）、页脚页码外侧（奇右偶左）、目录页印页眉不印页脚页码；Furniture 只在
+  `Page.items`、不占版心高、不影响分页；PDF/SVG/HTML/GUI 四端渲染；R-11 门禁放行。
+  证据：`tests/headers_footers.rs` 8 条（奇偶文本/页脚外侧/目录页/只在 items/不改变分页/无标题负控制/
+  四端渲染/局部光栅一致）；默认样张三形态 sha 不变。**未接生产入口**（CLI/桌面仍调 `layout()`，
+  R-37）；PDF 页眉为字形轮廓（不进文本层、不可搜索）；页眉 shaping 走 cmap 路径（无 kern/liga）。
+- **内核鲁棒性加固（2026-12-13）**：新增 `tests/robustness_adversarial.rs` 17 条对抗性测试并修复 4 个真 bug：
+  ① STORE 条目 CRC 从不校验（被篡改数据静默当正常文档）→ 现在 CRC 非 0 时校验，不符 MT-1001；
+  ② 中央目录重复条目名 → 整份拒绝（同容器两种文档歧义）；③ `from_canonical` 不检查重复节点 id →
+  MT-1002；④ 新增严格字节入口 `Tree::from_canonical_bytes`（非法 UTF-8 → MT-1002，不做有损替换）。
+  覆盖：容器截断/坏 CRC/垃圾目录/重复条目/解压比与声称尺寸上界/`read_entry` 语义、canonical 五类畸形 +
+  极端输入、13 种畸形 LayoutResult × 三格式导出 × 2 次确定性、整页/局部光栅、12 种畸形 PNG。
+  已知残留：DEFLATE 条目 CRC 仍不校验（既有测试锁定，R-38）、调用点仍用 lossy UTF-8、
+  `format_version 0` 被接受、canonical 无节点数上限、`read_entry` O(N²)。
 - **T-017 图排版 v1（2026-12-13）**。
   新增 `layout_with_resources(tree, font, setup, &ResourceMap)` 入口（默认 `layout()` 不接资源、无 Figure
   文档零行为变化）：`Figure`（`text` = 资源名）→ `PageItem::Image`，按 **96dpi 定宽**

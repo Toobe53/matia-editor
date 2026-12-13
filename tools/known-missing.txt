@@ -9,5 +9,4 @@
 #   3. 每条必须挂一个真实存在的 TD 编号
 #   4. 只允许挂"功能未实现"的条目；因为代码坏了而导致测试失败的，不许挂在这里
 
-test_header_odd_even_follows_section	TD-16	奇偶页眉需 Section 字段规格，未实现
 test_figure_list_matches_figures_and_pages	TD-17	图目录未实现

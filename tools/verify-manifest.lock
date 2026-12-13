@@ -9,6 +9,10 @@ test_break_to_line_zero_height_break	docs/verify/typeset.verify.md
 test_budget_limits_match_prd	docs/verify/verify.verify.md
 test_budget_verdict_boundary	docs/verify/verify.verify.md
 test_build_blocks_forwards_to_build_flows	docs/verify/typeset.verify.md
+test_build_with_bad_png_reports_issue_and_still_exports	docs/verify/figure.verify.md
+test_build_with_figure_embeds_png_in_pdf	docs/verify/figure.verify.md
+test_build_with_missing_resource_reports_diagnostic	docs/verify/figure.verify.md
+test_canonical_extreme_inputs_never_panic	docs/verify/robust.verify.md
 test_canonical_with_colspan_prop_is_rejected	docs/verify/table.verify.md
 test_capability_gap_is_reported_before_export	docs/verify/render.verify.md
 test_caret_arrow_down_keeps_column	docs/verify/edit.verify.md
@@ -34,6 +38,7 @@ test_compute_never_copies_document_into_plugin	docs/verify/compute.verify.md
 test_compute_selector_read_only	docs/verify/compute.verify.md
 test_compute_sort_is_stable_and_deterministic	docs/verify/compute.verify.md
 test_compute_sum_by_matches_reference	docs/verify/compute.verify.md
+test_container_decompression_ratio_is_bounded	docs/verify/robust.verify.md
 test_contract_break_semantics	docs/verify/doc.verify.md
 test_contract_format_version_range	docs/verify/doc.verify.md
 test_contract_page_point	docs/verify/doc.verify.md
@@ -43,6 +48,7 @@ test_copy_selection_writes_clipboard	docs/verify/edit.verify.md
 test_crossref_has_no_dangling_targets	docs/verify/verify.verify.md
 test_crossref_text_tracks_renumbering	docs/verify/verify.verify.md
 test_cut_removes_and_copies	docs/verify/edit.verify.md
+test_decode_png_rejects_malformed_variants	docs/verify/robust.verify.md
 test_delete_selection_inverse	docs/verify/edit.verify.md
 test_delete_selection_removes_text	docs/verify/edit.verify.md
 test_doc_features_empty_requirement_always_ok	docs/verify/doc.verify.md
@@ -81,6 +87,7 @@ test_emergency_breaks_never_empty	docs/verify/render.verify.md
 test_error_category_keys	docs/verify/verify.verify.md
 test_error_codes_are_stable_and_unique	docs/verify/verify.verify.md
 test_error_display_contains_code	docs/verify/verify.verify.md
+test_export_malformed_layout_does_not_panic	docs/verify/robust.verify.md
 test_exporter_id_roundtrip	docs/verify/render.verify.md
 test_features_required_table_span_is_rejected	docs/verify/table.verify.md
 test_ffi_frame_double_buffer	docs/verify/ffi.verify.md
@@ -97,18 +104,22 @@ test_fixture_is_not_vacuous	docs/verify/notes.verify.md
 test_float_area_limit	docs/verify/page.verify.md
 test_font_missing_is_error	docs/verify/font.verify.md
 test_font_subset_covers_used_glyphs	docs/verify/font.verify.md
+test_footer_page_number_outer	docs/verify/headers.verify.md
 test_footnote_cache_matches_full_layout	docs/verify/notes.verify.md
 test_footnote_numbers_contiguous_per_page	docs/verify/notes.verify.md
 test_footnote_rollback_when_notes_overflow	docs/verify/notes.verify.md
 test_footnote_same_page	docs/verify/notes.verify.md
 test_fragments_have_no_widow_or_orphan	docs/verify/page.verify.md
+test_furniture_does_not_change_pagination	docs/verify/headers.verify.md
+test_furniture_not_in_content_blocks	docs/verify/headers.verify.md
+test_furniture_rendered_in_four_outputs	docs/verify/headers.verify.md
 test_gate_g6_typeset_invariants	docs/verify/typeset.verify.md
 test_generated_block_text_channels	docs/verify/render.verify.md
 test_geom_em_per_mille	docs/verify/geom.verify.md
 test_geom_pt_mm_conversion	docs/verify/geom.verify.md
 test_glyphbox_carries_cluster_range	docs/verify/typeset.verify.md
 test_grid_snap_up_and_lines_for	docs/verify/page.verify.md
-test_header_odd_even_follows_section	docs/verify/page.verify.md
+test_header_odd_even_text	docs/verify/headers.verify.md
 test_hit_test_above_first_line_hits_first	docs/verify/edit.verify.md
 test_hit_test_across_page_fragment_line_index	docs/verify/edit.verify.md
 test_hit_test_between_paragraphs_picks_nearest_line	docs/verify/edit.verify.md
@@ -176,6 +187,7 @@ test_no_footnote_document_unchanged	docs/verify/notes.verify.md
 test_no_generated_block_document_unchanged	docs/verify/render.verify.md
 test_no_image_document_unchanged	docs/verify/image.verify.md
 test_no_table_document_has_no_rules	docs/verify/table.verify.md
+test_no_title_even_page_has_no_header	docs/verify/headers.verify.md
 test_note_area_height_within_limit	docs/verify/notes.verify.md
 test_numbered_toc_entries_match_heading_numbers	docs/verify/page.verify.md
 test_numbering_does_not_affect_documents_without_numbers	docs/verify/page.verify.md
@@ -282,11 +294,13 @@ test_px_to_layout_roundtrip_bounded_at_each_zoom	docs/verify/edit.verify.md
 test_raster_image_is_drawn	docs/verify/raster.verify.md
 test_raster_image_matches_page_rect	docs/verify/raster.verify.md
 test_raster_image_partial_equals_full	docs/verify/raster.verify.md
+test_raster_malformed_layout_does_not_panic	docs/verify/robust.verify.md
 test_raster_partial_equals_full_with_rules	docs/verify/raster.verify.md
 test_raster_rule_is_drawn	docs/verify/raster.verify.md
 test_raster_rule_matches_export_geometry	docs/verify/raster.verify.md
 test_raster_without_images_unchanged	docs/verify/raster.verify.md
 test_raster_without_items_unchanged	docs/verify/raster.verify.md
+test_read_entry_failures_are_none	docs/verify/robust.verify.md
 test_redo_routes_patch_back_to_own_bucket	docs/verify/plugin.verify.md
 test_registry_has_three_builtin_exporters	docs/verify/render.verify.md
 test_relayout_dirty_uses_incremental_cache	docs/verify/edit.verify.md
@@ -341,6 +355,7 @@ test_toc_converges_within_five_rounds	docs/verify/page.verify.md
 test_toc_entries_match_headings_in_order	docs/verify/page.verify.md
 test_toc_facade_layout_tree_matches_layout	docs/verify/page.verify.md
 test_toc_incremental_cache_escalates_and_matches_full	docs/verify/page.verify.md
+test_toc_page_has_header_without_footer_number	docs/verify/headers.verify.md
 test_toc_page_matches_heading_page	docs/verify/page.verify.md
 test_top_invariants_hold_under_widow_rollback	docs/verify/typeset.verify.md
 test_top_is_page_absolute_in_slide_layout_too	docs/verify/typeset.verify.md
@@ -368,6 +383,7 @@ test_undo_merges_consecutive_keystrokes	docs/verify/verify.verify.md
 test_undo_patch_roundtrip_is_exact	docs/verify/verify.verify.md
 test_undo_stack_ai_separate	docs/verify/presenter.verify.md
 test_undo_stack_budget_evicts_oldest	docs/verify/verify.verify.md
+test_unreferenced_resource_does_not_change_pdf_bytes	docs/verify/figure.verify.md
 test_verify_citation_ids_ascending_passes	docs/verify/verify.verify.md
 test_verify_citation_ids_keep_first_occurrence_order	docs/verify/verify.verify.md
 test_verify_rule_heading_style	docs/verify/verify.verify.md

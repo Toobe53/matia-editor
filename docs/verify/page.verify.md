@@ -36,7 +36,7 @@
 - [ ] `PageNumber` 行文本 == 所在页实际标签（通篇阿拉伯时 == 页下标+1）（test_page_number_label_matches_page）
 - [ ] `facade::layout_tree` 对含 TOC/PageNumber 文档与 `layout::layout` 逐字段相等（非 TOC 文档行为不变）（test_toc_facade_layout_tree_matches_layout）
 - [ ] 含 TOC 文档增量缓存：`cache.result() == layout()`、编辑后 `escalated == true`、目录标题随新文本更新（不许缓存陈旧）（test_toc_incremental_cache_escalates_and_matches_full）
-- [ ] **奇偶页眉各自取源、互不串页**：从 PDF 文本层按页抽出的页眉行满足——奇数页 == 该页所属章（最近的 `Heading(level=1)` 解析文本），偶数页 == 书名（`manifest.title`，缺省取首个 `Heading(level=1)`）；且偶数页页眉里 0 处出现章名、奇数页页眉 0 处等于书名。书名与章名相同时该子比较标注跳过（不假装通过）。**章首页例外（D-12，2026-12-13 裁决）：章起始页不印页眉**（书籍惯例）；该条测试需相应更新。负控制：节属性清空时页眉必须为空的文档，断言不得出现任何页眉文本（test_header_odd_even_follows_section）
+- [ ] **奇偶页眉各自取源、互不串页**：`layout_with_furniture` 输出里逐页 `PageItem::Furniture` —— 奇数页页眉文本 == 该页所属章（最近 `Heading(level=1)` 文本，去自动编号前缀）、偶数页 == 书名（doc_title；None → 不印）；页眉 9pt 居中在版心之上（负 y），不占版心高、不影响分页（test_header_odd_even_text / test_furniture_does_not_change_pagination）
 - [ ] **「章起始页」判据（D-12 落地口径）**：某页是章起始页 ⟺ 该页**第一个块**是 `BlockKind::Heading1`（= `Heading` 且 `props.heading_level = 1`）的**首片段**（`fragment == 0`），实现为 `layout::is_chapter_start_page`（规格见 `docs/mta-spec.md` §3.3）。渲染器**不得**另写一遍"这页开头是不是标题"。判据是**按页**判的、不是按文档数标题：5 页两章的语料里只有 1 个章首页（第二章标题接着正文排在同一页中间）。负例：越界页返回 false；只有二级标题的文档任何页都不是章首页。**页眉本身仍未实现**（`layout/`、`render/` 无页眉逻辑，`grep -rn header` 只命中 zlib/CFF 头字段），所以奇偶页眉那条仍挂 `tools/known-missing.txt`（TD-16）（test_chapter_start_page_rule）
 - [ ] **图与题注同页且题注在图下方**：`FigureCaption`（Figure 直接子节点或紧随兄弟）排在图 rect 下方、间距 0.5 行、字号 9pt；图与题注在 `LayoutResult` 的页号相同；编号入口下题注标签 == `图 章-序`（内容等式）；负控制：页底剩余高放不下整组 → 整组下移、不拆开（test_figure_caption_same_page_below）
 - [ ] **图与题注不得在页底分家**：0 处「图在 p 页、题注在 p+1 页」；构造页底放不下的图组 → 图与题注整体移到下一页（页号相同且 ≥1）（test_figure_and_caption_move_to_next_page_together）

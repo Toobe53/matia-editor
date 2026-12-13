@@ -26,8 +26,8 @@
 | tnumber | `crates/matia-core/src/layout.rs` · `crates/matia-core/src/render/pdf.rs` | 2026-12-13T13:10+08:00 | — | T-072/T-073 | **done**（80e14a9，经 557a7c3 进 main） |
 | tblocktext | `crates/matia-core/src/layout.rs` | 2026-12-13T13:45+08:00 | — | R-33 | **done**（8efbf26，经 07bd902 进 main） |
 | tfigure | `crates/matia-core/src/layout.rs` | 2026-12-13T14:10+08:00 | — | T-017 | **done**（c989d07，经 075334a 进 main） |
-| theader | `layout.rs` · `render/{pdf,svg,html}.rs` | 2026-12-13T19:50+08:00 | 2026-12-13T22:30+08:00 | T-077 页眉页脚 | **open** |
-| tfigwire | `crates/matia-cli/src/main.rs` | 2026-12-13T19:50+08:00 | 2026-12-13T22:30+08:00 | V-1 图接线 | **open** |
+| theader | `layout.rs` · `render/{pdf,svg,html}.rs` | 2026-12-13T19:50+08:00 | — | T-077 页眉页脚 | **done**（e77dacc，经 c8f48e3 进 main） |
+| tfigwire | `crates/matia-cli/src/main.rs` | 2026-12-13T19:50+08:00 | — | V-1 图接线 | **done**（f1e38f3，经 f1e38f3 进 main） |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |

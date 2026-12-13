@@ -8,3 +8,9 @@
 - [ ] 浮动面积上限：图高 == 70% 版心过；超 1 毫点 → 诊断 `MT-2003` 且拒放图、题注照排（不静默）；图+题注高于整页 → Err MT-2003（test_figure_float_area_limit）
 - [ ] 缺资源：不 panic、诊断非空（MT-4001 点名资源名）、不产 Image、题注照排（test_figure_missing_resource_is_diagnostic）
 - [ ] 无 Figure 文档零变化：带资源入口与默认入口逐字段相同、无 PageItem、Tree canonical 不变（test_no_figure_document_unchanged）
+
+## 生产接线（V-1，`f1e38f3`）
+- [ ] `.mta` 的 `resources/**` 经 `decode_resources` 后，`matia build` 的 PDF 恰好含 1 个 `/Subtype /Image`，宽高等于 PNG 像素（8×8）；页数/文本层/题注正确（test_build_with_figure_embeds_png_in_pdf）
+- [ ] 坏 PNG 资源：build 仍成功、stderr 点名资源与 MT-4001、PDF 不含图像 XObject、不 panic（test_build_with_bad_png_reports_issue_and_still_exports）
+- [ ] 缺资源：stderr 有诊断（缺资源名），不 panic（test_build_with_missing_resource_reports_diagnostic）
+- [ ] 未被引用的 resources 条目不改变无图文档 PDF 字节（test_unreferenced_resource_does_not_change_pdf_bytes）

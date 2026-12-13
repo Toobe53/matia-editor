@@ -24,7 +24,7 @@
 |---|---|---|---|
 | 1 | 能用界面打字、选中、复制粘贴、撤销 | ✅ **达成** | T-E1…T-E7 + 编辑手感 + 剪贴板（`81d…`/`61293b5`/`398965a`/`a13659d`）；desktop 测试 70+；`test_app_ime_commit_roundtrip_headless`、`test_copy_selection_writes_clipboard`、`test_paste_inserts_text_at_caret`；改 1 字增量重排 1ms + 局部重绘 4ms/80µs（`tests/incremental_relayout.rs`、`tests/raster_rule.rs`）。剩：真实窗口 IME 人工手测未做（非代码缺口） |
 | 2 | 表格能排（含跨页表头重复） | ✅ **达成（v1 范围）** | T-015（`677dade`）+ 三线表框线（`0fab1d0`）+ GUI 画线（`af56632`）+ span 拒绝（`b1c0ad1`）；`table_split` 10 条、`raster_rule` 4 条；`pdftotext` 验证单元格文本进文本层、续页重印表头。v1 不支持 colspan/rowspan（D-21：明确报错 MT-1005/MT-1002，不静默） |
-| 3 | 图与题注不分家 | ⚠️ **部分达成**：**布局侧已交付、生产接线未做** | T-075 渲染通道（`99528fb`：png 解码 + `PageItem::Image` + PDF XObject/SVG/HTML）+ GUI 画图（`6e3386a`）+ T-017 图排版（`c989d07`：`layout_with_resources`、96dpi 定宽、题注在图下 0.5 行、图+题注整组下移、70% 浮动上限 MT-2003、缺资源诊断）。`tests/figure.rs` 6 条 + `tests/image_pipeline.rs` 5 条 + `tests/raster_image.rs` 4 条。**未做**：CLI/desktop 把 `.mta` 的 `resources/**` 喂给 `layout_with_resources`（R-35）——所以用户还不能在软件里插图；图目录 FigureList 缺（TD-17） |
+| 3 | 图与题注不分家 | ✅ **达成**（`f1e38f3`：生产接线完成，含图文档在 CLI/桌面可见） | T-075 渲染通道（`99528fb`：png 解码 + `PageItem::Image` + PDF XObject/SVG/HTML）+ GUI 画图（`6e3386a`）+ T-017 图排版（`c989d07`：`layout_with_resources`、96dpi 定宽、题注在图下 0.5 行、图+题注整组下移、70% 浮动上限 MT-2003、缺资源诊断）。`figure` 6 条 + `image_pipeline` 5 条 + `raster_image` 4 条 + `e2e_figure` 4 条（`.mta resources/**` → `decode_resources` → `layout_with_resources`；`matia build` PDF 含 `/Subtype /Image`、桌面 GUI 可见图）。剩：图目录 FigureList（TD-17）、GUI 不展示资源诊断、多图导出性能（R-37） |
 | 4 | 目录 / 编号 / 交叉引用自动生成 | ✅ **达成** | T-019 目录两 pass 不动点（`41fef1e`）+ T-071 编号/CrossRef（`cafa3f7`）+ T-072 默认启用（`80e14a9`）；`toc.rs` 6 条、`numbering.rs` 5 条；台账 TD-18 三条已销。剩：页眉页脚（TD-16）不属于本标准的目录/编号项 |
 | 5 | 印刷级 PDF（书签 + 出血 + 字体子集 + 文本层） | ✅ **达成** | T-005 书签/裁切（`7c5fac2`）+ R-07 `/BleedBox` 开关（`6ca25d8`）+ 自研 CFF 子集（`fd45885`）+ T-073 文本层 100%（`80e14a9`）+ R-33 生成块文本层（`8efbf26`）；`render_outlines` 4 条、`pdf_text_100` 7 条、`pdf_size`（≤120KB/页门禁，实测 7009 B/页）；样张三形态可导出。仅 RTL 文本层仍走旧路径（T-41 未做，非 v1 硬要求） |
 | 6 | 一份文档导出三种形态 | ✅ **达成** | PDF/SVG/HTML 同源 `Registry`（T-005/`6ca25d8`）；`scripts/sample.sh` 三形态可复现；本轮基线变更已记录在 `visual-baseline.md` |
@@ -32,7 +32,7 @@
 | 8 | 全门禁通过 | ✅ **达成** | `make gates` **22 步 exit 0**；每道关键门有负控制（r1/r2/r3/r7/r8/pixel-diff/manifest/g6/perf/G5b）；本阶段修过 3 个"门禁自己失效"的真 bug |
 | 9 | 不定量清单全部通过 | ✅ **达成** | 379 条不变量、缺失 0；断言强度 600+ 测试全达标；known-missing 仅 2 条（TD-16 奇偶页眉、FigureList） |
 
-**判定：7 ✅ + 2 ⚠️（标准 3、7）→ v1 尚不可交付。**
+**判定：8 ✅ + 1 ⚠️（标准 7 插件真实运行时）→ v1 尚不可交付（但图阻塞已清、页眉页脚引擎侧已交付）。**
 
 ## 2. 剩余缺口（按阻塞程度）
 
@@ -40,8 +40,8 @@
 
 | # | 缺口 | 工作量估计 | 说明 |
 |---|---|---|---|
-| V-1 | **图的生产接线**（R-35）：`.mta` 的 `resources/**` → `decode_png` → `layout_with_resources`；GUI 用资源排版含图文档 | 1–2 天 | 布局/渲染/GUI 全部就绪，只差容器与引擎/CLI/桌面三处接线 + e2e |
-| V-2 | **页眉页脚（TD-16）**：9pt、奇章名/偶书名、页脚外侧、目录页印页眉；奇偶页眉需 Section 字段规格 | 2–3 天（含少量规格补全） | 参数已批（D-20 第 16 条），缺奇偶页的章节归属规格与实现 |
+| ~~V-1~~ | ~~图的生产接线~~ | ~~1–2 天~~ | **已完成（`f1e38f3`）**：CLI/桌面均接资源；标准 3 转 ✅ |
+| V-2 | **页眉页脚接线**（TD-16）：引擎/四端渲染已完成（`e77dacc`：Furniture 通道、奇章名/偶书名、页脚外侧、目录页规则）；**CLI/桌面尚未默认开启**（`layout()` 不产 Furniture） | 0.5–1 天（接线 + e2e + GUI 诊断） | 规格 `docs/dev/header-footer-spec.md` 已提交；只剩生产入口与开关（R-37） |
 | V-3 | **插件真实运行时正式化（Tier A）**：CPython 分发方案（framework/静态 + rpath/PYO3_PYTHON）、`deny.toml` 例外、GIL/超时预算 | 3–5 天 + 打包决策 | ADR-0023 已给数据与边界条件；`pyo3` 依赖引入需批准（S-20 已批准 spike，正式接 Tier A 需新一轮排期） |
 | V-4 | **鸿蒙壳 + Tier B**（S-20 后半）：ArkTS 渲染器、pyo3/wasmi 门控、设备验证 | 外部依赖（SDK/设备） | 一直标为外部资源阻塞，未开始 |
 
@@ -57,8 +57,8 @@
 
 ## 3. 下一步建议顺序
 
-1. **V-1 图的生产接线**（可在 1–2 天内让"插图"用户可见，标准 3 转 ✅）。
-2. **V-2 页眉页脚**（补规格 + 实现，标准 4 完整）。
+1. **V-2 页眉页脚接线**（0.5–1 天：CLI/桌面开启 `layout_with_furniture` + e2e）。
+2. **V-3 插件 Tier A 正式化排期**（读 ADR-0023；CPython 分发/许可/GIL）。
 3. **人工验收一轮**：真实窗口 IME/编辑/翻页/导出；把发现的问题写成清单。
 4. **V-3 Tier A 正式化排期**（需打包/分发决策）→ 再决定是否 v1 包含插件执行。
 5. V-4 鸿蒙按外部资源到位后排。
