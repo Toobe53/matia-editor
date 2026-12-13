@@ -269,6 +269,11 @@ fn layout_diagnostic_text(diagnostic: &matia_core::layout::LayoutDiagnostic) -> 
             image_height.to_pt_f64(),
             limit.to_pt_f64()
         ),
+        // V-6/R-48（跨 owner 最小 arm，2026-12-13 tbugcap 加；与 tsave 协调过位置）：
+        // 布局不支持节点类型时**必须点名**（类型 + 数量），不许静默少排。
+        D::UnsupportedNode { kind, count } => {
+            format!("{count} 个 {kind} 节点不支持排版（内容未排入，原文保留）")
+        }
     }
 }
 

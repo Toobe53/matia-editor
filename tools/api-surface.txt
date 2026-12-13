@@ -179,6 +179,7 @@ matia-core/layout.rs	slide_16x9	契约
 matia-core/layout.rs	style_for	非契约
 matia-core/layout.rs	style_from_kind	非契约
 matia-core/layout.rs	try_spend	非契约
+matia-core/layout.rs	unsupported_node_kinds	非契约
 matia-core/layout.rs	validate	契约
 matia-core/layout.rs	withdraw_lines	非契约
 matia-core/layout/build.rs	build_blocks	非契约
