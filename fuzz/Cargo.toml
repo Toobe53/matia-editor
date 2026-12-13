@@ -1,0 +1,48 @@
+# cargo-fuzz 工程（R-49 ④，外部审查 P0②）。
+#
+# 为什么是**独立** crate、不是 workspace member：
+#   根 `Cargo.toml` 的 members 是 `["crates/*"]`，fuzz 不在里面；fuzz 需要 nightly +
+#   libfuzzer（`[package.metadata] cargo-fuzz = true`），混进 `cargo test --workspace` /
+#   `cargo clippy --workspace` 会把 nightly 夹具塞进日常门禁。空 `[workspace]` 表让本
+#   manifest 成为自己的 workspace 根，从根 workspace 隔离出来（不改根 Cargo.toml 的写域）。
+#
+# 依赖只有 fuzz runner + 本仓 core，**不引任何新生产依赖**：
+#   - `libfuzzer-sys` 是 cargo-fuzz 的标准 runner（只在 fuzz 构建里出现）；
+#   - `matia-core` 走 path 依赖，被 fuzz 的两个真目标消费（mta 容器解析 / 字体整形）。
+#
+# 目标（`fuzz/fuzz_targets/`）：
+#   - `mta_parse`：`.mta` zip 容器解析（`MtaArchive::open` + canonical 解析/往返）；
+#   - `font_parse`：字体解析 + 整形（`ShapeFont::new` + `shape_runs`）。
+# 计划中（开发文档 §6.5，M1 补）：`cls_translate` / `pdf_emit` —— 缺文件时 fuzz.yml 打 SKIP。
+[package]
+name = "matia-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# 从根 workspace 隔离（见文件头说明）。不要删：删了 cargo 会报
+# "current package believes it's in a workspace when it's not"。
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+matia-core = { path = "../crates/matia-core" }
+
+# `test = false` / `doc = false`：fuzz target 是 `#![no_main]` 的 cdylib 型可执行，
+# 不能被当成普通测试/文档测试编译。
+[[bin]]
+name = "mta_parse"
+path = "fuzz_targets/mta_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "font_parse"
+path = "fuzz_targets/font_parse.rs"
+test = false
+doc = false
+bench = false
