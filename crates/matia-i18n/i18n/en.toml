@@ -3,7 +3,7 @@
 # 由 i18n/gen_tables.py 生成；手改可以，但必须五份语言表同步改键。
 # 格式："key" = "value"，一行一条，# 开头为注释；转义仅 \\ \" \n \t。
 # 任一语言缺任一必需键 → build.rs 直接失败 → 编译失败（不是运行期回退）。
-# 键数：256（230 命令标题 + 13 错误码 + 5 错误分类 + 8 壳文案）
+# 键数：258（230 命令标题 + 14 错误码 + 6 错误分类 + 8 壳文案）
 
 # ---- 命令标题（230 条；键由 matia-presenter::commands 的 GROUPS 派生） ----
 "file.cmd00.title" = "File command 00"
@@ -237,7 +237,7 @@
 "help.cmd10.title" = "Help command 10"
 "help.cmd11.title" = "Help command 11"
 
-# ---- 错误码（13 条；编号与语义见 crates/matia-core/src/error.rs） ----
+# ---- 错误码（14 条；编号与语义见 crates/matia-core/src/error.rs） ----
 "error.MT-1001" = "Cannot read the file: wrong path or no access permission"
 "error.MT-1002" = "Malformed document: not a valid .mta file"
 "error.MT-1003" = "Unsupported document version: too new, or older than the supported range"
@@ -253,12 +253,13 @@
 "error.MT-4002" = "Write failed: disk full or no write permission"
 "error.MT-5001" = "Internal invariant violated (a bug)"
 
-# ---- 错误分类（5 条；matia-core 的 Code::category_key 使用） ----
+# ---- 错误分类（6 条；matia-core 的 Code::category_key / matia-plugin 的 PluginErrorCode::category_key 使用） ----
 "error.cat.doc" = "Document I/O"
 "error.cat.layout" = "Typesetting"
 "error.cat.font" = "Fonts"
 "error.cat.export" = "Export"
 "error.cat.internal" = "Internal error"
+"error.cat.plugin" = "Plugins"
 
 # ---- 界面壳文案（8 条；M0 既有键，勿删） ----
 "file.new" = "New"
