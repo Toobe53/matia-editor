@@ -28,7 +28,7 @@ use crate::geom::Length;
 use crate::page::{self, Grid};
 
 use super::build::{BreakToLine, BuiltBlock, KindMetrics, NoteSection, RefSite};
-use super::table::TABLE_MIN_SIDE;
+use super::table::{TABLE_MIN_SIDE, TABLE_RULE_THICKNESS};
 use super::{
     first_baseline, Block, BlockId, BlockKind, BuiltItem, FixedBox, FixedPayload, Footprint,
     GlyphBox, Line, Page, PageCursor, PageItem, PageMark, PageSetup, RetreatBudget, TableBox,
@@ -133,6 +133,31 @@ pub(crate) struct Placement {
     /// 覆盖集合）。pass 2 的落页阶段（`materialize*`）据此在片段首行之前插入表头行；
     /// 表头行高已在规划阶段占进 `PageCursor::used`，所以占高与放置同源。
     pub(crate) header_baseline: Option<Length>,
+    /// 三线表框线标记（T-020 / D-20 第 15 条）：本行是否触发顶线/表头下线/底线。
+    ///
+    /// 规划阶段只标记"有哪几条线"并把线宽计进 `PageCursor::used`；线的绝对 `top`
+    /// 由落页阶段（`materialize*`）从行几何反算（`PageItem::Rule` 与 `Block::top` 同口径）。
+    /// 普通行（非表格）三个 bool 全 false → 不产任何 `PageItem`，无表格文档的
+    /// `Page.items` 因此保持全空（I2 黄金判据的结构性前提）。
+    pub(crate) rules: TableRuleFlags,
+}
+
+/// 一个落进计划的行要触发的三线表框线（T-020 / D-20 第 15 条）。
+///
+/// 每个标记对应 `PageItem::Rule` 的一条线；线宽统一为 [`TABLE_RULE_THICKNESS`]。
+/// 位置口径（落页阶段从行/片段几何反算，见 `materialize*`）：
+/// - `top`：片段顶（`Block::top`）上方一条 = `片段顶 − thickness`；
+/// - `header`：表头行基线下一条 = `基线 + descent`（首片表头作为内容行印时）；
+/// - `bottom`：表格最后一行基线下一条 = `基线 + descent`。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TableRuleFlags {
+    /// 本行是表格**片段首行** → 片段顶画顶线（跨页续片也画）
+    pub(crate) top: bool,
+    /// 本行是**首片**的表头内容行 → 本行下方画表头下线
+    /// （续页重印的表头下线由 `Placement::header_baseline` 触发，不用本标记）
+    pub(crate) header: bool,
+    /// 本行是表格**最后一行** → 本行下方画底线（跨页中间片不画）
+    pub(crate) bottom: bool,
 }
 
 /// 阶段 A：算出每一行的落点。**不动任何字形数据**。
@@ -259,6 +284,19 @@ pub(crate) fn plan_placements_from(
         let table = b.table.as_ref();
         let reprint_header = table.is_some_and(|t| t.header_rows > 0 && t.header_line.is_some());
         let mut pending_header: Option<Length> = None;
+        // T-020 三线表（D-20 第 15 条）：一段表片有 顶线/表头下线/底线 三条线，线宽统一
+        // 为 [`TABLE_RULE_THICKNESS`]，并且**计入分页**（顶线占片段首行之前、表头下线占表头行
+        // 之后、底线占末行之后），保证线不覆盖表格行内容。
+        //
+        // - `is_table`：本块是不是表格块（普通段三条线全不画）；
+        // - `header_rows`：表头行数（v1 = 0 或 1；首片的第一行是表头内容行）；
+        // - `rule_top_reserved`：本片顶线厚度是否已经占过（续页重印表头时由
+        //   `reserve_table_header` 一起占，避免重复占高）；
+        // - `frag_has_reprint`：本片开头是否重印了表头（决定首行内容是不是表头内容行）。
+        let is_table = table.is_some();
+        let header_rows = table.map_or(0, |t| t.header_rows);
+        let mut rule_top_reserved = false;
+        let mut frag_has_reprint = false;
         // 段前距（D-11 的 `props.space_before`；0 = v3 行为）。
         // 页首不叠加：换页后 `cursor_y == 0`，此时段前距会被版心顶部吃掉——
         // 这是书籍排版的标准做法（章首/页首不留白），也是"段前距不许把内容顶出页"的实现。
@@ -306,10 +344,28 @@ pub(crate) fn plan_placements_from(
         // 必须回到内层继续排剩下的行 —— 因此用外层循环表达"块收口可被推翻一次"。
         loop {
             while bi < total {
+                // T-020 三线表：表片**顶线**先占高（本片首行落页之前）。
+                // 占高必须发生在判溢出之前 —— 这样"线 + 行"一起参与分页，线不会压住行。
+                // 续页重印表头时顶线已由 `reserve_table_header` 一起占（`rule_top_reserved`），
+                // 这里不重复占。
+                if is_table && bi == frag_start && !rule_top_reserved {
+                    pc.used += TABLE_RULE_THICKNESS;
+                    rule_top_reserved = true;
+                }
                 // **先判后放**：这一行放进来会超出版心时，先做分页决策。
                 // 判据用 T2 的"行底"（基线 + descent），不用行框顶 + 名义行高。
                 let baseline = grid.snap_up(first_baseline(pc.used, m.pitch, m.ascent, m.descent));
-                if pc.overflows(baseline + m.descent, content_height) {
+                // T-020 三线表：紧跟本行的框线也占高，必须一起参与分页判据，否则
+                // "表头行 + 表头下线" / "末行 + 底线" 的组合可能在线处越出版心。
+                // 末行之后是底线；首片表头内容行之后是表头下线。
+                let rule_after_row = if is_table
+                    && (bi + 1 == total || (bi == 0 && header_rows > 0 && !frag_has_reprint))
+                {
+                    TABLE_RULE_THICKNESS
+                } else {
+                    Length::ZERO
+                };
+                if pc.overflows(baseline + m.descent + rule_after_row, content_height) {
                     // ---- 闸 2（第二道防线）：换页次数上限 ----
                     breaks += 1;
                     if breaks > max_breaks {
@@ -369,6 +425,10 @@ pub(crate) fn plan_placements_from(
                             bi,
                             reprint_header,
                         );
+                        // T-020：续页重印表头时顶线厚度由 `reserve_table_header` 一并占；
+                        // 没重印则留给循环顶部的"片段首行"分支占。
+                        rule_top_reserved = pending_header.is_some();
+                        frag_has_reprint = pending_header.is_some();
                         page_notes.clear();
                         line_marks.clear();
                         continue;
@@ -417,6 +477,10 @@ pub(crate) fn plan_placements_from(
                             bi,
                             reprint_header,
                         );
+                        // T-020：续页重印表头时顶线厚度由 `reserve_table_header` 一并占；
+                        // 没重印则留给循环顶部的"片段首行"分支占。
+                        rule_top_reserved = pending_header.is_some();
+                        frag_has_reprint = pending_header.is_some();
                         page_notes.clear();
                         line_marks.clear();
                         continue;
@@ -444,6 +508,9 @@ pub(crate) fn plan_placements_from(
                     frag_start = bi;
                     pending_header =
                         reserve_table_header(&mut pc, m, grid, content_height, bi, reprint_header);
+                    // T-020：硬切换页后同样按"是否重印表头"决定顶线是否已占高。
+                    rule_top_reserved = pending_header.is_some();
+                    frag_has_reprint = pending_header.is_some();
                     page_notes.clear();
                     line_marks.clear();
                     continue;
@@ -472,12 +539,33 @@ pub(crate) fn plan_placements_from(
                     baseline,
                     page_break: at_page_start,
                     header_baseline: pending_header.take(),
+                    // T-020 三线表：本行要触发哪几条线（位置由落页阶段反算）。
+                    // 首片表头内容行（`bi == 0`）负责"表头下线"；续页重印的表头下线由
+                    // `header_baseline` 在落页阶段触发，所以这里不再标。
+                    rules: if is_table {
+                        TableRuleFlags {
+                            top: bi == frag_start,
+                            header: bi == 0 && header_rows > 0,
+                            bottom: bi + 1 == total,
+                        }
+                    } else {
+                        TableRuleFlags::default()
+                    },
                 });
                 at_page_start = false;
                 // 落地 + 记账（一对动作）：占用到本行行底，片段行数 +1
                 // 下一行的行顶 = 本行行底（行距的下半部在下次取首基线时补上）
                 pc.place_line(baseline + m.descent);
                 bi += 1;
+                // T-020 三线表：表头下线 / 底线占高（线宽计进本页游标 → 参与分页、
+                // 且不覆盖本行内容）。表头下线只给"首片作为内容印的表头行"占；
+                // 续页重印的表头下线已在 `reserve_table_header` 里占过。
+                if is_table && bi == 1 && header_rows > 0 && !frag_has_reprint {
+                    pc.used += TABLE_RULE_THICKNESS;
+                }
+                if is_table && bi == total {
+                    pc.used += TABLE_RULE_THICKNESS;
+                }
                 // T-016：本行引用到的注文进入本页注区。
                 for site in refs.iter().filter(|site| site.line == bi - 1) {
                     page_notes.push(site.note);
@@ -508,6 +596,9 @@ pub(crate) fn plan_placements_from(
                         at_page_start = true;
                         frag_start = bi;
                         pending_header = None;
+                        // T-020：注区撤回换页后顶线未占（本分支不重印表头）。
+                        rule_top_reserved = false;
+                        frag_has_reprint = false;
                         page_notes.clear();
                         line_marks.clear();
                         continue;
@@ -666,6 +757,10 @@ fn retreat_for_notes(
 ///   直接违反"不产空页"并可能退回零进展的换页循环。
 ///
 /// 表头行的字形/基线由 `materialize*` 按这里返回的基线插入，占高与放置同源。
+///
+/// T-020 起还一并占两条三线表线宽：**片段顶线**（续页表片顶部也要画）与**表头下线**
+/// （重印表头下方）。两条线都计入 `pc.used`，所以续页的"表头 + 线 + 至少一行内容"
+/// 放不下时宁可不重印（返回 `None`），不会产"只有表头/只有线"的空片段。
 fn reserve_table_header(
     pc: &mut PageCursor,
     m: KindMetrics,
@@ -677,12 +772,16 @@ fn reserve_table_header(
     if !reprint || placed_rows == 0 {
         return None;
     }
-    let header_baseline = grid.snap_up(first_baseline(Length::ZERO, m.pitch, m.ascent, m.descent));
+    // T-020 三线表：顶线在重印表头之上 → 先占顶线厚度。
+    let top_used = pc.used + TABLE_RULE_THICKNESS;
+    let header_baseline = grid.snap_up(first_baseline(top_used, m.pitch, m.ascent, m.descent));
     let header_bottom = header_baseline + m.descent;
-    if line_bottom(header_bottom, m, grid) > content_height {
+    // T-020：表头下线在重印表头之下 → 再占一条线宽，然后要求还能放下一行内容。
+    let after_header = header_bottom + TABLE_RULE_THICKNESS;
+    if line_bottom(after_header, m, grid) > content_height {
         return None;
     }
-    pc.used = header_bottom;
+    pc.used = after_header;
     pc.has_content = true;
     Some(header_baseline)
 }
@@ -722,8 +821,10 @@ fn has_legal_split(total: usize) -> bool {
 
 /// 阶段 B：按计划把行搬进 `Page`，每行只搬一次（不 clone）。
 ///
-/// 本轮 `items` 里只有行盒（`plan_placements` 已拒绝其他变体），所以这里把行盒的
-/// 行序列按计划搬进 `Page::blocks`；`Page::items` 保持空（I2 的结构性前提）。
+/// `items` 里只有行盒（`plan_placements` 已拒绝其他变体），所以这里把行盒的
+/// 行序列按计划搬进 `Page::blocks`。`Page::items` 由 T-020 起只为**表格片段**产
+/// 三线表框线（[`PageItem::Rule`]）：普通行不产 item，无表格文档的 `items` 保持全空
+/// （I2 的结构性前提）。
 ///
 /// # 脚注（T-016）
 ///
@@ -819,6 +920,12 @@ fn materialize(
         };
         if need_new {
             close_fragment(&mut current, &mut frag);
+            // T-020 三线表：每个表片顶部一条顶线（跨页续片也画）。
+            // `top` 与 `Block::top` 同口径：片段顶上方 `thickness` 处（占高已在 plan 计入）。
+            let frag_top = p.header_baseline.map_or(p.top, |hb| hb - p.ascent);
+            if p.rules.top {
+                push_table_rule(&mut current, frag_top - TABLE_RULE_THICKNESS);
+            }
             frag = Some(Fragment {
                 id: p.id,
                 kind: p.kind,
@@ -827,7 +934,7 @@ fn materialize(
                 // 所以它的 `top` 天然就是片段顶，不会残留"被撤回那行"的顶。
                 // T-015：续页先重印表头，片段顶取**表头行**的行框顶（`Block::top` 契约
                 // 仍是"首行基线 − ascent"——首行就是重印的表头行）。
-                top: p.header_baseline.map_or(p.top, |hb| hb - p.ascent),
+                top: frag_top,
                 // 片段内所有行的度量同属一个块（计划里每一行都从同一个 `KindMetrics` 来），
                 // 取首行的三份即可；片段分页不改变块字号/行距。
                 ascent: p.ascent,
@@ -849,6 +956,8 @@ fn materialize(
                 if let Some(f) = frag.as_mut() {
                     f.lines.push(hl);
                 }
+                // T-020 三线表：重印表头下方一条表头下线（占高已在 `reserve_table_header` 计）。
+                push_table_rule(&mut current, header_baseline + p.descent);
             }
         }
         let Some((mut line, line_refs)) = lines.next() else {
@@ -901,6 +1010,11 @@ fn materialize(
                 glyph_count += sup.glyphs.len();
                 page_glyph_count += sup.glyphs.len();
                 f.lines.push(sup);
+            }
+            // T-020 三线表：首片表头内容行下方画表头下线；表格最后一行下方画底线。
+            // 两者位置同口径（行基线 + 该块 descent），占高已在 plan 阶段计进 `used`。
+            if p.rules.header || p.rules.bottom {
+                push_table_rule(&mut current, p.baseline + p.descent);
             }
         }
     }
@@ -1218,12 +1332,17 @@ fn materialize_copied(
         };
         if need_new {
             close_fragment(&mut current, &mut frag);
+            // T-020 三线表：每个表片的顶线（与搬移版 `materialize` 同口径）。
+            let frag_top = p.header_baseline.map_or(p.top, |hb| hb - p.ascent);
+            if p.rules.top {
+                push_table_rule(&mut current, frag_top - TABLE_RULE_THICKNESS);
+            }
             frag = Some(Fragment {
                 id: p.id,
                 kind: p.kind,
                 fragment: p.fragment,
                 // T-015：续页先重印表头，片段顶取表头行的行框顶（与搬移版同口径）。
-                top: p.header_baseline.map_or(p.top, |hb| hb - p.ascent),
+                top: frag_top,
                 ascent: p.ascent,
                 descent: p.descent,
                 pitch: p.pitch,
@@ -1242,6 +1361,8 @@ fn materialize_copied(
                 if let Some(f) = frag.as_mut() {
                     f.lines.push(hl);
                 }
+                // T-020 三线表：重印表头下方的表头下线。
+                push_table_rule(&mut current, header_baseline + p.descent);
             }
         }
         let Some(mut line) = next_line() else {
@@ -1255,6 +1376,10 @@ fn materialize_copied(
         glyph_count += line.glyphs.len();
         if let Some(f) = frag.as_mut() {
             f.lines.push(line);
+            // T-020 三线表：首片表头下线和表格底线（与搬移版同口径）。
+            if p.rules.header || p.rules.bottom {
+                push_table_rule(&mut current, p.baseline + p.descent);
+            }
         }
     }
     close_fragment(&mut current, &mut frag);
@@ -1513,6 +1638,18 @@ fn close_fragment(page: &mut Page, frag: &mut Option<Fragment>) {
             });
         }
     }
+}
+
+/// 往页的**非行内容通道**追加一条三线表框线（T-020 / D-20 第 15 条）。
+///
+/// 线的横向范围由渲染器按版心宽决定（`PageItem::Rule` 只有 `top`/`thickness`），
+/// 所以这里只给页内绝对 y 与统一线宽 [`TABLE_RULE_THICKNESS`]。线宽占高已在规划阶段
+/// 计进 `PageCursor::used`（见 `Placement::rules`），这里只产 `PageItem`。
+fn push_table_rule(page: &mut Page, top: Length) {
+    page.items.push(PageItem::Rule {
+        top,
+        thickness: TABLE_RULE_THICKNESS,
+    });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

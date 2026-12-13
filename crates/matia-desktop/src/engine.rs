@@ -549,8 +549,10 @@ pub(crate) fn length_from_pt(pt: f32) -> Length {
 /// 返回 `None` = 无法安全局部化，调用方必须整页重绘：
 /// - 页面设置变了（字号/边距/行距：全页度量全变）；
 /// - 页数变了（分页边界移动，任何页都可能是新内容）；
-/// - 某页的 `Page.items` 非空（表格/图/公式通道：光栅化今天不读它，但一旦读就必须
-///   整页重绘，这里提前保守）；
+/// - 某页的 `Page.items` **变了**（表格/图/公式通道：光栅化今天不读它，所以 items
+///   逐字段相同时局部重绘仍像素正确；一旦 items 变化就整页重绘——将来光栅化开始
+///   消费 items 时这条守卫依然安全。T-020 起表格页带三线表 `PageItem::Rule`，
+///   若沿用"非空即整页"会让所有含表文档永远整页重绘）；
 /// - 某页的块集合变了（有块进出本页 / 块顺序变了）：整页更安全。
 ///
 /// 行级判据：同一块内逐行比较（`Line` 的 `PartialEq` 覆盖 baseline/width/glyphs），
@@ -569,7 +571,7 @@ fn diff_dirty_pages(old: &LayoutResult, new: &LayoutResult) -> Option<Vec<DirtyP
     let page_x = Length::from_milli(margin.milli().saturating_neg());
     let mut dirty = Vec::new();
     for (page, (old_page, new_page)) in old.pages.iter().zip(new.pages.iter()).enumerate() {
-        if !old_page.items.is_empty() || !new_page.items.is_empty() {
+        if old_page.items != new_page.items {
             return None;
         }
         if old_page.blocks == new_page.blocks {

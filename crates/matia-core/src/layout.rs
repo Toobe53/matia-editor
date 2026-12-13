@@ -449,10 +449,11 @@ pub struct Page {
     pub grid: Grid,
     /// **非行内容通道**（P3，`engine-capability-spec.md` §6.3）：表切片 / 分隔线 / 图 / 公式。
     ///
-    /// **字段只增，旧语义不变**：序列化与三个渲染器（PDF/HTML/SVG）继续只读
-    /// [`Page::blocks`]，`items` 是给表格/浮动体的通道；本轮 `stack_items` 不构造
-    /// 任何 `items`（恒为空 `Vec`），因此产物与改前**逐字节相同**（I2 黄金判据，
-    /// 见 `tests/two_pass_identity.rs` 与 `bash scripts/sample.sh` 的三份 sha256）。
+    /// **字段只增，旧语义不变**：序列化与三个渲染器（PDF/HTML/SVG）读
+    /// [`Page::blocks`]，`items` 是给表格/浮动体的通道。**无表格文档的 `items` 恒为空**
+    /// （因此产物与改前**逐字节相同**，I2 黄金判据见 `tests/two_pass_identity.rs` 与
+    /// `bash scripts/sample.sh` 的三份 sha256）；含表格文档从 T-020 起在表格片段处产
+    /// [`PageItem::Rule`]（三线表框线，D-20 第 15 条），这是 `items` 唯一的构造点。
     ///
     /// 一旦某个构造点开始产非空 `items`，渲染器必须同批消费它（spec §6.3 的
     /// MT-4001 门禁判据：静默丢表/图比报错更坏）。
@@ -481,8 +482,8 @@ pub struct LayoutResult {
 /// 落进页的**非行内容**（P3 通道，`engine-capability-spec.md` §6.3）。
 ///
 /// 坐标系与 [`Block::top`] 完全相同：页内绝对 y、原点 = 版心左上、y 向下（ADR-0002 定点）。
-/// 本轮只定义通道，不构造非空值；构造点属于 T-014（分隔线）、T-015（表片）、
-/// T-017（图）、T-018（公式）。
+/// 今天唯一的构造点是 T-020 的表格三线表框线（[`PageItem::Rule`]，由 `layout/stack.rs`
+/// 落页时按 `Placement::rules` 产出）；`Text`/`TableSlice` 仍未构造，将来属图/公式任务。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageItem {
     /// 行盒（正文）。今天正文走 [`Page::blocks`]；本变体是"行也走 items"的将来通道，
@@ -490,7 +491,7 @@ pub enum PageItem {
     Text(Block),
     /// 跨页表的片段（T-015 构造；覆盖完整性不变量 T1..T4 见 spec §6.3）。
     TableSlice(TableSlice),
-    /// 水平线 / 分隔线（T-014 构造）。
+    /// 水平线（T-014 分隔线 / T-020 表格三线表框线构造；横向范围 = 版心宽）。
     Rule {
         /// 页内绝对 y（与 [`Block::top`] 同口径）
         top: Length,
@@ -502,8 +503,8 @@ pub enum PageItem {
 /// 一段跨页表的切片（spec §6.3）：首片 `fragment == 0`，续片递增。
 ///
 /// 与 `Block` 的片段号同语义；同一 `id` 的所有切片按页序 `rows` 首尾相接且并集为
-/// `0..rows.len()`（不变量 T1）。本轮只有类型与 `TableBox::page_items` 的最小实现，
-/// 真正的切片决策属 T-015。
+/// `0..rows.len()`（不变量 T1）。T-015 最终采用**行块策略**（一行 = 一个 `Block` 的
+/// 一行），本变体至今未构造；跨页表的视觉框线改走 [`PageItem::Rule`]（T-020）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableSlice {
     /// 稳定块 id（与 [`BlockId`] 同源）
@@ -756,7 +757,8 @@ pub(crate) enum BuiltItem {
     /// T-015 采用**行块策略**（一张表 = 一个多行行盒，一行 = 一个表行，见
     /// `layout/table.rs::to_built_block`），因此 pass 1 不构造本变体：`Flow::Table`
     /// 在 `build_flows_inner` 里直接转成 `BuiltItem::Lines`。变体本身保留为
-    /// `PageItem::TableSlice` 通道的将来入口（框线/合并在行盒策略下画不出来）。
+    /// `PageItem::TableSlice` 通道的将来入口（合并单元格几何仍不构造；三线表框线
+    /// 已改走 `PageItem::Rule`，见 T-020）。
     #[allow(dead_code)]
     Table(TableBox),
     /// 浮动体（**不进正文流**，由 pass 2 放到页边）
