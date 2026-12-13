@@ -44,6 +44,17 @@
 //! 垃圾目录、重复条目、zip-bomb 解压比上限）在
 //! `crates/matia-core/tests/robustness_adversarial.rs`。
 //!
+//! # 内存上限（不可信容器）
+//!
+//! 容器来自外部文件，解压是天然的放大面（DEFLATE 理论解压比约 1000:1，声明 256 MiB
+//! 的条目压缩后可能只有几百 KB）。两道闸门：
+//!
+//! - **单条目** `MAX_ENTRY_BYTES` = 256 MiB：`read_entry` / `MtaArchive::open` 逐条
+//!   解码前检查；
+//! - **批量聚合** [`MAX_TOTAL_DECODED_BYTES`] = 512 MiB：[`read_entries`] 在逐条解码
+//!   之前用声明尺寸累计预检、每条解码后再按实际字节复核。没有这道闸门，N 条**各自
+//!   合法**的条目叠加就能把内存放大到无界（R-38 残留）。
+//!
 //! # 例
 //!
 //! ```
@@ -77,6 +88,24 @@ pub const CONTENT_JSON_ENTRY: &str = "content.json";
 /// 超过这个值不是"读不动"，而是"这份文档不像 `.mta`"：canonical 文本是纯文本，
 /// 256 MiB 的 canonical 已是千万级节点。宁可报错，也不要为一条恶意尺寸声明分配内存。
 const MAX_ENTRY_BYTES: usize = 256 * 1024 * 1024;
+
+/// **批量**解码后总字节上限（[`read_entries`] 的聚合内存上限，R-38 残留）。
+///
+/// [`read_entries`] 会解码全部条目，单条 256 MiB 的闸门挡不住"很多条各自合法、
+/// 合起来把内存放大"的不可信容器：N 条 256 MiB 叠加就是 N×256 MiB。加一道聚合
+/// 闸门后，不可信容器能造成的解码放大从"无界"收敛为"单条 ≤ 256 MiB、整批
+/// ≤ 512 MiB"两个上界。
+///
+/// 取 512 MiB（= 2 × 单条上限）的理由：
+/// - 必须 **≥ 单条上限**，否则会出现"逐条 `read_entry` 能读、整批 `read_entries`
+///   读不了"的怪语义（单条合法的条目不该在批量路径被误伤）；
+/// - 真实 `.mta` 的全部条目远小于此（canonical 上限 64 MiB + 资源原始字节上限
+///   32 MiB 量级；`bench/a10-minimal` 整份 < 1 MiB），512 MiB 不会误伤合法文档；
+/// - 同时把不可信容器的解码内存钉在可控量级（见 `docs/mta-spec.md` 的不可信输入口径）。
+///
+/// **只约束 [`read_entries`]**：`read_entry` 保持单条目语义（单条 256 MiB，见
+/// `MAX_ENTRY_BYTES`）不变，不受本上限影响。
+pub const MAX_TOTAL_DECODED_BYTES: usize = 512 * 1024 * 1024;
 
 const SIG_LOCAL: [u8; 4] = [0x50, 0x4b, 0x03, 0x04];
 const SIG_CENTRAL: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
@@ -326,9 +355,37 @@ fn decode(bytes: &[u8], e: &DirEntry) -> Result<Vec<u8>> {
 /// 失败时一致：目录坏 / 条目数据坏 / 解压失败。**条目名不是 UTF-8 的条目跳过**
 /// （与 [`MtaArchive::open`] 的 `entries()` 同口径：`.mta` 的条目名全是 ASCII，
 /// 陌生条目不该让整份容器读不了）。
-fn decoded_entries(bytes: &[u8], keep: impl Fn(&str) -> bool) -> Option<Vec<(String, Vec<u8>)>> {
+///
+/// `max_total` 是**保留条目**解压后字节之和的上限（`None` = 不设聚合上限，逐条目
+/// 语义的 [`read_entry`] 走这条）。设了上限时检查两遍：解压**前**按中央目录声明的
+/// `uncomp_size` 累计预检（超限即返回，**一个字节都不解压**），每条解码后再按
+/// **实际**字节数复核（防声明尺寸谎报；当前 `decode` 已要求实际产出 == 声明值，
+/// 这道复核是上限语义不依赖 `decode` 实现细节的独立兜底）。
+fn decoded_entries(
+    bytes: &[u8],
+    keep: impl Fn(&str) -> bool,
+    max_total: Option<usize>,
+) -> Option<Vec<(String, Vec<u8>)>> {
     let entries = directory(bytes).ok()?;
+    // 解压前预检：用声明尺寸累计。必须在任何 decode 之前——否则第一条就已经把
+    // 大块内存分配掉了，"上限"就只剩事后检查。
+    if let Some(max_total) = max_total {
+        let mut declared: usize = 0;
+        for e in &entries {
+            let Some(name) = e.name(bytes) else {
+                continue;
+            };
+            if !keep(name) {
+                continue;
+            }
+            declared = declared.checked_add(e.uncomp_size)?; // 溢出 = 必然超限
+            if declared > max_total {
+                return None;
+            }
+        }
+    }
     let mut out = Vec::with_capacity(entries.len());
+    let mut decoded: usize = 0;
     for e in &entries {
         let Some(name) = e.name(bytes) else {
             continue;
@@ -336,7 +393,15 @@ fn decoded_entries(bytes: &[u8], keep: impl Fn(&str) -> bool) -> Option<Vec<(Str
         if !keep(name) {
             continue;
         }
-        out.push((name.to_string(), decode(bytes, e).ok()?));
+        let data = decode(bytes, e).ok()?;
+        if let Some(max_total) = max_total {
+            // 解码后复核（实际字节数；见函数注释）。
+            decoded = decoded.checked_add(data.len())?;
+            if decoded > max_total {
+                return None;
+            }
+        }
+        out.push((name.to_string(), data));
     }
     Some(out)
 }
@@ -363,7 +428,8 @@ fn decoded_entries(bytes: &[u8], keep: impl Fn(&str) -> bool) -> Option<Vec<(Str
 pub fn read_entry(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
     // 走与 read_entries 同一条"目录只解析一次"的内部路径；目录里同名条目已被
     // `directory` 拒绝重复，因此最多命中一条，`pop` 即该条目的解码结果。
-    decoded_entries(bytes, |n| n == name)?
+    // 聚合上限传 `None`：单条目语义不变（只受单条 256 MiB 上限约束）。
+    decoded_entries(bytes, |n| n == name, None)?
         .pop()
         .map(|(_, data)| data)
 }
@@ -387,8 +453,16 @@ pub fn read_entry(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
 ///
 /// **失败即 `None`，不返回部分结果**：任一条目解码失败（数据截断/CRC 不符/
 /// 解压失败/超过单条目 256 MiB 上限）整批返回 `None`。要"坏条目跳过、好条目照读"
-/// 就逐条调 [`read_entry`]（它给的是逐条目语义）。注意本函数会解码**全部**条目，
-/// 内存占用是各条目解压后大小之和——谨慎用于不可信大容器。
+/// 就逐条调 [`read_entry`]（它给的是逐条目语义）。
+///
+/// # 聚合内存上限（不可信大容器）
+///
+/// 全部条目解压后字节之和 > [`MAX_TOTAL_DECODED_BYTES`]（512 MiB）同样整批返回
+/// `None`。检查分两处：解压**前**用中央目录声明的解压后尺寸累计预检（先于任何
+/// 分配，恶意容器不会"解出第一条才发现超限"）；每条解码后再按实际字节数复核
+/// （防声明尺寸谎报）。与单条 256 MiB 上限组合后，不可信容器能造成的解码放大
+/// 有上界：单条 ≤ 256 MiB、整批 ≤ 512 MiB。**本函数会解码全部条目**——上限只
+/// 保证放大有界，不代表解码成本低，对不可信大容器仍应谨慎使用。
 ///
 /// # 例
 ///
@@ -401,7 +475,7 @@ pub fn read_entry(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
 /// }
 /// ```
 pub fn read_entries(bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
-    decoded_entries(bytes, |_| true)
+    decoded_entries(bytes, |_| true, Some(MAX_TOTAL_DECODED_BYTES))
 }
 
 /// 打开一个 `.mta` 容器（只做容器层，不碰语义树、不做特性门）。
