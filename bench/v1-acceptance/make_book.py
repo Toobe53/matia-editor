@@ -9,7 +9,7 @@
 | 标题 / 章编号 | `Heading` + canonical 第 6 列 `hl=1/2`（v4 props） | 全章 |
 | 中英混排段落 | `Paragraph` | 全章 |
 | 三线表（跨页表头） | `Table > TableRow > TableCell`（首行自动表头） | §1.3 `表 1-1`（60 行） |
-| 图 + 图题 | `Figure`（text = 资源名）+ `FigureCaption` | 12 幅 |
+| 图 + 图题 | `Figure`（text = 资源名）+ `FigureCaption` | 14 幅 |
 | 表题 | `TableCaption`（紧邻在 `Table` 之前） | 表 1-1 / 表 1-2 |
 | 目录 | `TOC`（条目来自全部标题，页码两 pass 回填） | 章首 |
 | 插图目录 | `FigureList` | 章首 |

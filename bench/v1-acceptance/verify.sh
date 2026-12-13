@@ -7,7 +7,7 @@
 #   CARGO_TARGET_DIR=target/<你的名字> bash bench/v1-acceptance/verify.sh   # 并行开发
 #   EXPORT_DIR=/tmp/acc-out bash bench/v1-acceptance/verify.sh              # 保留产物
 #
-# 断言（全部从**产物字节**复算，不读引擎自报的统计）：
+# 断言（核心从**产物字节**复算；页眉页脚/furniture/字形数等结构化计数取 export3 打印的统计，见 README §5②）：
 #   1 确定性   make_book.py 重跑两次，book.mta 逐字节相同
 #   2 容器     manifest / content.canonical / content.json / meta/checksums + 14 个图资源
 #   3 构建     `matia build --headers` 成功、stderr 零诊断（无 MT-2005/MT-2001/MT-4001）
@@ -94,11 +94,19 @@ fi
 [ -x "$CLI" ] || fail "matia-cli 不可执行：${CLI}（可用 MATIA_CLI=<路径> 覆盖）"
 
 export3_bin() {
-  [ -n "${CARGO_TARGET_DIR:-}" ] || return 1
-  case "$CARGO_TARGET_DIR" in
-    /*) printf '%s/debug/matia-export3' "$CARGO_TARGET_DIR" ;;
-    *) printf '%s/%s/debug/matia-export3' "$ROOT" "$CARGO_TARGET_DIR" ;;
-  esac
+  if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+    case "$CARGO_TARGET_DIR" in
+      /*) printf '%s/debug/matia-export3' "$CARGO_TARGET_DIR" ;;
+      *) printf '%s/%s/debug/matia-export3' "$ROOT" "$CARGO_TARGET_DIR" ;;
+    esac
+    return 0
+  fi
+  # 干净 shell（无 CARGO_TARGET_DIR）：依次找默认 target 与各 worker target，避免"两条命令"直接失败。
+  local c
+  for c in "$ROOT/target/debug/matia-export3" "$ROOT"/target/*/debug/matia-export3; do
+    [ -x "$c" ] && { printf '%s' "$c"; return 0; }
+  done
+  return 1
 }
 EXPORT3="${MATIA_EXPORT3:-}"
 if [ -z "$EXPORT3" ] && candidate="$(export3_bin)"; then

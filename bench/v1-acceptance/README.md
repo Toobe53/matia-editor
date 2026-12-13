@@ -26,7 +26,7 @@ bash    bench/v1-acceptance/verify.sh        # 40 项断言 + 实测数字（exi
 | `book.mta` | 生成产物（提交版本；重跑生成脚本应逐字节相同） |
 
 `book.mta` 结构：`Document > Section > {TOC, FigureList, Heading×10, Paragraph×82, Figure×14(+FigureCaption), Table×3(+TableCaption), Paragraph(行内 Span/CrossRef/FootnoteRef)+Footnote×3, PageNumber}`，
-共 725 节点（Heading 10 / Paragraph 101 / Figure 14 / Table 3 / 表格行×106 / 表格单元格×378）、
+共 725 节点（Heading 10 / Paragraph 101 / Figure 14 / Table 3 / 表格行×120 / 表格单元格×421）、
 canonical 70 856 字节（UTF-8）、14 个 `resources/figs/*.png`。
 
 ---
@@ -66,14 +66,15 @@ canonical 70 856 字节（UTF-8）、14 个 `resources/figs/*.png`。
 
 `pdfinfo`：`Pages: 21`；`pdftotext` 每页非空；`verify.sh` 末段会把这组数字全部重打一遍。
 
-**确定性**：`make_book.py` 重跑两次 → `book.mta` 逐字节相同；`matia build` 重跑两次 →
-PDF 逐字节相同（导出器不写时间戳）。这两条也在 `verify.sh` 里断言。
+**确定性**：`make_book.py` 重跑两次 → `book.mta` 逐字节相同（**verify.sh 断言这条**）；
+`matia build` 重跑两次 → PDF 逐字节相同（导出器不写时间戳；本次已独立手工复跑 4 次确认，
+`verify.sh` 未把 PDF 确定性做成断言）。
 
 ---
 
 ## 4. 判据为什么这样写
 
-`verify.sh` 全部从产物复算，不读引擎日志：
+`verify.sh` 的核心断言从产物字节复算；仅页眉页脚/furniture/字形数等"结构化计数"取 `export3` 打印的统计（见 §5 ②），不依赖引擎自报的页数/字形声明：
 
 - **页数**：`pdfinfo`。**图**：PDF 字节里 `/Subtype /Image` 计数。**三格式**：SVG 的
   `clipPath id="pg*"` 数、HTML 的 `class="slide"` 数都等于 PDF 页数。**字节/页**：
@@ -87,7 +88,7 @@ PDF 逐字节相同（导出器不写时间戳）。这两条也在 `verify.sh` 
      `pdftotext` 结果里（`difflib` 匹配块）。生成内容（目录条目、页码、上标编号）是
      **多出来**的字符，不影响这条；
   2. **表格字符 100%**：续页的文本层可能按**列**输出（不是按行），所以按字符多重集
-     判覆盖率，而不是按序列；每个单元格文本另做子串存在性检查；
+     判覆盖率，而不是按序列（不做逐单元格子串检查，`text_report.py` 只有多重集覆盖判据）；
   3. **脚注**逐字出现（脚注在页底，天然不在正文序列里）；
   4. 目录/图目录/表头重印按**出现次数**判（≥2 = 生成块 + 本体各一次），引用解析按
      "文本层里不存在 `REF:`/`fig-`/`tab-` 等字面量"判。
