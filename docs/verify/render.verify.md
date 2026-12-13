@@ -55,3 +55,9 @@
 - [ ] 含表格+目录文档的文本层序列逐字节等于期望（含全角空格与列间空格、表头重印），`got == want`（test_text_layer_100pct_with_tables_and_toc）
 - [ ] 含脚注文档注区块文本层序列 == 编号+注文（英文空格不丢），全文序列内容等式（test_text_layer_footnote_area_100pct）
 - [ ] 负控制：无生成块文档三形态 sha 与改前逐字节相同（test_no_generated_block_document_unchanged）
+
+## 组合场景四端（Image+Furniture 同页，`14409d5`，R-41④）
+- [ ] PDF：`/Subtype /Image` 条数 == Image 项数、9pt 页眉算子条数 == Furniture 字形数、XObject 宽高 == 像素尺寸（test_combo_pdf_has_image_and_furniture）
+- [ ] SVG：`<image` 条数 == Image 项数、`class="furniture"` 分组 == Furniture 项数且同文件共存（test_combo_svg_has_image_and_furniture）
+- [ ] HTML：`<img` 条数 == Image 项数、furniture 分组 == Furniture 项数且同文件共存（test_combo_html_has_image_and_furniture）
+- [ ] Raster：页眉带/页脚带/图目标矩形均有墨；图矩形与 `page_point` 手算差 ≤1px、矩形内像素全有墨；负控制仅 resources→页眉带纯白、仅 furniture→无图像标记（test_combo_raster_has_image_and_header_ink）

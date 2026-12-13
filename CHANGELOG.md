@@ -5,6 +5,24 @@
 ## [Unreleased]
 
 ### Added
+- **注区分隔线（2026-12-13，R-23①）**：新增 `PageItem::RuleSegment { left, width, top, thickness }`
+  （additive），有脚注页在注区顶部上方 0.5 行画 **30% 版心宽**横线（left=版心左缘、厚度 0.5pt）；
+  PDF（描边线段，经 `page_point`）/SVG `<line>`/HTML 元素/GUI raster 四端渲染，局部光栅==整页；
+  Rule（三线表）通道零变化、无脚注样张三形态 sha 不变。证据：`note_separator.rs` 5 条
+  （几何/无注页负控制/四端渲染/顺序/样张 sha）。已知残留：页排满时线可能靠近正文末行 descender
+  （未计入注区占高，R-43）。
+- **R-41③ 含图/页眉页脚文档增量排版缓存（2026-12-13）**：`LayoutCacheKey` 纳入资源内容指纹
+  （名称+尺寸+RGBA FNV-1a64）、furniture 开关与书名；engine 在 headers=1/含图时恢复增量路径，
+  **结果与全量 `layout_with_options` 逐字段相等**；资源/headers 变化必然失效全量。证据：
+  `layout_cache` 2 条键/复用测试 + engine 3 条（含图/headers 增量==全量、换资源失效）；负控制
+  （资源指纹改成常量 → 两处必红）。性能：改 1 字 debug 28→1.5ms（18×）、release 2.7→0.07ms。
+  已知残留：每次重排重算资源哈希（大资源集 O(10ms) 级）、含图文档落页仍走全量 materialize（R-43）。
+- **R-41④ 组合场景四端 e2e + 插件 i18n（2026-12-13）**：新增 `combo_export.rs` 4 条——同页
+  Image+Furniture 分别过 PDF（`/Subtype /Image` 与 9pt 算子条数等式）/SVG（`<image`+furniture 分组）/
+  HTML（`<img`+furniture 分组）/raster（页眉带与图矩形墨、图位置手算差 ≤1px），各含负控制；
+  i18n 五语言补 `error.cat.plugin`（`PluginErrorCode::category_key` 实引用），并修好
+  `i18n/gen_tables.py` 的漂移（补 `error.cat.plugin` 与 `MT-1005`，计数注释改动态）——重新生成
+  与仓库 toml 逐字节一致，不再会"重生成丢 key"。
 - **R-39 统一排版入口 `LayoutOptions`（2026-12-13）**：新增 `LayoutOptions { resources, furniture }` +
   `layout_with_options`，图资源与页眉页脚**可同时生效**（含图文档 `--headers` 不再"保图舍页眉页脚"）；
   既有 `layout`/`layout_with_resources`/`layout_with_furniture` 改为薄包装、行为逐字段不变；

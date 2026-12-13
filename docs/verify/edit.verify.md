@@ -90,3 +90,10 @@
 - [ ] 改 1 字走局部路径：`tex_key` 页/尺寸不变、上传面积 ≤ 画布 35%、上传像素 == 整页重光栅化、变化像素不越出脏矩形（test_edit_frame_uses_partial_texture_update）
 - [ ] 页数/页布局变化必须回退整页重光栅化且内容等于新版面（负控制：清空全文页数 2→0）（test_edit_frame_falls_back_on_page_change）
 - [ ] 性能：b1 一行字编辑走局部路径、局部光栅化显著快于整页、release 合计 ≤16ms（debug 2× 预算）（test_partial_repaint_perf_budget）
+
+## 含图/页眉页脚增量缓存（`d898cdb`，R-41③）
+- [ ] 缓存键含资源内容指纹/furniture 开关/书名/尺寸：同尺寸换像素、开关、书名、None-vs-空表都必须失效（test_layout_cache_key_includes_resources_and_furniture）
+- [ ] 同键复用：不升级全量、`rebuilt_blocks == 1`、结果 == 全量（test_layout_cache_reuses_with_same_resources）
+- [ ] 含图文档改 1 字：不升级全量、rebuilt < 总块数、结果 == `layout_with_options` 全量逐字段、Image 仍在（test_incremental_with_figure_matches_full）
+- [ ] headers=1 文档改 1 字：增量 == 全量逐字段、页眉/页脚/页数不变（test_incremental_with_headers_matches_full）
+- [ ] 资源表内容变化：`escalated == true` 全量且新资源生效（test_resource_change_invalidates_cache）

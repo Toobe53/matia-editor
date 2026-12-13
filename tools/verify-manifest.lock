@@ -28,6 +28,10 @@ test_chapter_start_page_rule	docs/verify/page.verify.md
 test_cjk_latin_spacing	docs/verify/line.verify.md
 test_click_sets_caret_via_hit_test	docs/verify/edit.verify.md
 test_collapsed_selection_is_empty	docs/verify/edit.verify.md
+test_combo_html_has_image_and_furniture	docs/verify/render.verify.md
+test_combo_pdf_has_image_and_furniture	docs/verify/render.verify.md
+test_combo_raster_has_image_and_header_ink	docs/verify/render.verify.md
+test_combo_svg_has_image_and_furniture	docs/verify/render.verify.md
 test_command_ids_unique	docs/verify/presenter.verify.md
 test_command_palette_execute_implemented_only	docs/verify/ui.verify.md
 test_command_palette_filter_and_escape	docs/verify/ui.verify.md
@@ -155,6 +159,8 @@ test_incremental_equals_full_with_tables	docs/verify/table.verify.md
 test_incremental_escalates_on_block_disappear	docs/verify/edit.verify.md
 test_incremental_only_dirty_block_relayouts	docs/verify/edit.verify.md
 test_incremental_relayout_under_budget	docs/verify/edit.verify.md
+test_incremental_with_figure_matches_full	docs/verify/edit.verify.md
+test_incremental_with_headers_matches_full	docs/verify/edit.verify.md
 test_invalid_image_rejected	docs/verify/image.verify.md
 test_invalid_plugin_bundle_does_not_crash	docs/verify/ui.verify.md
 test_invalid_utf8_canonical_is_rejected_with_mt1002	docs/verify/headers.verify.md
@@ -166,6 +172,8 @@ test_kp_forbidden_break_is_respected	docs/verify/line.verify.md
 test_kp_overfull_returns_empty	docs/verify/line.verify.md
 test_kp_simple_two_lines	docs/verify/line.verify.md
 test_layout_baselines_on_grid	docs/verify/page.verify.md
+test_layout_cache_key_includes_resources_and_furniture	docs/verify/edit.verify.md
+test_layout_cache_reuses_with_same_resources	docs/verify/edit.verify.md
 test_layout_first_baseline_includes_leading	docs/verify/line.verify.md
 test_layout_hook_cannot_change_geometry	docs/verify/plugin.verify.md
 test_layout_justify_fills_measure	docs/verify/line.verify.md
@@ -200,6 +208,9 @@ test_no_table_document_has_no_rules	docs/verify/table.verify.md
 test_no_title_even_page_has_no_header	docs/verify/headers.verify.md
 test_node_limit_boundary	docs/verify/limits.verify.md
 test_note_area_height_within_limit	docs/verify/notes.verify.md
+test_note_separator_four_outputs_rendered	docs/verify/notes.verify.md
+test_note_separator_geometry	docs/verify/notes.verify.md
+test_note_separator_order_above_notes	docs/verify/notes.verify.md
 test_numbered_toc_entries_match_heading_numbers	docs/verify/page.verify.md
 test_numbering_does_not_affect_documents_without_numbers	docs/verify/page.verify.md
 test_numbering_is_contiguous_per_chapter	docs/verify/verify.verify.md
@@ -330,6 +341,7 @@ test_render_font_embed_required	docs/verify/render.verify.md
 test_render_pdf_text_searchable	docs/verify/render.verify.md
 test_render_rejects_unrenderable_page_items	docs/verify/render.verify.md
 test_render_rule_items_are_drawn	docs/verify/render.verify.md
+test_resource_change_invalidates_cache	docs/verify/edit.verify.md
 test_retreat_budget_exhaustion_hard_cuts	docs/verify/page.verify.md
 test_retreat_rollback_preserves_content	docs/verify/page.verify.md
 test_reverse_selection_text_order	docs/verify/edit.verify.md

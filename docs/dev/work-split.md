@@ -203,6 +203,10 @@ grep -rn 'test_contract_block_height_and_page_fields' crates/        # → 0 命
 | **T-082**（R-39） | 统一排版入口 `LayoutOptions`（resources+furniture 同时生效）+ CLI/桌面接线 | `layout.rs`（W-EX）· `cli/main.rs`（W-EX）· `desktop/engine.rs` · 新 `tests/layout_options.rs` | R-39 | 5 | `cargo test -p matia-core --test layout_options` + 组合 e2e；默认字节不变 | — | **已完成（`1a944f1`，经 `1a944f1` 进 main）** |
 | **T-083**（T-067 部分） | 示例插件包 3 个（编号/GB-T 7714/Excel 映射）+ 加载校验测试；一个含 Tier B 规则级变体 | `plugins/`（新）· 新 `plugin_examples_validate.rs` | T-064/T-066 | 6 | `cargo test -p matia-plugin --test plugin_examples_validate`；三个包 load 成功 | — | **数据/校验部分已完成（`5139a7e`，经 `212dd22` 进 main）**；执行需 S-20 Tier A（待拍板） |
 | **T-084** | 决策材料：页眉页脚默认开启 + Tier A 分发方案（供用户拍板） | `progress/待你拍板-*.md` · ADR-0023 附录 | — | 1 | `make gates` 22/22；文档过 standards | — | **已完成（`f3189f8`，经 `7e6af5f` 进 main），等待用户裁决** |
+| **T-085**（R-23①） | 注区分隔线：`PageItem::RuleSegment`（30% 版心宽/0.5pt/注区顶上方 0.5 行）+ 四端渲染 | `layout.rs`（W-EX）· `render/*`（W-EX）· `raster.rs` · 新 `tests/note_separator.rs` | R-23 | 5 | `cargo test -p matia-core --test note_separator`；默认样张 sha 不变 | — | **已完成（`030198e`，经 `15dd02f` 进 main）** |
+| **T-086**（R-41③） | 含图/页眉页脚文档增量缓存（资源指纹入键、正确性=全量） | `edit/layout_cache.rs`（W-EX）· `desktop/engine.rs` · `layout.rs`（2 个授权包装） | R-41 | 5 | 增量 == 全量；换资源失效；默认路径不变 | — | **已完成（`d898cdb`，经 `3840e19` 进 main）** |
+| **T-087**（R-41④/R-42③） | 组合场景四端 e2e（Image+Furniture 同页）+ 插件错误分类五语言 + gen_tables 漂移修复 | 新 `tests/combo_export.rs` · `i18n/*.toml` · `i18n/gen_tables.py` | R-41/R-42 | 4 | 四端内容等式；五语言 key 集合相等；重生成零 diff | — | **已完成（`14409d5`，经 `5064619` 进 main）** |
+
 
 
 

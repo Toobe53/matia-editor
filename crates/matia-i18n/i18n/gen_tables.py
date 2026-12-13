@@ -91,6 +91,11 @@ ERRORS = {
                 "文書コンテナが破損しています。アーカイブの項目欠落またはチェックサム不一致です",
                 "문서 컨테이너가 손상되었습니다. 압축 항목 누락 또는 체크섬 불일치입니다",
                 "حاوية المستند تالفة: عنصر أرشيف مفقود أو فشل التحقق"),
+    "MT-1005": ("文档要求了本版本不支持的特性（已拒绝打开，不会静默丢掉内容）",
+                "The document requires a feature this version does not support",
+                "このバージョンが対応していない機能を文書が要求しています",
+                "이 버전이 지원하지 않는 기능을 문서가 요구합니다",
+                "المستند يتطلب ميزة لا يدعمها هذا الإصدار"),
     "MT-2001": ("找不到可用的断点：段落无法排入给定栏宽",
                 "No valid breakpoint found: the paragraph does not fit the given column width",
                 "改行位置が見つかりません。段落を与えられた段幅に収められません",
@@ -145,6 +150,8 @@ ERROR_CATS = {
     "error.cat.font": ("字体", "Fonts", "フォント", "글꼴", "الخطوط"),
     "error.cat.export": ("导出", "Export", "書き出し", "내보내기", "التصدير"),
     "error.cat.internal": ("内部错误", "Internal error", "内部エラー", "내부 오류", "خطأ داخلي"),
+    # T-067/R-42③：插件错误分类（`PluginErrorCode::category_key` 使用）
+    "error.cat.plugin": ("插件", "Plugins", "プラグイン", "플러그인", "الإضافات"),
 }
 
 # M0 已有的 8 条壳层键：值保持原样（test_i18n_lookup 钉住了 file.new）。
@@ -193,9 +200,9 @@ def rows():
     shell = [(k, SHELL[k]) for k in SHELL]
     return [
         ("命令标题（230 条；键由 matia-presenter::commands 的 GROUPS 派生）", cmd),
-        ("错误码（13 条；编号与语义见 crates/matia-core/src/error.rs）", errs),
-        ("错误分类（5 条；matia-core 的 Code::category_key 使用）", cats),
-        ("界面壳文案（8 条；M0 既有键，勿删）", shell),
+        (f"错误码（{len(ERRORS)} 条；编号与语义见 crates/matia-core/src/error.rs）", errs),
+        (f"错误分类（{len(ERROR_CATS)} 条；matia-core 的 Code::category_key / matia-plugin 的 PluginErrorCode::category_key 使用）", cats),
+        (f"界面壳文案（{len(SHELL)} 条；M0 既有键，勿删）", shell),
     ]
 
 
@@ -209,7 +216,7 @@ def main() -> int:
             "# 由 i18n/gen_tables.py 生成；手改可以，但必须五份语言表同步改键。",
             "# 格式：\"key\" = \"value\"，一行一条，# 开头为注释；转义仅 \\\\ \\\" \\n \\t。",
             "# 任一语言缺任一必需键 → build.rs 直接失败 → 编译失败（不是运行期回退）。",
-            f"# 键数：{total}（230 命令标题 + 13 错误码 + 5 错误分类 + 8 壳文案）",
+            f"# 键数：{total}（230 命令标题 + {len(ERRORS)} 错误码 + {len(ERROR_CATS)} 错误分类 + {len(SHELL)} 壳文案）",
             "",
         ]
         for title, items in sections:
