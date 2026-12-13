@@ -142,8 +142,19 @@ pub(crate) struct ShellEngine {
     ///
     /// 由统一入口 [`matia_core::layout::layout_with_options`] 返回；默认
     /// 缓存路径不产诊断（再排一遍会让打开耗时翻倍），改由
-    /// [`ShellEngine::default_layout_diagnostics`] 用同一判据补缺图/引用两条。
+    /// [`ShellEngine::default_layout_diagnostics`] 用同一判据补缺图/引用/不支持节点。
     layout_diagnostics: Vec<LayoutDiagnostic>,
+    /// 最近一次诊断的**结构化快照**（R-48）：状态栏摘要与「文档诊断」窗口共用的数据源。
+    ///
+    /// 由 [`ShellEngine::set_layout_diagnostics`] 在每次排版/缓存复用后刷新；app 只读
+    /// 本字段、不重算——两条展示路径看到的永远是同一份"最近一次诊断"。
+    pub(crate) recent_diagnostics: Vec<DiagnosticEntry>,
+    /// 最近一次诊断是否**沿用缓存**（R-48："缓存结果"标注的唯一真值）。
+    ///
+    /// 只有含图/开页眉页脚的文档走增量重排时才会为 `true`：那次编辑没有重建流，
+    /// `layout_diagnostics` 仍是上一次全量建流的产物（文本块编辑不改变诊断来源）。
+    /// 其余路径（打开/全量/默认缓存路径重算）都是新鲜诊断 → `false`。
+    pub(crate) diagnostics_cached: bool,
     font_bytes: Vec<u8>,
     font_path: String,
     font_name: String,
@@ -229,6 +240,8 @@ impl ShellEngine {
             headers: false,
             resource_issues,
             layout_diagnostics: Vec::new(),
+            recent_diagnostics: Vec::new(),
+            diagnostics_cached: false,
             font_bytes,
             font_path,
             font_name,
@@ -256,11 +269,12 @@ impl ShellEngine {
                 if options_active {
                     // 诊断来自同一次建流（缺图/图超高/交叉引用与 `layout_with_options`
                     // 同源），不重排一遍。
-                    me.layout_diagnostics = me
+                    let diagnostics = me
                         .cache
                         .as_ref()
                         .map(|cache| cache.diagnostics().to_vec())
                         .unwrap_or_default();
+                    me.set_layout_diagnostics(diagnostics);
                     // 与 `relayout_with_options` 同一条 MT-2002 判据：有文字却 0 字形
                     // 不能交付白纸（默认路径无此检查，保持改前行为）。
                     let has_text = me
@@ -275,9 +289,10 @@ impl ShellEngine {
                             .to_string());
                     }
                 } else {
-                    // 缓存路径只给结果、不产诊断：用同一判据补缺图/交叉引用两条
+                    // 缓存路径只给结果、不产诊断：用同一判据补缺图/引用/不支持节点
                     // （不重排，打开耗时不变）。
-                    me.layout_diagnostics = me.default_layout_diagnostics();
+                    let diagnostics = me.default_layout_diagnostics();
+                    me.set_layout_diagnostics(diagnostics);
                 }
                 me.layout_ms = t0.elapsed().as_millis() as u64;
             }
@@ -287,6 +302,8 @@ impl ShellEngine {
                 me.relayout()?;
             }
         }
+        // 诊断快照必须与持久字段对齐（R-48：缓存路径也能显示"最近一次诊断"）。
+        me.refresh_diagnostics();
         Ok(me)
     }
 
@@ -381,7 +398,7 @@ impl ShellEngine {
             self.rebuild_cache_quiet();
             self.last_dirty = None;
             let diagnostics = self.default_layout_diagnostics();
-            self.layout_diagnostics = diagnostics;
+            self.set_layout_diagnostics(diagnostics);
             return Ok(());
         }
         self.setup = self.draft;
@@ -389,7 +406,7 @@ impl ShellEngine {
         self.layout_ms = elapsed;
         self.last_reflow = None;
         let diagnostics = self.default_layout_diagnostics();
-        self.layout_diagnostics = diagnostics;
+        self.set_layout_diagnostics(diagnostics);
         // 全量路径不提供"哪里变了"的局部信息 → 调用方整页重光栅化。
         self.last_dirty = None;
         // 全量排版后重建缓存（参数面板改字号/边距后，后续编辑仍可走增量）。
@@ -442,7 +459,7 @@ impl ShellEngine {
             self.cache = Some(cache);
             self.layout_ms = t0.elapsed().as_millis() as u64;
             self.last_reflow = None;
-            self.layout_diagnostics = diagnostics;
+            self.set_layout_diagnostics(diagnostics);
             // 含图 / 页眉页脚不提供局部重绘信息（图/题注/Furniture 的 items 变化时
             // 整页重绘更安全）。
             self.last_dirty = None;
@@ -467,7 +484,7 @@ impl ShellEngine {
         self.res = res;
         self.layout_ms = elapsed;
         self.last_reflow = None;
-        self.layout_diagnostics = diagnostics;
+        self.set_layout_diagnostics(diagnostics);
         self.last_dirty = None;
         Ok(())
     }
@@ -562,10 +579,15 @@ impl ShellEngine {
         };
         if options_active {
             // 诊断与全量入口同源（来自最近一次全量建流；文本块编辑不会改变诊断来源）。
-            self.layout_diagnostics = cache_diagnostics;
+            self.set_layout_diagnostics(cache_diagnostics);
+            // 未升级 = 本次没有重建流 → 诊断是缓存里的旧结果，详情窗口据此标注。
+            self.diagnostics_cached = !reflow.escalated;
         } else {
-            // 默认路径保持改前口径：按节点 kind 与资源表重算缺图/引用两条，不再排版。
-            self.layout_diagnostics = self.default_layout_diagnostics();
+            // 默认路径保持改前口径：按节点 kind 与资源表重算缺图/引用/不支持节点，不再排版。
+            let diagnostics = self.default_layout_diagnostics();
+            self.set_layout_diagnostics(diagnostics);
+            // 默认路径每次都按当前树重算（含 V-6 不支持节点），不是缓存结果。
+            self.diagnostics_cached = false;
         }
         Ok(())
     }
@@ -664,30 +686,66 @@ impl ShellEngine {
             .map(|dirty| (dirty.x, dirty.y, dirty.width, dirty.height))
     }
 
-    /// GUI 状态栏的诊断摘要（V-2 诊断通道）：资源 issue + 布局诊断，多条截断 + 计数。
+    /// 从持久字段**构造**结构化诊断（R-48）：资源 issue + 布局诊断，去重合并后按出现顺序。
     ///
-    /// 返回 `None` = 没有任何诊断（状态栏 note 保持原样——正常文档零变化）。
-    /// 每条都点名**具体资源 + MT 编号**，用户能据此定位"哪张图没了/为什么"；
-    /// 超过 [`MAX_DIAGNOSTIC_ITEMS`] 条时只显示前几条，末尾给剩余条数（不无限拉长状态栏）。
-    pub(crate) fn diagnostics_summary(&self) -> Option<String> {
-        let mut items: Vec<String> =
+    /// 持久字段是 [`ShellEngine::resource_issues`]（打开容器时的解码诊断）与
+    /// [`ShellEngine::layout_diagnostics`]（最近一次排版/缓存复用的布局诊断），所以
+    /// **缓存默认路径**（默认入口不重排，见 [`ShellEngine::default_layout_diagnostics`]）
+    /// 也能显示"最近一次诊断"——不需要为了显示诊断再排一遍。
+    ///
+    /// 去重口径：`(code, message)` 完全相同的两条合并成一条并累加 [`DiagnosticEntry::count`]；
+    /// 不同资源/不同 kind 各占一条（用户要看到"是哪张图/哪类节点"）。
+    fn build_diagnostic_entries(&self) -> Vec<DiagnosticEntry> {
+        let mut out: Vec<DiagnosticEntry> =
             Vec::with_capacity(self.resource_issues.len() + self.layout_diagnostics.len());
         for issue in &self.resource_issues {
-            items.push(format!(
-                "图资源 {} 已跳过（{}）",
-                issue.name,
-                resource_issue_code(issue)
-            ));
+            push_diagnostic_entry(
+                &mut out,
+                &resource_issue_code(issue),
+                resource_issue_message(issue),
+            );
         }
         for diagnostic in &self.layout_diagnostics {
-            items.push(layout_diagnostic_summary(diagnostic));
+            push_diagnostic_entry(
+                &mut out,
+                diagnostic.code(),
+                layout_diagnostic_message(diagnostic),
+            );
         }
-        if items.is_empty() {
+        out
+    }
+
+    /// 诊断变更的**唯一落点**：写入布局诊断并刷新结构化快照（R-48）。
+    ///
+    /// 所有排版路径（打开/全量/缓存增量/默认缓存路径重算）都经这里落诊断，
+    /// 因此 `recent_diagnostics` 与 `layout_diagnostics` 不会出现"一个更新一个没更新"。
+    fn set_layout_diagnostics(&mut self, diagnostics: Vec<LayoutDiagnostic>) {
+        self.layout_diagnostics = diagnostics;
+        self.refresh_diagnostics();
+    }
+
+    /// 从持久字段重算 [`ShellEngine::recent_diagnostics`] 快照（去重 + 合并计数）。
+    fn refresh_diagnostics(&mut self) {
+        self.recent_diagnostics = self.build_diagnostic_entries();
+    }
+
+    /// GUI 状态栏的诊断摘要（V-2 诊断通道 / R-48）：资源 issue + 布局诊断，多条截断 + 计数。
+    ///
+    /// 返回 `None` = 没有任何诊断（状态栏 note 保持原样——正常文档零变化）。
+    /// 每条都点名**具体资源/节点类型 + MT 编号**，用户能据此定位"哪张图没了/哪些节点没排"；
+    /// 超过 [`MAX_DIAGNOSTIC_ITEMS`] 条时只显示前几条，末尾给剩余条数（不无限拉长状态栏）。
+    pub(crate) fn diagnostics_summary(&self) -> Option<String> {
+        let entries = self.build_diagnostic_entries();
+        if entries.is_empty() {
             return None;
         }
-        let total = items.len();
+        let total = entries.len();
         let shown = total.min(MAX_DIAGNOSTIC_ITEMS);
-        let mut summary = items.drain(..shown).collect::<Vec<_>>().join("；");
+        let mut summary = entries[..shown]
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("；");
         if total > shown {
             summary.push_str(&format!("；另 {} 条", total - shown));
         }
@@ -1229,7 +1287,7 @@ fn include_line_band(band: &mut Option<(i64, i64)>, block: &Block, line: &Line) 
 ///
 /// 3 条的依据：状态栏是一行文本，2~3 条已经能覆盖"坏图 + 缺图 + 图超高"这类典型组合；
 /// 再多就该看日志而不是挤在状态栏里。
-const MAX_DIAGNOSTIC_ITEMS: usize = 3;
+pub(crate) const MAX_DIAGNOSTIC_ITEMS: usize = 3;
 
 /// [`crate::doc::resources::ResourceIssue`] → 稳定 `MT-xxxx` 编号。
 ///
@@ -1252,25 +1310,76 @@ fn resource_issue_code(issue: &ResourceIssue) -> String {
     }
 }
 
-/// [`LayoutDiagnostic`] → 一句点名到资源/引用的状态栏文案（编号走 `diagnostic.code()`，
-/// 不在这里另写一份码表）。
-fn layout_diagnostic_summary(diagnostic: &LayoutDiagnostic) -> String {
-    let code = diagnostic.code();
+/// 一条结构化诊断：状态栏摘要与"诊断详情"窗口共用的唯一形态（R-48）。
+///
+/// 代号与文案分开存：摘要拼一行，详情窗口逐条展示代号 + 文案；两者不会各写一份码表。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiagnosticEntry {
+    /// 稳定 `MT-xxxx` 编号（布局诊断走 [`LayoutDiagnostic::code`]，资源 issue 从消息解析）。
+    pub(crate) code: String,
+    /// 点名到资源/节点类型的一句话（不含编号；同类节点已带数量，如 "2 个 Formula 节点不支持"）。
+    pub(crate) message: String,
+    /// 去重合并次数（`(code, message)` 相同的出现次数；通常 1）。
+    pub(crate) count: usize,
+}
+
+impl std::fmt::Display for DiagnosticEntry {
+    /// 一行文案：`<message>（<code>）`；同一诊断重复出现时附 "，共 N 处"。
+    ///
+    /// 用 `Display` 而不是 `pub(crate) fn line`：这是纯展示转换，不新增公开面
+    /// （app 侧 `format!("{entry}")` / `to_string()` 直接用）。
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.count > 1 {
+            write!(
+                formatter,
+                "{}（{}，共 {} 处）",
+                self.message, self.code, self.count
+            )
+        } else {
+            write!(formatter, "{}（{}）", self.message, self.code)
+        }
+    }
+}
+
+/// 把一条诊断并入 `out`：`(code, message)` 相同则只累加计数，不重复占行。
+fn push_diagnostic_entry(out: &mut Vec<DiagnosticEntry>, code: &str, message: String) {
+    if let Some(existing) = out
+        .iter_mut()
+        .find(|entry| entry.code == code && entry.message == message)
+    {
+        existing.count += 1;
+        return;
+    }
+    out.push(DiagnosticEntry {
+        code: code.to_string(),
+        message,
+        count: 1,
+    });
+}
+
+/// [`ResourceIssue`] → 一句点名资源的文案（编号由 [`resource_issue_code`] 单独给）。
+fn resource_issue_message(issue: &ResourceIssue) -> String {
+    format!("图资源 {} 已跳过", issue.name)
+}
+
+/// [`LayoutDiagnostic`] → 一句点名到资源/引用/节点类型的文案（编号走
+/// `diagnostic.code()`，不在这里另写一份码表）。
+fn layout_diagnostic_message(diagnostic: &LayoutDiagnostic) -> String {
     match diagnostic {
         LayoutDiagnostic::DanglingCrossRef { target, .. } => {
-            format!("交叉引用 {target} 不存在（{code}）")
+            format!("交叉引用 {target} 不存在")
         }
         LayoutDiagnostic::DuplicateCrossRefTarget { target, .. } => {
-            format!("交叉引用 {target} 重复（{code}）")
+            format!("交叉引用 {target} 重复")
         }
         LayoutDiagnostic::FigureMissingResource { resource, .. } => {
-            format!("缺图资源 {resource}（{code}）")
+            format!("缺图资源 {resource}")
         }
-        LayoutDiagnostic::FigureTooLarge { .. } => format!("图超高被拒放（{code}）"),
+        LayoutDiagnostic::FigureTooLarge { .. } => "图超高被拒放".to_string(),
         // V-6/R-48（跨 owner 最小 arm，2026-12-13 tbugcap 加；与 tsave 协调过位置）：
         // 布局不支持节点类型时**必须点名**（类型 + 数量），不许静默少排。
         LayoutDiagnostic::UnsupportedNode { kind, count } => {
-            format!("{count} 个 {kind} 节点不支持（{code}）")
+            format!("{count} 个 {kind} 节点不支持")
         }
     }
 }
@@ -1280,7 +1389,8 @@ fn layout_diagnostic_summary(diagnostic: &LayoutDiagnostic) -> String {
 /// - 缺图：`Figure` 节点的资源名不在资源表里 → [`LayoutDiagnostic::FigureMissingResource`]
 ///   （与 `layout_with_resources` 对空资源表的判据逐条同源）；
 /// - 交叉引用：树里真有 `CrossRef` 时才调公开的 [`matia_core::layout::numbering`] 取诊断
-///   （无引用的文档零额外开销）。
+///   （无引用的文档零额外开销）；
+/// - 不支持节点（V-6）：纯计算 [`matia_core::layout::unsupported_node_kinds`]，同 kind 合并计数。
 fn default_layout_diagnostics(tree: &Tree, resources: &ResourceMap) -> Vec<LayoutDiagnostic> {
     let mut out = Vec::new();
     for (node, item) in tree.nodes.iter().enumerate() {
@@ -1298,6 +1408,14 @@ fn default_layout_diagnostics(tree: &Tree, resources: &ResourceMap) -> Vec<Layou
     if tree.nodes.iter().any(|item| item.kind == "CrossRef") {
         out.extend(matia_core::layout::numbering(tree).diagnostics);
     }
+    // V-6 / R-48：缓存默认路径**不重排**，但"哪些节点类型没被排版"是纯计算
+    // （core 的 [`matia_core::layout::unsupported_node_kinds`] 与建流同一份白名单判据），
+    // 直接补进诊断——MT-2005（类型 + 数量）不因走缓存而消失。
+    out.extend(
+        matia_core::layout::unsupported_node_kinds(tree)
+            .into_iter()
+            .map(|(kind, count)| LayoutDiagnostic::UnsupportedNode { kind, count }),
+    );
     out
 }
 
@@ -1334,6 +1452,8 @@ mod tests {
             headers: false,
             resource_issues: Vec::new(),
             layout_diagnostics: Vec::new(),
+            recent_diagnostics: Vec::new(),
+            diagnostics_cached: false,
             font_bytes: Vec::new(),
             font_path: "FONT.otf".into(),
             font_name: "FONT.otf".into(),
@@ -1510,6 +1630,8 @@ mod tests {
             headers: false,
             resource_issues: Vec::new(),
             layout_diagnostics: Vec::new(),
+            recent_diagnostics: Vec::new(),
+            diagnostics_cached: false,
             font_bytes: Vec::new(),
             font_path: "FONT.otf".into(),
             font_name: "FONT.otf".into(),
@@ -2135,6 +2257,98 @@ mod tests {
         assert!(
             summary.contains("MT-4001"),
             "每条诊断都必须带 MT 编号：{summary}"
+        );
+    }
+
+    /// R-48：`(code, message)` 相同的诊断去重合并计数（"共 N 处"），不重复占状态栏行；
+    /// 不同资源仍各占一条（用户要看到是哪张图）。
+    #[test]
+    fn test_recent_diagnostics_dedupes_and_counts() {
+        let Some(font_bytes) = shell_font() else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let mut engine = ShellEngine::new_with_resources(
+            mem_doc(plain_tree()),
+            font_bytes,
+            "FONT.otf".into(),
+            ResourceMap::new(),
+        )
+        .expect("正常文档排版");
+        let duplicate = ResourceIssue {
+            name: "figs/bad.png".to_string(),
+            message: "MT-4001 图像：坏数据".to_string(),
+        };
+        engine.resource_issues = vec![
+            duplicate.clone(),
+            duplicate,
+            ResourceIssue {
+                name: "figs/other.png".to_string(),
+                message: "MT-4001 图像：坏数据".to_string(),
+            },
+        ];
+        // 直接改私有字段后刷新快照（与生产路径 `set_layout_diagnostics` 同一条刷新入口）。
+        engine.refresh_diagnostics();
+        let entries = &engine.recent_diagnostics;
+        assert_eq!(entries.len(), 2, "同一条诊断必须合并：{entries:?}");
+        assert_eq!(entries[0].count, 2, "重复出现次数必须计数：{entries:?}");
+        let summary = engine.diagnostics_summary().expect("有诊断");
+        assert!(
+            summary.contains("共 2 处"),
+            "摘要必须显示合并计数：{summary}"
+        );
+        assert!(
+            summary.contains("figs/other.png"),
+            "不同资源必须各占一条：{summary}"
+        );
+    }
+
+    /// R-48：含图文档（统一入口）走**缓存增量**时，诊断沿用上次全量建流 → 标注"缓存结果"，
+    /// 且摘要不因编辑丢失 MT-2003。
+    #[test]
+    fn test_cached_diagnostics_are_marked_when_incremental_reuses_cache() {
+        use matia_core::edit::doc_map::DocMap;
+        use matia_core::edit::layout_cache::DirtySet;
+
+        let Some(font_bytes) = shell_font() else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        // 8×4000 黑图（96dpi → 1058pt > 70% 版心）→ MT-2003；资源表非空 → 统一入口。
+        let tree = figure_tree("figs/huge.png");
+        let mut resources = ResourceMap::new();
+        resources.insert("figs/huge.png".into(), black_image(8, 4000));
+        let mut engine = ShellEngine::new_with_resources(
+            mem_doc(tree.clone()),
+            font_bytes,
+            "FONT.otf".into(),
+            resources,
+        )
+        .expect("图超高文档首次排版");
+        let before = engine.diagnostics_summary().expect("图超高必须产诊断");
+        assert!(
+            before.contains("MT-2003"),
+            "首次摘要必须含 MT-2003：{before}"
+        );
+        assert!(!engine.diagnostics_cached, "首次全量建流是新鲜诊断");
+        // 改末段一个字 → 缓存增量（未重建流）。
+        let mut edited = tree.clone();
+        let last = edited.nodes.len() - 1;
+        edited.nodes[last].text.push('。');
+        let map = DocMap::build(&edited).expect("DocMap");
+        let dirty = DirtySet::from_changed_nodes(&map, &[last], false);
+        engine.set_tree(edited);
+        engine.relayout_dirty(&dirty).expect("含图增量重排");
+        let stats = engine.last_reflow().expect("必须记录增量诊断");
+        assert!(!stats.escalated, "改段落文本不得升级全量");
+        assert!(
+            engine.diagnostics_cached,
+            "增量未重建流 → 诊断必须标注缓存结果"
+        );
+        assert_eq!(
+            engine.diagnostics_summary().as_deref(),
+            Some(before.as_str()),
+            "缓存复用的诊断摘要必须与上次全量逐字相同"
         );
     }
 
