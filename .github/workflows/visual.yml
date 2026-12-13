@@ -13,7 +13,16 @@ jobs:
       image: ghcr.io/${{ github.repository }}/matia-visual:latest
       options: --user root
     steps:
+      # R-49 ①（外部审查 P0②）：本 job 构建 B1 时读仓库字体（matia-cli 默认
+      # --font assets/fonts/SourceHanSerifSC-Regular.otf）。容器镜像里没有 git-lfs，
+      # checkout 默认只拿 LFS 指针（~130 B）→ skrifa 解析失败。所以先装 git-lfs，
+      # 再带 lfs: true checkout；之后 preflight 把「字体没到位」明确点名。
+      - name: 安装 git-lfs（下面 LFS checkout 的前置；镜像 rust:1.92-bookworm 未内置）
+        run: apt-get update && apt-get install -y --no-install-recommends git-lfs
       - uses: actions/checkout@v4
+        with: { lfs: true }
+      - name: 字体 preflight（R-49 ①）
+        run: bash tools/font-preflight.sh
       - name: 构建 B1
         run: |
           cargo run -p matia-cli -- build bench/b1-stress-book/book.mta -o out/b1.pdf

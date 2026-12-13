@@ -112,7 +112,8 @@ GitHub 的仓库角色是四档：`Read` / `Triage` / `Write` / `Maintain` / `Ad
 
 ### 4.1 必须知道：CI ≠ `make gates`
 
-`make gates` 是 **17 步**（`Makefile:14-31`）。逐条比对 CI 覆盖（实测）：
+`make gates` 当前是 **22 步**（`Makefile:22-44`，2026-12-13 实测；本文初稿时是 17 步，
+之后新增了 G6 排版门、性能门及其负控制）。逐条比对 CI 覆盖（实测）：
 
 **CI 已覆盖 5 步**：`fmt` / `clippy` / `check-code-rules.sh` / `cargo test` / `check-verify-list.sh`
 
@@ -147,6 +148,11 @@ bash tools/fixtures/manifest-negative.sh     bash tools/gate-g6-typeset.sh
 
 > 注意：现在 `ci.yml` 里**已经**有一个 job id 叫 `gates`（`ci.yml:78`）。
 > 上面这段要合并进那个 job 或改 id，否则 YAML 里会出现重复 key。
+
+> **2026-12-13 更新（R-49）**：`ci.yml` 已有独立的 `full-gates` job 跑了 `make gates`
+> （`fetch-depth: 0` + 装字体 + poppler），所以"全门不在 CI"这条已部分落地；它是否作为
+> required check 仍取决于远端分支保护设置（§4 表）。同日新增的字体 preflight / G8 真实 bench /
+> fuzz 真目标见 **§11**。
 
 ---
 
@@ -295,7 +301,7 @@ git log --first-parent --oneline -20 main
 | # | 缺口 | 影响 | 能补吗 |
 |---|---|---|---|
 | 1 | `precommit.sh` 是**本地钩子**，GitHub 完全不知道 | 跳过 `--install` 或 `--no-verify` 就绕过全部 6 项检查 | 部分：CI 重跑 ①②③ 可以；④⑤ 不能 |
-| 2 | CI 只跑 `make gates` 17 步里的 5 步 | "CI 绿" ≠ "`make gates` 绿" | ✅ 加一个 `make gates` job（§4.1） |
+| 2 | `gates` job 只跑 `make gates` 22 步里的 5 步（另有 `full-gates` job 跑全门） | "CI 绿" ≠ "`make gates` 绿" | ✅ 部分：加 job 已做，是否 required 看远端（§4.1） |
 | 3 | 没有任何东西强制"报绿贴收据" | R4 仍是人工核对 | ⚠️ 可用正则查 PR body，但收据可伪造 |
 | 4 | 单写者租约（14 个 W-EX）无任何工具 | 两人同时改同一枢纽文件，编译器不报、测试也不报 | ⚠️ 需自建 `worker.sh claim`，YAML 见 `parallel-dev.md` §10.3 |
 | 5 | 同域多 worker 的在途文件混装（`line/` + `page/`）不被 precommit 拦 | E3 类事故仍可能发生 | ❌ 技术上无法从暂存区反推归属 |
@@ -304,3 +310,132 @@ git log --first-parent --oneline -20 main
 **这就是为什么 `AGENTS.md` 把"显式列路径"写成硬规则而不是建议**：第 5 条缺口没有技术解，
 只能靠纪律；而纪律只有在有人照做清单时才有用——清单见
 [`collaboration-checklist.md`](collaboration-checklist.md)。
+
+---
+
+## 11. CI 信任链加固（R-49，外部审查 P0②，2026-12-13）
+
+> 背景：外部审查的结论是「本机绿但 CI 可信度未证」，拆成可机检的缺口：
+> ① 字体走 LFS，但 CI 的 checkout 不拉 LFS；② G8 性能判据是**手写数字**；
+> ③ 视觉基线未人工 bless，G7 仍 SKIP；④ fuzz 目标缺失时静默 SKIP（永远绿）。
+> 本轮（worker `tci`）落 ①②④；③ 属 visually-bless 流程，本轮**不做**，仍记录在 §4.1/§10。
+> 本节只写「改了什么、怎么验证、哪些没在本地验证」——不写没跑过的结果。
+
+### 11.1 字体 preflight（R-49 ①）
+
+新增 `tools/font-preflight.sh`：对 `assets/fonts/` 的两个生产字体逐项检查，
+任一项不过 **exit 1 并点名是哪个字体、哪一项**：
+
+| 检查 | 为什么 |
+|---|---|
+| 文件存在且可读 | LFS 目录被 sparse/清理时明确报缺哪个 |
+| 不是 Git LFS 指针 | ~130 B 的指针文件不是字体；先于大小检查报，「没拉 LFS」的归因才清楚 |
+| 大小 ≥ 下限 | 下限取实测 ~85%（Serif 20 MiB / Sans 12 MiB），抓截断/占位文件 |
+| 前 4 字节是 SFNT/OpenType 魔数 | 抓「文件名对但内容不是字体」 |
+| sha256 与 `assets/fonts/SHA256SUMS` 一致 | 内容真源；不新造第二份哈希清单（记录文件已在库） |
+
+**负控制**：`bash tools/fixtures/font-preflight-negative.sh`，六步（a 真绿 / b 移走 Serif 必红且点名 /
+c 截断必红「大小不足」/ d 同尺寸改 1 字节必红「sha256 不符」/ e 复原绿且 `git status` 前后相等 /
+f 归因自证）。破坏性实验全部在 `mktemp` 夹具目录里做（`MATIA_FONT_PREFLIGHT_DIR` 是**只给夹具用**的
+覆盖钩子，生产/CI 永不设置），不碰多个 worker 共享的 LFS 资产。
+
+**CI 接线**（需要字体的 job 一律 `lfs: true`，checkout 拉取失败即红）：
+
+| workflow / job | 改动 |
+|---|---|
+| `.github/workflows/ci.yml` · `G4 test`（三平台） | checkout `lfs: true`；ubuntu 上多一步显式 preflight |
+| `.github/workflows/ci.yml` · `G5+G6+G7+G8` | checkout `lfs: true` + preflight 步 |
+| `.github/workflows/ci.yml` · `全门（make gates 全部步骤）` | checkout `lfs: true` +（fetch-fonts 之后）preflight |
+| `.github/workflows/visual.yml` · `golden` | 容器镜像无 git-lfs：先 `apt-get install git-lfs`，再 `lfs: true` checkout + preflight |
+| `.github/workflows/nightly.yml` · `trend` | checkout `lfs: true` + preflight |
+
+为什么 test/nightly 也要拉：仓库里一批中文排版测试的约定是「字体缺失则 SKIP」
+（如 `crates/matia-core/tests/robustness_adversarial.rs` 自述）。不拉 LFS 时它们不跑，
+G4 绿不能证明中文路径没坏——这正是要消灭的假绿。
+
+### 11.2 G8 改成真实 bench（R-49 ②）
+
+`ci.yml` 的 G8 原来是：
+
+```bash
+printf 'layout_b1_ms=1820\nline_1000_ms=740\nexport_pdf_ms=6400\nmem_peak_mb=612\n' > out/bench.env
+./target/debug/matia-cli bench-check out/bench.env
+```
+
+数字是**手抄**的，runner 再慢都恒绿。现在改为 `bash tools/gate-perf.sh`（T-056 的唯一实现）：
+
+- 真跑 `matia bench --font assets/fonts/SourceHanSerifSC-Regular.otf --size 100 --rounds 5`；
+- 判据沿用 `crates/matia-core/src/budget.rs` 的 `PAGE_LAYOUT.limit_ms`（page-layout ≤ 30 ms/页）
+  与 D-20 单形态导出（export-pdf ≤ 30 ms/页），**workflow 里不再出现任何阈值数字**；
+- 超限 exit 1、测不出来 exit 2 —— 两种都让 job 红，没有 `|| true`；
+- 负控制：`bash tools/fixtures/perf-gate-negative.sh`（既有，make gates 已包含）。
+
+### 11.3 fuzz 两个真目标（R-49 ④）
+
+原有 `fuzz/` 目录**不存在**，`fuzz.yml` 对四个目标全是「文件不在 → 打印 SKIP」，等于没有 fuzz。
+本轮落独立 cargo-fuzz 工程（**不加入**根 workspace，不改根 `Cargo.toml`）：
+
+| 文件 | 内容 |
+|---|---|
+| `fuzz/Cargo.toml` | 独立 workspace（空 `[workspace]` 表隔离）+ `libfuzzer-sys` + path 依赖 `matia-core`，**不引新生产依赖** |
+| `fuzz/fuzz_targets/mta_parse.rs` | `.mta` 容器：`MtaArchive::open` → canonical 解析/往返，只许 Err |
+| `fuzz/fuzz_targets/font_parse.rs` | 字体：`ShapeFont::new`（index 0/1）→ `shape_runs`，含非法字号 `BadSize` 负分支 |
+
+`fuzz.yml` 同步收紧：`mta_parse` / `font_parse` 缺失即 job 红；M1 计划中的 `cls_translate` /
+`pdf_emit` 仍允许 SKIP 并打印原因；`cargo install cargo-fuzz` 不再 `|| true`（装不上直接红，
+不再等下一步报 "no such command"）。
+
+本地冒烟：`bash tools/fuzz-smoke.sh`——有 nightly + cargo-fuzz 时逐目标 `fuzz build` + 限时 run；
+环境缺失时打印 `SKIP:` 与原因（exit 0，但明确写「libFuzzer 未运行/未验证」），并降级跑
+`cargo test -p matia-core --test robustness`（仓库既有的确定性畸形样本，见 `robustness.rs` 文件头）；
+`--self-test` 自证「目标缺失必红、目标齐全不假红」。
+
+### 11.4 本地验证记录（2026-12-13，macOS 14 · rustc 1.92.0 稳定版）
+
+| 命令 | 结果 |
+|---|---|
+| `bash tools/font-preflight.sh` | exit 0：Serif/Sans 的 sha256 与 SHA256SUMS 一致 |
+| `bash tools/fixtures/font-preflight-negative.sh` | exit 0：a–f 六步全过（缺字体/截断/改字节都按预期红并点名） |
+| `bash tools/gate-perf.sh` | exit 0：真实数字见 §11.4.1 |
+| YAML 解析：`python3 -c "import yaml,glob; [yaml.safe_load(open(p)) for p in glob.glob('.github/workflows/*.yml')]; print('yaml ok')"` | `yaml ok`（5 个 workflow 全部可解析） |
+| `bash tools/fuzz-smoke.sh` | exit 0 + `SKIP: 缺 nightly 工具链`；降级 `robustness` 3 passed |
+| `cargo check --manifest-path fuzz/Cargo.toml --bins` | exit 0（两个目标在 stable 下可编译；libFuzzer 运行仍需 nightly） |
+
+#### 11.4.1 G8 真实数字（本机，`matia bench --size 100 --rounds 5`）
+
+安静窗口（其它 worker 的门禁已跑完、`load1≈9`）实测 **exit 0**：
+
+```text
+  │ 测量：7 页 / 4472 字形 / 中位耗时 28 ms（5 轮）
+  │   page-layout        实测 4 ms / 上限 30 ms  ✅
+  │   b1-100p-total      外推 400 ms / 上限 3000 ms  ✅
+  │   export-pdf         实测 7 ms/页（排版+导出 50 ms，PDF 23208 字节）/ 100 页外推 714 ms / 上限 10000 ms  ✅
+  page-layout  实测 4 ms/页 / 上限 30 ms/页  PASS（来源：budget::PAGE_LAYOUT.limit_ms）
+  export-pdf   实测 7 ms/页 / 上限 30 ms/页  PASS（来源：D-20 单形态导出）
+✅ 性能门禁通过（page-layout 4 ≤ 30 ms/页；export-pdf 7 ≤ 30 ms/页）
+```
+
+**反证「不再是手写恒绿」**：本轮在多个 worker 并发跑门禁时实测到两类红——
+`page-layout 99 / export-pdf 148`（load1≈68）与 `page-layout 24 / export-pdf 42`（load1≈68）。
+同一 commit、同一 CLI，只是机器负载不同：这说明 G8 现在是**真在量**（绝对值门对 CPU 竞争敏感是
+预期行为，不是缺陷；生产口径见 `perf-measurement.md` 的「机器太慢就换机器，不改阈值」）。
+
+### 11.5 未本地验证（必须如实标注，不冒充 CI 结果）
+
+| 项 | 原因 |
+|---|---|
+| 真实 GitHub-hosted runner 上的 LFS checkout / preflight / visual 容器 job | 本机只读、不 push；要 PR 跑到远端才有结论 |
+| `cargo +nightly fuzz build/run` | 本机无 nightly、无 cargo-fuzz（`cargo +nightly` 还会卡在 rustup 网络同步）；CI 的 fuzz job 现场装 |
+| ubuntu runner 上的 G8 绝对值 | 阈值是绝对 ms/页（ADR-0012），Mac 实测通过不等于 2-core runner；若红应换 runner/优化，不放宽阈值 |
+| G7 视觉基线真跑 | 仍需人工 bless（R-49 ③，本轮不做；无基线时 `check-baseline.sh` 仍 SKIP） |
+
+### 11.6 复跑清单
+
+```bash
+bash tools/font-preflight.sh                    # 字体内容（存在/大小/SFNT/sha256）
+bash tools/fixtures/font-preflight-negative.sh  # 负控制：证明缺字体/截断/改字节会红
+bash tools/gate-perf.sh                         # G8：真实 bench 双口径 ms/页
+bash tools/fuzz-smoke.sh                        # fuzz 冒烟（环境缺失会打印 SKIP，不冒充通过）
+python3 -c "import yaml,glob; [yaml.safe_load(open(p)) for p in glob.glob('.github/workflows/*.yml')]; print('yaml ok')"
+bash scripts/worker.sh gate tci                 # 22 步门禁收据（绑 commit）
+```

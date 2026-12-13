@@ -38,6 +38,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with: { lfs: true }
+        # R-49 ①（外部审查 P0②）：`assets/fonts/*.otf` 走 Git LFS。不拉 LFS 时 checkout 拿到的是
+        # ~130 B 指针文件，一批中文排版测试「缺字体则 SKIP」→ CI 绿而中文路径实际没测（假绿）。
+        # `lfs: true` 让拉取失败直接红在 checkout 步；下面再加一道显式 preflight 把根因点名。
+      - name: 字体 preflight（R-49 ①，ubuntu 上显式检查）
+        # 只在 ubuntu 上跑 bash 脚本：windows 的默认 shell 是 pwsh，避免换成 Git Bash 的隐含差异；
+        # 三个平台都靠 checkout 的 `lfs: true` 保证字体到位。
+        if: matrix.os == 'ubuntu-latest'
+        run: bash tools/font-preflight.sh
       - uses: dtolnay/rust-toolchain@1.92.0
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features
@@ -81,6 +90,11 @@ jobs:
     needs: [lint, test]
     steps:
       - uses: actions/checkout@v4
+        with: { lfs: true }
+        # R-49 ①：这个 job 的 G8 现在真跑 `matia bench`（字体是测量输入），G6 自测也可能读字体；
+        # 不拉 LFS 的话字体是指针文件 → G8 测不出来。checkout 失败即红，没有静默降级。
+      - name: 字体 preflight（R-49 ①：缺文件 / LFS 指针 / 截断 / sha256 不符 一律红）
+        run: bash tools/font-preflight.sh
       - uses: dtolnay/rust-toolchain@1.92.0
       - uses: Swatinem/rust-cache@v2
       - name: 安装测试 oracle（xelatex + poppler）
@@ -115,10 +129,15 @@ jobs:
           # 现状记录：bench/oracle/README.md「当前状态」。
       - name: G7 视觉基线（无基线时 SKIP）
         run: bash tools/check-baseline.sh
-      - name: G8 性能绝对阈值
-        run: |
-          printf 'layout_b1_ms=1820\nline_1000_ms=740\nexport_pdf_ms=6400\nmem_peak_mb=612\n' > out/bench.env
-          ./target/debug/matia-cli bench-check out/bench.env
+      - name: G8 性能绝对阈值（真实 matia bench 实测，替换手写数字）
+        # R-49 ②（外部审查 P0②）：原来这里 `printf 'layout_b1_ms=1820 …' > out/bench.env`
+        # 用**手写数字**喂 bench-check —— 无论 runner 多慢都恒绿，G8 等于没有。
+        # 现在调用 tools/gate-perf.sh（T-056 落地的唯一性能门禁实现）：
+        #   · 真跑 `matia bench --font assets/fonts/SourceHanSerifSC-Regular.otf --size 100 --rounds 5`
+        #   · 判据沿用 budget.rs::PAGE_LAYOUT.limit_ms（page-layout ≤30 ms/页）
+        #     与 D-20 单形态导出（export-pdf ≤30 ms/页），**阈值不在 workflow 里新造**
+        #   · 超限 exit 1，测不出来 exit 2 —— 两种都让 job 红，没有 `|| true`
+        run: bash tools/gate-perf.sh
 
   # 排版不变量熔断门（ADR-0012）。判据：非末行行宽误差 ≤ 0.5%、禁则违规 == 0、
   # 块内行数 ≥ 物理最少行数、PDF 有 /Font 与 /ToUnicode。
@@ -134,7 +153,9 @@ jobs:
     needs: [lint]
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
+        with: { fetch-depth: 0, lfs: true }
+        # R-49 ①：`make gates` 里的 gate-perf.sh / gate-g6-typeset.sh 要读 assets/fonts 真字体；
+        # LFS 未拉时这些门会在缺字体上失败或静默测不出来。checkout 拉 LFS 失败即红。
       - uses: dtolnay/rust-toolchain@1.92.0
         with: { components: rustfmt, clippy }
       - uses: Swatinem/rust-cache@v2
@@ -142,5 +163,9 @@ jobs:
         run: |
           bash tools/fetch-fonts.sh
           sudo apt-get update && sudo apt-get install -y poppler-utils
+      - name: 字体 preflight（R-49 ①：LFS 与 network 兜底两条来源都必须过内容校验）
+        # 放在 fetch-fonts 之后：LFS 已拉时 fetch-fonts 只做跳过，preflight 仍会核 sha256；
+        # LFS 失败时 fetch-fonts 可能从镜像下载成功，这里再确认下载到的是**同一份**字体。
+        run: bash tools/font-preflight.sh
       - name: 全门
         run: make gates
