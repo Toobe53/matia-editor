@@ -48,6 +48,9 @@
 | tsplit3 | `layout/mod.rs` + 新 `layout/{flows,toc,entries}.rs` + 批准例外 api-surface 路径迁移 | 2026-12-14T01:20+08:00 | — | R-53 第三步 | **done**（59b7717，经 9c73ca3 进 main） |
 | tguidiag2 | `desktop/{app,engine}.rs` + api-surface 追加 2 行（批准例外） | 2026-12-14T01:20+08:00 | — | R-54 | **done**（6897f8a，经 96979cd 进 main） |
 | tinteg | `scripts/integrate.sh` | 2026-12-14T01:20+08:00 | — | R-52 收尾 | **done**（5867230，经 d95a77e 进 main） |
+| tinteg2 | `scripts/integrate.sh` | 2026-12-14T01:45+08:00 | 2026-12-14T03:00+08:00 | R-55 | **open** |
+| taccept | `bench/v1-acceptance/**`（新） | 2026-12-14T01:45+08:00 | 2026-12-14T04:00+08:00 | v1 验收文档 | **open** |
+| tpack | `scripts/build-macos-app.sh`（新）· `docs/dev/manual-acceptance.md`（新） | 2026-12-14T01:45+08:00 | 2026-12-14T03:00+08:00 | 打包/手验 | **open** |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |
