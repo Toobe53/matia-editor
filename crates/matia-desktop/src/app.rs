@@ -71,12 +71,17 @@
 //! 启动时从插件目录（[`crate::plugins::Plugins::discover`]）加载 `PluginBundle` 的
 //! **纯数据**，不启动任何运行时（真实 Python/wasm 后端见 S-20）：
 //!
-//! - **菜单**（第二阶段）：顶层「插件」菜单（在"视图"之后）列出**所有启用插件**贡献的
-//!   `menus[]`，顺序 = 插件发现顺序（目录名字典序）→ 同一插件内描述符顺序；标签按
-//!   `ui_desc` 的 i18n 形状回落（当前语言 → 语言主标签 → `en` → `"*"` → id）。点击 →
-//!   交给**命令面板同一个执行分类**：插件命令 → 状态栏"插件运行时未接入（S-20）"；
+//! - **菜单**（第二/三阶段）：插件 `menus[]` 按 `slot` 锚点分派到宿主既有菜单（§4.1）：
+//!   `slot="view"` 追加到"视图"菜单；宿主没有对应菜单的 slot（今天的 `tools`/`help`）
+//!   与未知 slot 收进顶层「插件」菜单（兜底 + 启用/禁用/重新加载入口）。同一宿主菜单内
+//!   按 `order` 升序**稳定**排序（同 order 保持插件发现序→描述符序，任务书口径）；
+//!   标签按 `ui_desc` 的 i18n 形状回落（当前语言 → 语言主标签 → `en` → `"*"` → id）。
+//!   点击 → 交给**命令面板同一个执行分类**：插件命令 → 状态栏"插件运行时未接入（S-20）"；
 //!   内置命令 id → 既有执行入口（`file.open`/`file.export.pdf` 真的执行，其余占位提示）。
-//!   没有启用插件贡献菜单时，菜单里有一个禁用项"（未发现插件）"。
+//!   没有启用插件贡献任何菜单时，菜单里有一个禁用项"（未发现插件）"。
+//! - **工具栏**（第三阶段）：插件 `toolbar[]` 按钮渲染到菜单栏下方的第二行（同一顶栏
+//!   面板内，**不新增 region id**）；无按钮贡献时整行不画（零高度）→ 无插件时布局/像素
+//!   与旧版一致。顺序 = 插件发现顺序 → 描述符顺序；点击走**与插件菜单同一个执行入口**。
 //! - **主题**：视图菜单 →「插件主题」子菜单列出内置亮/暗 + 每个插件主题；选中后
 //!   `Theme = 内置 base + 插件 tokens 覆盖`（`ui_theme::Theme::for_plugin`），并立即写回
 //!   `ui.conf` 的 `theme=plugin:<plugin_id>:<theme_id>`；再次启动按 id 恢复，找不到 →
@@ -108,7 +113,7 @@ use crate::engine::{length_from_pt, ShellEngine};
 use crate::palette::{
     self, CommandAction, CommandPalette, NOT_IMPLEMENTED_NOTICE, PLUGIN_RUNTIME_UNAVAILABLE_NOTICE,
 };
-use crate::plugins::{menu_title, theme_title, Plugins};
+use crate::plugins::{menu_title, theme_title, toolbar_title, Plugins};
 use crate::ui_theme::{PluginThemeRef, Theme, ThemeKind, UiConfig};
 
 /// 窗口标题（`product-boundary.md` §2.1 只要求一个 `Matia`）。
@@ -195,7 +200,8 @@ struct PluginThemeMenuEntry {
 
 /// 顶层「插件」菜单的一行（own 数据：菜单闭包里不借用 `Plugins`）。
 ///
-/// 顺序口径（任务书）：插件发现顺序（目录名字典序）→ 同一插件内描述符顺序。
+/// 同一个宿主菜单里的顺序口径（任务书）：先按 `order` 升序，同 `order` **稳定**保持
+/// 收集顺序（= 插件发现顺序（目录名字典序）→ 同一插件内描述符顺序）。
 /// `plugin_id`/`plugin_name` 只用于悬停提示（开发期定位是哪家插件的哪条命令），
 /// 不进入可见文案——可见文案就是本地化 `label`。
 struct PluginMenuEntry {
@@ -204,6 +210,69 @@ struct PluginMenuEntry {
     /// 归属插件展示名
     plugin_name: String,
     /// 本地化标签（`locale → 语言主标签 → en → "*" → id`）
+    label: String,
+    /// 点击要执行的命令 id（插件命令或内置命令）
+    command: String,
+}
+
+/// 插件菜单条目可以挂到的**宿主菜单**（§4.1 的锚点表落到本壳的 4 个内容菜单 + 兜底）。
+///
+/// 插件描述符里的 `slot` 是字符串锚点；由 [`host_menu_for_slot`] 决定落到哪个宿主菜单。
+/// 表里没有的 slot（= 宿主今天没有对应菜单的锚点）→ [`HostMenu::Plugin`] 兜底。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostMenu {
+    /// 内置"文件"菜单
+    File,
+    /// 内置"编辑"菜单
+    Edit,
+    /// 内置"插入"菜单
+    Insert,
+    /// 内置"视图"菜单
+    View,
+    /// 顶层"插件"菜单：兜底 + 启用/禁用/重新加载入口
+    Plugin,
+}
+
+/// 宿主锚点表：插件 `slot` 名 → 宿主菜单（§4.1）。
+///
+/// 判据是**既有宿主菜单**：本壳今天有"文件/编辑/插入/视图"四个内容菜单，插件描述符
+/// 里的 slot 逐字命中哪个就挂到哪个；表里没有的 slot（含 presenter 将来新增、但本壳
+/// 还没建菜单的锚点）一律收进兜底「插件」菜单（任务书口径；§4.1 要求的"工具/帮助"
+/// 菜单属另一批桌面壳 UI 工作）。这张表是**宿主契约**：加锚点先加宿主菜单、再改这里，
+/// 并补一条映射测试（`test_plugin_menu_slot_mapping_and_order`）。
+fn host_menu_for_slot(slot: &str) -> HostMenu {
+    match slot {
+        "file" => HostMenu::File,
+        "edit" => HostMenu::Edit,
+        "insert" => HostMenu::Insert,
+        "view" => HostMenu::View,
+        _ => HostMenu::Plugin,
+    }
+}
+
+/// 菜单栏顶层的 4 个内容菜单组名 → 宿主菜单（`GROUPS` 的第一列）。
+///
+/// 只映射本壳真有的菜单组；`None` = 该组没有插件锚点（今天的实际输入是 4 个都有）。
+fn host_menu_for_group(group: &str) -> Option<HostMenu> {
+    match group {
+        "file" => Some(HostMenu::File),
+        "edit" => Some(HostMenu::Edit),
+        "insert" => Some(HostMenu::Insert),
+        "view" => Some(HostMenu::View),
+        _ => None,
+    }
+}
+
+/// 插件工具栏按钮的一行（own 数据：渲染闭包里不借用 `Plugins`）。
+///
+/// 顺序口径（任务书）：插件发现顺序（目录名字典序）→ 同一插件内描述符顺序；
+/// **不**按 `order` 重排（`order` 只用于菜单锚点内的排序）。
+struct PluginToolbarEntry {
+    /// 归属插件 id
+    plugin_id: String,
+    /// 归属插件展示名
+    plugin_name: String,
+    /// 本地化标签（与菜单同一个 i18n 解析器；宿主无内置 icon 表 → 只显示 label）
     label: String,
     /// 点击要执行的命令 id（插件命令或内置命令）
     command: String,
@@ -760,23 +829,98 @@ impl MatiaApp {
             .collect()
     }
 
-    /// 顶层「插件」菜单的行数据（own；菜单闭包只读这份快照）。
+    /// 某个宿主菜单里的插件条目（own；菜单闭包只读这份快照）。
     ///
-    /// 顺序 = 插件发现顺序 → 同一插件内描述符顺序（任务书口径；**不**按 `order` 排序）。
-    /// 只含启用插件：禁用 → 该插件的菜单条目立即消失。
-    fn plugin_menu_entries(&self) -> Vec<PluginMenuEntry> {
-        let mut entries = Vec::new();
+    /// 收集顺序 = 插件发现顺序（目录名字典序）→ 同一插件内描述符顺序；
+    /// 只保留 `slot` 经 [`host_menu_for_slot`] 映射到 `target` 的条目（§4.1 锚点分派）。
+    /// 排序 = `order` 升序、**稳定**（`sort_by_key` 是稳定排序）：同 `order` 保持收集
+    /// 顺序，即任务书的"同 order 保持插件发现序→描述符序"（**不**用 plugin_id 字典序
+    /// 做 tie-break，那是 spec §4.2 的旧口径，本批任务书明确改为稳定序）。
+    /// 只含启用插件：禁用 → 该插件的条目立即从所有宿主菜单消失。
+    fn plugin_menu_entries_for(&self, target: HostMenu) -> Vec<PluginMenuEntry> {
+        let mut collected: Vec<(i32, PluginMenuEntry)> = Vec::new();
         for bundle in self.enabled_bundles() {
             for menu in &bundle.ui.menus {
-                entries.push(PluginMenuEntry {
+                if host_menu_for_slot(menu.slot.as_str()) != target {
+                    continue;
+                }
+                collected.push((
+                    menu.order,
+                    PluginMenuEntry {
+                        plugin_id: bundle.manifest.id.as_str().to_string(),
+                        plugin_name: bundle.manifest.name.clone(),
+                        label: menu_title(menu, self.lang).to_string(),
+                        command: menu.command.clone(),
+                    },
+                ));
+            }
+        }
+        collected.sort_by_key(|(order, _)| *order);
+        collected.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    /// 顶层「插件」菜单的行数据 = 兜底锚点（[`HostMenu::Plugin`]）的条目。
+    ///
+    /// 宿主没有对应菜单的 slot（今天的 `tools`/`help`）都在这里；排序同
+    /// [`Self::plugin_menu_entries_for`]。
+    fn plugin_menu_entries(&self) -> Vec<PluginMenuEntry> {
+        self.plugin_menu_entries_for(HostMenu::Plugin)
+    }
+
+    /// 插件工具栏按钮（§1.2 `toolbar[]`）：全部**启用**插件，顺序 = 插件发现顺序 →
+    /// 同一插件内描述符顺序（任务书口径；工具栏扩展区不按 `order` 重排）。
+    ///
+    /// 禁用插件 → 按钮立即消失（与菜单同一启用/禁用热更新口径）。
+    fn plugin_toolbar_entries(&self) -> Vec<PluginToolbarEntry> {
+        let mut entries = Vec::new();
+        for bundle in self.enabled_bundles() {
+            for button in &bundle.ui.toolbar {
+                entries.push(PluginToolbarEntry {
                     plugin_id: bundle.manifest.id.as_str().to_string(),
                     plugin_name: bundle.manifest.name.clone(),
-                    label: menu_title(menu, self.lang).to_string(),
-                    command: menu.command.clone(),
+                    label: toolbar_title(button, self.lang).to_string(),
+                    command: button.command.clone(),
                 });
             }
         }
         entries
+    }
+
+    /// 在菜单里画一组插件条目（点击写进 `clicked`；关菜单由调用方负责）。
+    ///
+    /// 不同插件之间强制一条分隔线 + 一个弱化分组标题（= 插件展示名，§4.1"分组标题 =
+    /// `<插件名>`"）；条目悬停提示带插件 id 与命令 id（开发期定位数据来源）。
+    /// 「插件」兜底菜单与各宿主菜单共用这套画法，保证两种落点观感/顺序一致。
+    fn plugin_menu_items(
+        ui: &mut egui::Ui,
+        entries: &[PluginMenuEntry],
+        clicked: &mut Option<String>,
+    ) {
+        let mut previous_plugin: Option<&str> = None;
+        for entry in entries {
+            if let Some(previous) = previous_plugin {
+                if previous != entry.plugin_id.as_str() {
+                    ui.separator();
+                    previous_plugin = None;
+                }
+            }
+            if previous_plugin.is_none() {
+                ui.label(
+                    egui::RichText::new(entry.plugin_name.as_str())
+                        .small()
+                        .weak(),
+                );
+                previous_plugin = Some(entry.plugin_id.as_str());
+            }
+            let response = ui.button(entry.label.as_str()).on_hover_text(format!(
+                "{}（{}）· {}",
+                entry.plugin_name, entry.plugin_id, entry.command
+            ));
+            if response.clicked() {
+                *clicked = Some(entry.command.clone());
+                ui.close();
+            }
+        }
     }
 
     /// 「已安装插件」子菜单的行数据（**含被禁用的**：勾选状态就是启用/禁用开关）。
@@ -1139,6 +1283,9 @@ impl MatiaApp {
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("r1_toolbar").show_inside(ui, |ui| {
             self.regions_drawn[0] = true;
+            // 本帧被点击的命令 id：菜单栏（含各宿主菜单里的插件条目）与插件工具栏共用
+            // **一个**执行入口（[`Self::dispatch_plugin_menu_command`]），闭包结束后统一派发。
+            let mut clicked: Option<String> = None;
             ui.horizontal_wrapped(|ui| {
                 for (group, label) in [
                     ("file", "文件"),
@@ -1146,7 +1293,7 @@ impl MatiaApp {
                     ("insert", "插入"),
                     ("view", "视图"),
                 ] {
-                    ui.menu_button(label, |ui| self.group_menu(ui, group));
+                    ui.menu_button(label, |ui| self.group_menu(ui, group, &mut clicked));
                 }
                 self.plugin_menu(ui);
                 ui.separator();
@@ -1184,10 +1331,36 @@ impl MatiaApp {
                         }
                     });
             });
+            // 第三阶段：插件工具栏按钮（§1.2 `toolbar[]`）。
+            //
+            // 位置 = 菜单栏**下方**一条横向工具栏，仍在既有顶栏面板（region 0）内——
+            // 不新增 region id，[`MatiaApp::regions_visible`] / region 断言不变。
+            // 无启用插件贡献按钮时**整行不画**（连 `horizontal_wrapped` 都不调）→
+            // 面板高度 / 像素与无插件时逐字节相同（任务书"工具栏零高度"）。
+            // 按钮文案 = i18n 解析后的 label（宿主没有内置 icon 表，所以图标位留空，
+            // 任务书："icon 无图标表则只显示 label"）；悬停提示插件名/插件 id/命令 id。
+            let toolbar = self.plugin_toolbar_entries();
+            if !toolbar.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    for entry in &toolbar {
+                        let response = ui.button(entry.label.as_str()).on_hover_text(format!(
+                            "{}（{}）· {}",
+                            entry.plugin_name, entry.plugin_id, entry.command
+                        ));
+                        if response.clicked() {
+                            clicked = Some(entry.command.clone());
+                        }
+                    }
+                });
+            }
+            // 点击（菜单项或工具栏按钮）→ 与命令面板同一个执行分类/落点。
+            if let Some(command) = clicked {
+                let _ = self.dispatch_plugin_menu_command(&command);
+            }
         });
     }
 
-    fn group_menu(&mut self, ui: &mut egui::Ui, group: &str) {
+    fn group_menu(&mut self, ui: &mut egui::Ui, group: &str, clicked: &mut Option<String>) {
         let count = GROUPS
             .iter()
             .find(|(g, _)| *g == group)
@@ -1218,6 +1391,17 @@ impl MatiaApp {
         }
         if group == "view" {
             self.view_theme_menu(ui);
+        }
+        // 插件菜单条目按 slot 锚点挂到**本组宿主菜单**末尾（§4.1：内置项之后 + 分隔线）。
+        // 今天 presenter 的 `MenuSlot` 只有 tools/view/help，所以实际只有"视图"菜单可能
+        // 有内容；文件/编辑/插入也走同一条代码路径（空清单不画），presenter 将来加锚点时
+        // 只需改 [`host_menu_for_slot`] 的表 + 补映射测试。
+        if let Some(target) = host_menu_for_group(group) {
+            let entries = self.plugin_menu_entries_for(target);
+            if !entries.is_empty() {
+                ui.separator();
+                Self::plugin_menu_items(ui, &entries, clicked);
+            }
         }
     }
 
@@ -1273,11 +1457,16 @@ impl MatiaApp {
         }
     }
 
-    /// 顶层「插件」菜单（T-V2 第二阶段）：插件贡献的菜单项 + 「已安装插件」勾选 + 重新加载。
+    /// 顶层「插件」菜单（T-V2 第二/三阶段）：**兜底锚点**的插件菜单项 + 「已安装插件」
+    /// 勾选 + 重新加载。
+    ///
+    /// 第三阶段起，能挂到宿主既有菜单（如"视图"）的条目由 [`Self::group_menu`] 负责；
+    /// 本菜单只收 `slot` 映射到 [`HostMenu::Plugin`] 的条目（`tools`/`help`/未知 slot），
+    /// 同时保留启用/禁用与重新加载入口。
     ///
     /// 与 `view_theme_menu` 同一手法：闭包里只**收集**点击/切换（own 数据），关掉闭包
     /// 再改状态——避免同时持有 `self.plugins` 的借用与 `&mut self`。
-    /// 没有启用插件贡献菜单时仍显示菜单，里面是一个禁用项"（未发现插件）"。
+    /// 没有启用插件贡献菜单时仍显示菜单；真的没有插件包时里面是一个禁用项"（未发现插件）"。
     fn plugin_menu(&mut self, ui: &mut egui::Ui) {
         let entries = self.plugin_menu_entries();
         let installed = self.installed_plugin_entries();
@@ -1285,26 +1474,15 @@ impl MatiaApp {
         let mut toggled: Option<(String, bool)> = None;
         let mut reload = false;
         ui.menu_button("插件", |ui| {
-            if entries.is_empty() {
+            // "（未发现插件）"只在**真的没有插件包**时出现；有插件但没贡献兜底菜单
+            // （例如只贡献 toolbar 或只挂到"视图"菜单）不算"未发现插件"。
+            if entries.is_empty() && installed.is_empty() {
                 ui.add_enabled(false, egui::Button::new("（未发现插件）"));
             }
-            let mut previous_plugin: Option<&str> = None;
-            for entry in &entries {
-                // 同一插件内的条目连在一起，不同插件之间强制一条分隔线（分组可读）。
-                if previous_plugin.is_some_and(|plugin_id| plugin_id != entry.plugin_id) {
-                    ui.separator();
-                }
-                previous_plugin = Some(entry.plugin_id.as_str());
-                let response = ui.button(entry.label.as_str()).on_hover_text(format!(
-                    "{}（{}）· {}",
-                    entry.plugin_name, entry.plugin_id, entry.command
-                ));
-                if response.clicked() {
-                    clicked = Some(entry.command.clone());
-                    ui.close();
-                }
+            Self::plugin_menu_items(ui, &entries, &mut clicked);
+            if !entries.is_empty() {
+                ui.separator();
             }
-            ui.separator();
             ui.menu_button("已安装插件", |ui| {
                 if installed.is_empty() {
                     ui.add_enabled(false, egui::Button::new("（未发现插件）"));
@@ -3990,7 +4168,8 @@ mod tests {
         let conf = test_conf_path("plugin-menus-rendered");
         reset_ui(&mut app, &conf);
 
-        // ① 内容等式：顺序 = 描述符顺序（夹具故意给**降序** `order`，证明不是 order 排序）、
+        // ① 内容等式：夹具故意给**降序** `order`（300 / 200）——第三阶段起同一锚点内按
+        //    `order` 升序**稳定**排序（task-35），所以渲染顺序 = 200 那条在前、300 那条在后；
         //    label 按当前语言（zh-Hans）解析、command 逐条等于插件命令 id。
         let entries = app.plugin_menu_entries();
         assert_eq!(
@@ -3998,16 +4177,16 @@ mod tests {
                 .iter()
                 .map(|entry| entry.label.as_str())
                 .collect::<Vec<_>>(),
-            vec!["重编号题目", "检查格式"],
-            "插件菜单 label 必须是描述符顺序 + zh-Hans 文案"
+            vec!["检查格式", "重编号题目"],
+            "插件菜单 label 必须按 order 升序 + zh-Hans 文案"
         );
         assert_eq!(
             entries
                 .iter()
                 .map(|entry| entry.command.as_str())
                 .collect::<Vec<_>>(),
-            vec![commands[0].as_str(), commands[1].as_str()],
-            "插件菜单命令 id 必须逐条等于夹具里的命令 id（描述符顺序）"
+            vec![commands[1].as_str(), commands[0].as_str()],
+            "插件菜单命令 id 必须逐条等于夹具里的命令 id（order 升序）"
         );
         assert!(
             entries
@@ -4024,7 +4203,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.label.as_str())
                 .collect::<Vec<_>>(),
-            vec!["Renumber exercises", "Check format"],
+            vec!["Check format", "Renumber exercises"],
             "英文界面必须回落到菜单 title 的 en 文案"
         );
         app.lang = Lang::ZhHans;
@@ -4178,8 +4357,8 @@ mod tests {
                 .iter()
                 .map(|entry| entry.label.as_str())
                 .collect::<Vec<_>>(),
-            vec!["重编号题目", "检查格式"],
-            "重新启用后菜单条目必须立即恢复（同顺序同文案）"
+            vec!["检查格式", "重编号题目"],
+            "重新启用后菜单条目必须立即恢复（同顺序同文案：order 升序稳定）"
         );
         assert_eq!(
             app.palette_commands()
@@ -4265,6 +4444,296 @@ mod tests {
         );
         // 性能：耗时只打印（不设阈值断言，避免机器噪声假红；交付报告引用实测值）。
         println!("插件重新加载耗时：{elapsed:?}（1 个插件包，含 manifest + menus JSON 全量校验）");
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    // ───────────────────────── T-V2 第三阶段：工具栏 + 菜单 slot/order ─────────────────────────
+
+    /// 工具栏按钮渲染（任务书交付物 1）：夹具插件含 2 个 `toolbar[]` 按钮 → 按钮数据
+    /// 内容等式（label 顺序 + 命令 id + 归属插件）；点击 → 与插件菜单**同一个**执行入口
+    /// （插件命令逐字 S-20、不执行打开/导出；内置命令走既有执行入口）；无插件时没有
+    /// 工具栏按钮（整行不画 = 零高度，region 契约不变）。
+    #[test]
+    fn test_plugin_toolbar_buttons_rendered() {
+        use crate::plugins::test_fixtures::PluginFixture;
+
+        let fixture = PluginFixture::new("plugin-toolbar");
+        // `order` 故意降序（40 → 20）：工具栏顺序 = 描述符顺序（任务书口径），不按 order 排。
+        let commands = fixture.add_toolbar_plugin(
+            "jiaofu",
+            "com.example.jiaofu",
+            "教辅排版助手",
+            &[
+                (
+                    "renumber",
+                    &[("zh-Hans", "重编号"), ("en", "Renumber")],
+                    "numbering",
+                    40,
+                ),
+                (
+                    "check",
+                    &[("zh-Hans", "检查格式"), ("en", "Check format")],
+                    "check",
+                    20,
+                ),
+            ],
+        );
+        let Some((mut app, _ctx, _painter)) = open_sample_at(Some(fixture.root())) else {
+            return;
+        };
+        let conf = test_conf_path("plugin-toolbar-rendered");
+        reset_ui(&mut app, &conf);
+
+        // ① 内容等式：label 顺序 + 命令 id + 归属插件（悬停提示的数据来源）。
+        let buttons = app.plugin_toolbar_entries();
+        assert_eq!(
+            buttons
+                .iter()
+                .map(|button| button.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["重编号", "检查格式"],
+            "工具栏按钮 label 必须是描述符顺序 + zh-Hans 文案"
+        );
+        assert_eq!(
+            buttons
+                .iter()
+                .map(|button| button.command.as_str())
+                .collect::<Vec<_>>(),
+            vec![commands[0].as_str(), commands[1].as_str()],
+            "工具栏按钮命令 id 必须逐条等于夹具里的命令 id（描述符顺序）"
+        );
+        assert!(
+            buttons
+                .iter()
+                .all(|button| button.plugin_id == "com.example.jiaofu"
+                    && button.plugin_name == "教辅排版助手"),
+            "每个工具栏按钮必须带归属插件 id/名（悬停提示的数据来源）"
+        );
+
+        // ② i18n 回落与菜单同一实现：切英文 → 取 `en` 文案。
+        app.lang = Lang::En;
+        assert_eq!(
+            app.plugin_toolbar_entries()
+                .iter()
+                .map(|button| button.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Renumber", "Check format"],
+            "英文界面必须回落到工具栏 title 的 en 文案"
+        );
+        app.lang = Lang::ZhHans;
+
+        // ③ 点击按钮 = 调工具栏按钮的点击落点 → **与插件菜单完全一致**的执行入口：
+        //    插件命令给逐字 S-20，不执行打开/导出动作。
+        let action = app.dispatch_plugin_menu_command(&commands[0]);
+        assert_eq!(
+            action,
+            Some(CommandAction::PluginRuntimeUnavailable),
+            "工具栏上的插件命令必须解析成 PluginRuntimeUnavailable（不假装执行成功）"
+        );
+        assert_eq!(
+            app.note.as_deref(),
+            Some("插件运行时未接入（S-20）"),
+            "点击工具栏按钮的提示必须逐字等于任务书文案"
+        );
+        assert_eq!(
+            app.dispatch,
+            DispatchCounts::default(),
+            "点击工具栏按钮不得执行打开/导出等已实现动作"
+        );
+
+        // ④ 内置命令 id → 交给既有执行入口（与插件菜单同一个落点，不重复实现动作）。
+        assert_eq!(
+            app.dispatch_plugin_menu_command("file.open"),
+            Some(CommandAction::OpenDocument),
+            "工具栏上的内置 file.open 必须解析成 OpenDocument"
+        );
+        assert_eq!(
+            app.dispatch.open, 1,
+            "工具栏上的内置 file.open 必须真的走 dispatch_open（既有命令执行入口）"
+        );
+
+        // ⑤ 无插件时不得有工具栏按钮：整行不画（零高度）→ 6 区可见性/处理契约不变。
+        let empty_dir = empty_plugin_dir();
+        let Some((empty_app, _ctx2, _painter2)) = open_sample_at(Some(&empty_dir)) else {
+            return;
+        };
+        assert!(
+            empty_app.plugin_toolbar_entries().is_empty(),
+            "无插件时不得有工具栏按钮（该行不画 = 零高度）"
+        );
+        assert_eq!(
+            empty_app.regions_visible(),
+            [true, true, true, true, false, true],
+            "工具栏零高度时 6 区可见性必须逐项等于既有布局契约"
+        );
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    /// 菜单 slot 锚点 + order 排序（任务书交付物 2）：两个插件、多个 slot/order（含同
+    /// order）→ 每个宿主菜单/兜底菜单的条目顺序内容等式（order 升序、**稳定**：同 order
+    /// 保持插件发现序→描述符序）；宿主没有对应菜单的 slot 与未知 slot → 兜底「插件」菜单。
+    #[test]
+    fn test_plugin_menu_slot_mapping_and_order() {
+        use crate::plugins::test_fixtures::PluginFixture;
+
+        // ① 锚点表本身：本壳 4 个既有内容菜单都能被 slot 名命中；没有对应宿主菜单的
+        //    slot（presenter 今天的 tools/help）与未知 slot → 兜底「插件」菜单。
+        assert_eq!(host_menu_for_slot("file"), HostMenu::File);
+        assert_eq!(host_menu_for_slot("edit"), HostMenu::Edit);
+        assert_eq!(host_menu_for_slot("insert"), HostMenu::Insert);
+        assert_eq!(host_menu_for_slot("view"), HostMenu::View);
+        assert_eq!(host_menu_for_slot("tools"), HostMenu::Plugin);
+        assert_eq!(host_menu_for_slot("help"), HostMenu::Plugin);
+        assert_eq!(
+            host_menu_for_slot("no-such-slot"),
+            HostMenu::Plugin,
+            "未知 slot 必须收进兜底「插件」菜单"
+        );
+
+        // ② 两个插件：目录名字典序 a-first < b-second = 插件发现顺序；
+        //    插件 id 故意反向（zeta > alpha）——用来证明同 order 的 tie-break 是
+        //    **插件发现序→描述符序**，而不是 spec §4.2 旧口径的 plugin_id 字典序。
+        let fixture = PluginFixture::new("slot-order");
+        let first = fixture.add_slot_menu_plugin(
+            "a-first",
+            "com.example.zeta",
+            "甲插件",
+            &[
+                (
+                    "vlow",
+                    "vlow",
+                    &[("zh-Hans", "甲·视图低"), ("en", "A view low")],
+                    "view",
+                    10,
+                ),
+                (
+                    "vhigh",
+                    "vhigh",
+                    &[("zh-Hans", "甲·视图高"), ("en", "A view high")],
+                    "view",
+                    20,
+                ),
+                (
+                    "tools",
+                    "tools",
+                    &[("zh-Hans", "甲·工具"), ("en", "A tools")],
+                    "tools",
+                    5,
+                ),
+                (
+                    "help",
+                    "help",
+                    &[("zh-Hans", "甲·帮助"), ("en", "A help")],
+                    "help",
+                    1,
+                ),
+            ],
+        );
+        let second = fixture.add_slot_menu_plugin(
+            "b-second",
+            "com.example.alpha",
+            "乙插件",
+            &[
+                (
+                    "vsame",
+                    "vsame",
+                    &[("zh-Hans", "乙·视图同序"), ("en", "B view same")],
+                    "view",
+                    10,
+                ),
+                (
+                    "tools",
+                    "tools",
+                    &[("zh-Hans", "乙·工具"), ("en", "B tools")],
+                    "tools",
+                    5,
+                ),
+                (
+                    "help",
+                    "help",
+                    &[("zh-Hans", "乙·帮助"), ("en", "B help")],
+                    "help",
+                    0,
+                ),
+            ],
+        );
+        let Some((mut app, _ctx, _painter)) = open_sample_at(Some(fixture.root())) else {
+            return;
+        };
+        let conf = test_conf_path("plugin-slot-order");
+        reset_ui(&mut app, &conf);
+
+        // ③ 视图菜单：order 升序 10 / 10 / 20；同 order=10 按发现顺序 → 甲的 vlow 在乙的
+        //    vsame 之前（若按 plugin_id 字典序 alpha < zeta 会反过来）。
+        let view = app.plugin_menu_entries_for(HostMenu::View);
+        assert_eq!(
+            view.iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["甲·视图低", "乙·视图同序", "甲·视图高"],
+            "视图菜单 label 顺序 = order 升序 + 同 order 稳定（发现序）"
+        );
+        assert_eq!(
+            view.iter()
+                .map(|entry| entry.command.as_str())
+                .collect::<Vec<_>>(),
+            vec![first[0].as_str(), second[0].as_str(), first[1].as_str()],
+            "视图菜单命令 id 必须逐条等于夹具命令 id（order 升序 + 稳定 tie-break）"
+        );
+
+        // ④ 兜底「插件」菜单：tools/help 都收在这里；order 升序 0 / 1 / 5 / 5；
+        //    同 order=5 按发现顺序 → 甲的工具在乙的工具之前。
+        let fallback = app.plugin_menu_entries();
+        assert_eq!(
+            fallback
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["乙·帮助", "甲·帮助", "甲·工具", "乙·工具"],
+            "兜底「插件」菜单 label 顺序 = order 升序 + 同 order 稳定（发现序）"
+        );
+        assert_eq!(
+            fallback
+                .iter()
+                .map(|entry| entry.command.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                second[2].as_str(),
+                first[3].as_str(),
+                first[2].as_str(),
+                second[1].as_str()
+            ],
+            "兜底「插件」菜单命令 id 必须逐条等于夹具命令 id（tools/help 全在兜底）"
+        );
+
+        // ⑤ 宿主文件/编辑/插入菜单：presenter 今天没有能映射过去的 slot → 空清单
+        //    （渲染时整段不画，不影响内置菜单）。
+        for target in [HostMenu::File, HostMenu::Edit, HostMenu::Insert] {
+            assert!(
+                app.plugin_menu_entries_for(target).is_empty(),
+                "{target:?} 菜单今天不得有插件条目（presenter 没有对应 slot）"
+            );
+        }
+
+        // ⑥ 禁用甲插件 → 视图/兜底里的甲条目立即消失（slot 分派同样吃启用状态热更新）。
+        app.set_plugin_enabled("com.example.zeta", false);
+        assert_eq!(
+            app.plugin_menu_entries_for(HostMenu::View)
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["乙·视图同序"],
+            "禁用甲插件后视图菜单必须只剩乙的条目"
+        );
+        assert_eq!(
+            app.plugin_menu_entries()
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["乙·帮助", "乙·工具"],
+            "禁用甲插件后兜底菜单必须只剩乙的条目"
+        );
+        app.set_plugin_enabled("com.example.zeta", true);
         let _ = std::fs::remove_file(&conf);
     }
 }
