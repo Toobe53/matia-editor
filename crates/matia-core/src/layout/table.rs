@@ -335,13 +335,56 @@ pub(crate) fn build_table(
 ///
 /// `metrics` 用正文字号的行度量：v1 每个表行恰好占一个正文行距，于是 pass 2 可以
 /// 像普通行一样贴网格、按页容量切片。
+///
+/// # 块文本（R-33）
+///
+/// 表格块也带 [`BuiltBlock::text`]（T-073 / ADR-0024 的通道，R-33 补齐生成块）：
+///
+/// - **一行 = 行文本**：该行**非空**单元格文本按**视觉顺序**（列序 = 版心内 x 递增
+///   序）用单个 ASCII 空格 `U+0020` 连接。为什么行内要有分隔符：列宽算法会把余量
+///   均分给各列（[`column_widths`]），相邻单元格之间有一段**几何间隙**；没有分隔符
+///   的 "甲乙" 与一个单元格文本 "甲乙" 在文本层里不可区分，复制表格时列语义会丢。
+///   为什么**跳过空单元格**：空单元格没有字形，若仍插分隔符，行首会出现一段
+///   "无字形可挂"的空白（`text_items` 的空白回填只挂在**前一个**字形上，行首空白
+///   会丢），行尾会多一个源内容里没有的空格；跳过它既保住"文本层 == 块文本"的
+///   等式，也不丢任何实际内容（缺列补空的格子本来就是空的）。
+///   v1 单元格是单行文本，不存在"单元格内空格"与分隔符混淆的问题。
+/// - **行与行之间不加分隔符**：每个表行是 `Block.lines` 里的一整行（`Line`），
+///   PDF 文本层的行分隔 `\n` 由 `to_pdf_text` 按行给出。
+/// - **簇区间重编号**：单元格字形的 `[cluster_start, cluster_end)` 原本是**本格
+///   文本**的字节空间；这里整体平移到块文本里该格文本的起点，于是块内每行字形的
+///   簇区间仍然单调、可被 `render/pdf.rs::text_items` 逐行映射（与普通文本块同一条
+///   映射路径，空格/多码点全部保真）。
 pub(crate) fn to_built_block(tb: &TableBox, metrics: KindMetrics) -> BuiltBlock {
     let width = tb.widths.iter().fold(Length::ZERO, |acc, w| acc + *w);
+    let mut text = String::new();
     let mut lines: Vec<Line> = Vec::with_capacity(tb.rows.len());
     for row in &tb.rows {
         let mut glyphs: Vec<GlyphBox> = Vec::new();
+        let mut first_non_empty = true;
         for cell in &row.cells {
-            glyphs.extend(cell.glyphs.iter().copied());
+            if cell.text.is_empty() {
+                continue; // 空单元格：没有字形、也没有内容可进块文本
+            }
+            if !first_non_empty {
+                // 列分隔符：一个 ASCII 空格（见本函数文档的"列间为什么是空格"）。
+                text.push(' ');
+            }
+            first_non_empty = false;
+            let cell_base = text.len();
+            for glyph in &cell.glyphs {
+                let mut shifted = *glyph;
+                // 单元格字形的簇区间是格内文本的字节空间 → 平移到块文本的绝对偏移。
+                // `u32` 是 `GlyphBox` 的簇坐标类型（单块 > 4 GiB 不在排版设计范围）。
+                shifted.cluster_start =
+                    u32::try_from(cell_base.saturating_add(glyph.cluster_start as usize))
+                        .unwrap_or(u32::MAX);
+                shifted.cluster_end =
+                    u32::try_from(cell_base.saturating_add(glyph.cluster_end as usize))
+                        .unwrap_or(u32::MAX);
+                glyphs.push(shifted);
+            }
+            text.push_str(&cell.text);
         }
         lines.push(Line {
             glyphs,
@@ -360,9 +403,7 @@ pub(crate) fn to_built_block(tb: &TableBox, metrics: KindMetrics) -> BuiltBlock 
     BuiltBlock {
         id: tb.id,
         kind: BlockKind::Paragraph,
-        // 表行没有单一源文本（单元格各有一份块文本、簇区间按单元格局部编号），
-        // 留空 → 渲染侧按字形反推（T-073 / ADR-0024 的生成块兜底路径）。
-        text: String::new(),
+        text,
         lines,
         break_to_line: BreakToLine::identity(n),
         metrics,
@@ -598,6 +639,27 @@ mod tests {
         assert_eq!(block.lines.len(), 2, "一行 = 一个表行");
         let row_text: String = block.lines[0].glyphs.iter().map(|g| g.ch).collect();
         assert_eq!(row_text, "甲乙", "单元格文本必须进入行盒字形");
+        // R-33：块文本 = 每行非空单元格文本按视觉顺序用单空格连接，行间无分隔符；
+        // 第二行缺列的空单元格**跳过**（不留行尾空格、也不丢内容）。
+        assert_eq!(
+            block.text, "甲 乙丙",
+            "表格块文本：行内单空格连接非空单元格、行间无分隔符"
+        );
+        // 簇区间是块文本的合法字节区间（PDF 文本层按它切映射文本）。
+        for line in &block.lines {
+            for glyph in &line.glyphs {
+                let (start, end) = (glyph.cluster_start as usize, glyph.cluster_end as usize);
+                assert!(
+                    start < end && end <= block.text.len(),
+                    "簇区间必须落在块文本内：{start}..{end} / {}",
+                    block.text.len()
+                );
+                assert!(
+                    block.text.is_char_boundary(start) && block.text.is_char_boundary(end),
+                    "簇区间必须是 UTF-8 字符边界"
+                );
+            }
+        }
         let meta = block.table.as_ref().expect("表盒必须带跨页元数据");
         assert_eq!(meta.header_rows, 1);
         assert_eq!(

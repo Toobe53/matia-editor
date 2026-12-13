@@ -63,6 +63,13 @@ pub(crate) struct RefSite {
 pub(crate) struct NoteLayout {
     /// 行（字形 x 从 0 起；编号与版心左缘偏移在落页时补）
     pub(crate) lines: Vec<Line>,
+    /// **注文源文本**（R-33）：`NoteSection` 收的是 `Footnote` 节点文本，这里原样
+    /// 保存一份，供落页阶段构造页底注区块的 [`BuiltBlock::text`]（编号 + 注文）。
+    ///
+    /// 为什么不从 `lines` 反推：空白（KP 胶）不产字形、连字一个字形覆盖多个码点，
+    /// 反推必丢（与 ADR-0024 §1.1 的 S-19 病根同源）。这里只多一份 `String`
+    /// （注文总量级 = 每页几条 × 几十字），换文本层 100% 保真。
+    pub(crate) text: String,
 }
 
 /// 上标引用的几何参数（T-060 裁决：字号 0.6× 正文字号、基线抬升 0.35× 正文字号）。
@@ -163,9 +170,12 @@ pub(crate) struct BuiltBlock {
     /// 原样穿到 [`super::Block::text`]，供 PDF 书签标题与文本层对齐使用。
     ///
     /// 不变量：非空时，块内每个字形的 `[cluster_start, cluster_end)` 都是这个字符串
-    /// 的合法 UTF-8 字节区间（`tests/edit_metadata.rs` 等钉着）；
-    /// **生成块**（表格 / 目录 / 页码）没有"单一源文本"的对齐关系，这里留空
-    /// （渲染侧见到空文本走旧的字形反推路径——那是它们的正确行为）。
+    /// 的合法 UTF-8 字节区间（`tests/edit_metadata.rs` 等钉着）。
+    ///
+    /// 生成块（R-33 起）也带块文本，等式写在各构造点：表格块（`layout/table.rs::
+    /// to_built_block`）、目录块（本模块 [`build_toc_block`]）、页底注区块
+    /// （`layout/stack.rs::append_note_block`）。页码块本来就是普通 `Flow::Text`，
+    /// 块文本 = 页码标签。定高盒没有字形，仍为空串。
     pub(crate) text: String,
     /// 行（`glyphs[i].baseline` 与 `baseline` 均为 0，由 pass 2 填）
     ///
@@ -993,6 +1003,24 @@ fn digit_advance(font: &FontRef<'_>, em: Length) -> Length {
 /// 为什么预留是常数）。标题超长时按行盒规则换行（多行条目），页码标签仍贴在该条目
 /// **最后一行**的右缘。
 ///
+/// # 块文本（R-33）
+///
+/// 目录块也带 [`BuiltBlock::text`]（T-073 / ADR-0024 的通道，R-33 补齐生成块）：
+///
+/// ```text
+/// 块文本 = 条目 0 文本 + 条目 1 文本 + …，条目文本 = 标题 + 页码标签
+/// ```
+///
+/// - **标题**就是 `TocEntry::title`（与标题块文本同源：编号入口下含 `编号 + 全角空格`，
+///   例：`1　第一章`），**不是**从字形反推的串——全角空格是 KP 胶、不产字形，只有
+///   块文本通道能把它带进 PDF 文本层；
+/// - **页码标签**贴在该条目最后一行的右缘（[`append_page_label`]），文本序上紧跟标题；
+/// - **条与条之间不加分隔符**：目录块的 `Block.lines` 已经是"一条目至少一行"的视觉
+///   行序，PDF 文本层的行分隔 `\n` 由 `to_pdf_text` 按行给出；
+/// - 标题字形的簇区间从**本条目标题在块文本里的字节起点**起编号（[`Self`] 的
+///   `cluster_start/cluster_end` 是块内绝对字节偏移，与普通文本块同一坐标系），
+///   `render/pdf.rs::text_items` 因此能逐行映射、空白按源顺序回填。
+///
 /// 返回 `None`：一条行都产不出（条目全空/全缺字）——不产空块（PRD §7.1）。
 fn build_toc_block(
     flow: &TocFlow,
@@ -1011,6 +1039,8 @@ fn build_toc_block(
             .milli()
             .saturating_mul(TOC_LABEL_RESERVE_DIGITS),
     );
+    // R-33：目录块的块文本（见本函数文档的等式）。
+    let mut text = String::new();
     let mut lines: Vec<Line> = Vec::new();
     for entry in &flow.entries {
         let indent = Length::from_milli(
@@ -1041,18 +1071,36 @@ fn build_toc_block(
         ) else {
             continue; // 该条目标题排不出字形：跳过，不产空行
         };
+        // 本条目的块文本起点：先记标题在块文本里的字节偏移，再把标题字形簇区间
+        // 平移进去（`sub.lines` 的簇是标题串的局部字节空间）。
+        let entry_base = text.len();
+        let entry_base32 = u32::try_from(entry_base).unwrap_or(u32::MAX);
+        text.push_str(&entry.title);
         let mut last_of_entry: Option<usize> = None;
         for mut line in sub.lines {
             // 缩进是**块内每行**的几何偏移，不改 block 契约：行内字形整体右移。
             for g in &mut line.glyphs {
                 g.x += indent;
+                g.cluster_start = g.cluster_start.saturating_add(entry_base32);
+                g.cluster_end = g.cluster_end.saturating_add(entry_base32);
             }
             line.width += indent;
             lines.push(line);
             last_of_entry = Some(lines.len() - 1);
         }
         if let Some(idx) = last_of_entry {
-            append_page_label(&mut lines[idx], &entry.label, font, em, content_width);
+            // 标签文本紧跟在标题之后（`entry_base + 标题字节数`），字形簇区间也按
+            // 这个起点编号——对齐关系与标题同一条通道。
+            let label_base = entry_base.saturating_add(entry.title.len());
+            let label_text = append_page_label(
+                &mut lines[idx],
+                &entry.label,
+                font,
+                em,
+                content_width,
+                label_base,
+            );
+            text.push_str(&label_text);
         }
     }
     if lines.is_empty() {
@@ -1062,9 +1110,8 @@ fn build_toc_block(
     Some(BuiltBlock {
         id: flow.id,
         kind: BlockKind::Paragraph,
-        // 生成块没有单一源文本（每条目各有一份标题串，簇区间按条目局部编号），
-        // 留空 → 渲染侧按字形反推（T-073 的生成块兜底路径）。
-        text: String::new(),
+        // R-33：生成块也带块文本（等式见本函数文档）。
+        text,
         lines,
         // 目录块的"断点"是我们自己产出的行：每个断点恰好产出一行（恒等映射）。
         // pass 2 的孤寡行判据吃的是行数，与断点语义无关。
@@ -1079,38 +1126,48 @@ fn build_toc_block(
 /// 把页码标签右对齐到版心右缘，追加到 `line` 末尾（T-019）。
 ///
 /// 标签**不进标题的断行文本**（否则标签位数会改变断点/行数，破坏不动点稳定性）；
-/// 它是"排完之后贴上去的字形"。因为目录块不参与编辑层 `DocMap`（生成块不在
-/// `paragraphs_indexed` 里），标签字形没有对应的源文本字节——簇区间锚到标题末字形的
-/// 簇上，保证 `cluster_start < cluster_end` 这条 `GlyphBox` 不变量仍然成立。
+/// 它是"排完之后贴上去的字形"。
+///
+/// # 簇区间（R-33）
+///
+/// `label_base` 是标签文本在**目录块块文本**里的字节起点（紧跟本条目标题）。每个
+/// 标签字形拿自己的单字符字节区间 `[label_base + off, label_base + off + len)`，
+/// 于是 `[cluster_start, cluster_end)` 仍是块文本的合法 UTF-8 区间、且与标题末字形
+/// 的簇区间保持单调（PDF 文本层能逐行映射出 `标题 + 标签`）。
+///
+/// 返回**实际追加进块文本的标签串**：缺字（理论不可能，数字是字体必备字符）会被
+/// 跳过，返回值只含真的产出了字形的字符——块文本与字形映射因此永远对得上。
 fn append_page_label(
     line: &mut Line,
     label: &str,
     font: &FontRef<'_>,
     em: Length,
     content_width: Length,
-) {
-    let mut glyphs: Vec<(skrifa::GlyphId, char, Length)> = Vec::new();
+    label_base: usize,
+) -> String {
+    // (gid, char, 步进, 簇起点, 簇终点)：簇区间是块文本的绝对字节偏移。
+    let mut glyphs: Vec<(skrifa::GlyphId, char, Length, u32, u32)> = Vec::new();
+    let mut used = String::new();
     let mut width = Length::ZERO;
     for c in label.chars() {
         let Some(gid) = crate::outline::glyph_for(font, c) else {
             continue; // 缺字：跳过该位（行内少一位总比整块丢内容好）
         };
         let adv = crate::outline::advance(font, gid, em);
-        glyphs.push((gid, c, adv));
+        let start = u32::try_from(label_base.saturating_add(used.len())).unwrap_or(u32::MAX);
+        used.push(c);
+        let end = u32::try_from(label_base.saturating_add(used.len())).unwrap_or(u32::MAX);
+        glyphs.push((gid, c, adv, start, end));
         width += adv;
     }
     if glyphs.is_empty() {
-        return;
+        return used;
     }
-    let anchor = match line.glyphs.last() {
-        Some(g) => (g.cluster_start, g.cluster_end),
-        None => (0, 1),
-    };
     let mut x = content_width - width;
     if x.milli() < 0 {
         x = Length::ZERO;
     }
-    for (gid, ch, adv) in glyphs {
+    for (gid, ch, adv, cluster_start, cluster_end) in glyphs {
         line.glyphs.push(GlyphBox {
             gid,
             ch,
@@ -1118,8 +1175,8 @@ fn append_page_label(
             baseline: Length::ZERO, // 由 pass 2 统一赋值
             advance: adv,
             size: em,
-            cluster_start: anchor.0,
-            cluster_end: anchor.1,
+            cluster_start,
+            cluster_end,
         });
         x += adv;
     }
@@ -1127,6 +1184,7 @@ fn append_page_label(
     if line.width < content_width {
         line.width = content_width;
     }
+    used
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1301,8 +1359,14 @@ fn build_note_section(
             &[],
             Length::ZERO,
         )
-        .map(|(block, _refs)| NoteLayout { lines: block.lines })
-        .unwrap_or(NoteLayout { lines: Vec::new() });
+        .map(|(block, _refs)| NoteLayout {
+            lines: block.lines,
+            text: text.clone(),
+        })
+        .unwrap_or(NoteLayout {
+            lines: Vec::new(),
+            text: text.clone(),
+        });
         let height = Length::from_milli(
             i32::try_from(layout.lines.len())
                 .unwrap_or(i32::MAX)

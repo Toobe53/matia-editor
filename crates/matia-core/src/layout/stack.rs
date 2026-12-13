@@ -1052,6 +1052,23 @@ fn materialize(
 ///
 /// 注区放在版心底往上 `注区高` 处：`top = 版心高 − Σ注文高`。占高与规划阶段
 /// （[`NoteSection::heights`]）同源，所以"规划说放得下"与"落页真的放得下"不会打架。
+///
+/// # 块文本（R-33）
+///
+/// 注区块也带 [`Block::text`]（T-073 / ADR-0024 的通道，R-33 补齐生成块）：
+///
+/// ```text
+/// 块文本 = 注 0 段 + 注 1 段 + …，注 k 段 = 页内编号 + 注文源文本
+/// ```
+///
+/// - **页内编号**是排版期生成的阿拉伯数字（1..k，每页重编号），与行首编号字形逐字
+///   对应；**注文源文本**来自 [`NoteLayout::text`]（`Footnote` 节点的文本，不是从
+///   字形反推——空白/连字只有源文本能还原）；
+/// - 注文之间的换行是 `Block.lines` 的行结构（PDF 文本层的 `\n` 由 `to_pdf_text`
+///   给出），条与条之间**不加**额外分隔符；
+/// - 编号字形与注文字形的簇区间都重编号成**块文本的绝对字节偏移**（编号每个数字
+///   一字节、注文按其在段内的字节位置平移），于是块内每行的簇区间单调、
+///   `render/pdf.rs::text_items` 能逐行映射出"编号 + 注文"。
 fn append_note_block(
     page: &mut Page,
     notes: &NoteSection,
@@ -1066,6 +1083,8 @@ fn append_note_block(
     let height = note_page_height(notes, page_notes);
     let top = content_height - height;
     let m = notes.metrics;
+    // R-33：注区块的块文本（等式见本函数文档）。
+    let mut text = String::new();
     let mut lines: Vec<Line> = Vec::new();
     let mut cursor = top;
     for (k, &note_index) in page_notes.iter().enumerate() {
@@ -1073,6 +1092,13 @@ fn append_note_block(
         let Some(layout) = notes.notes.get(note_index) else {
             continue;
         };
+        // 本注段 = 页内编号 + 注文源文本；编号数字是 ASCII，每位一个字节。
+        let number_text = number.to_string();
+        let number_base = text.len();
+        text.push_str(&number_text);
+        let number_bytes = number_text.len();
+        let note_base = text.len();
+        text.push_str(&layout.text);
         let note_height = notes
             .heights
             .get(note_index)
@@ -1092,6 +1118,8 @@ fn append_note_block(
                 baseline,
                 (0, 1),
             );
+            // R-33：编号字形簇区间 → 块文本里的编号字节（每个数字一字节）。
+            assign_number_clusters(&mut glyphs, number_base, number_bytes);
             *page_glyph_count += glyphs.len();
             lines.push(Line {
                 glyphs,
@@ -1121,11 +1149,16 @@ fn append_note_block(
                     baseline,
                     (0, 1),
                 );
+                // R-33：编号字形簇区间 → 块文本里的编号字节。
+                assign_number_clusters(&mut glyphs, number_base, number_bytes);
             }
             for g in &source.glyphs {
                 let mut glyph = *g;
                 glyph.x += notes.text_offset;
                 glyph.baseline = baseline;
+                // R-33：注文字形的簇区间是本注文本的局部字节空间 → 平移到块文本。
+                glyph.cluster_start = shifted_cluster(glyph.cluster_start, note_base);
+                glyph.cluster_end = shifted_cluster(glyph.cluster_end, note_base);
                 glyphs.push(glyph);
             }
             *page_glyph_count += glyphs.len();
@@ -1145,14 +1178,34 @@ fn append_note_block(
         id: FOOTNOTE_AREA_ID,
         fragment: u16::try_from(page_index).unwrap_or(u16::MAX),
         kind: BlockKind::Paragraph,
-        // 注区块没有单一源文本（每页注文/编号都是排版期生成的），留空走字形兜底。
-        text: String::new(),
+        // R-33：生成块也带块文本（编号 + 注文，等式见本函数文档）。
+        text,
         lines,
         top,
         ascent: m.ascent,
         descent: m.descent,
         pitch: m.pitch,
     });
+}
+
+/// `offset` 平移到块文本坐标（`u32` 饱和；单块 > 4 GiB 不在排版设计范围）。
+fn shifted_cluster(cluster: u32, offset: usize) -> u32 {
+    u32::try_from(offset.saturating_add(cluster as usize)).unwrap_or(u32::MAX)
+}
+
+/// 把 `glyphs` 开头 `bytes` 个编号字形的簇区间对到块文本 `[base, base+bytes)`：
+/// 第 `k` 个数字占 `[base+k, base+k+1)`（编号是 ASCII 十进制，每位一字节）。
+///
+/// 只在**页底注区块**的编号上调用；正文里的上标引用行仍沿用 T-016 的"共享锚点簇"
+/// 语义（它不是本任务的范围，且改它会破坏正文块的簇区间契约）。
+fn assign_number_clusters(glyphs: &mut [GlyphBox], base: usize, bytes: usize) {
+    for (index, glyph) in glyphs.iter_mut().take(bytes).enumerate() {
+        glyph.cluster_start = shifted_cluster(u32::try_from(index).unwrap_or(u32::MAX), base);
+        glyph.cluster_end = shifted_cluster(
+            u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX),
+            base,
+        );
+    }
 }
 
 /// 注文编号的左缘 x：右对齐到 `label_reserve` 的右缘（编号位数 < 预留位数时靠右）。
@@ -1268,7 +1321,9 @@ fn table_headers(items: &[BuiltItem]) -> Vec<(BlockId, Line)> {
 }
 
 /// 块 id → 块文本（T-073 / ADR-0024）：pass 1 的 `BuiltBlock::text` 原样带到
-/// [`Block::text`] 上。生成块（表格/目录/页码）的文本为空 → 不登记（渲染侧兜底）。
+/// [`Block::text`] 上。R-33 起生成块（表格 / 目录 / 页码）也有块文本 → 同样登记；
+/// 页底注区块的文本由 [`append_note_block`] 在落页时构造（它不在 pass 1 的盒子序列里）。
+/// 只有文本为空串的盒子（定高盒）不登记，渲染侧对它们没有可映射内容。
 ///
 /// 为什么在落页阶段现算而不是放进 [`Placement`]：`Placement` 是 `Copy`（缓存层的
 /// 计划拼接吃它），塞 `String` 会让每行都复制一份块文本；这里只登记 `&str` 借用

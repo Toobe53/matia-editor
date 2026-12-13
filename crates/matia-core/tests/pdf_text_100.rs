@@ -3,12 +3,23 @@
 //! **T-073 / S-19 验收**：块文本通道 → PDF 书签标题与文本层 100% 保真
 //! （D-21 已批准；通道设计见 `docs/adr/0024-layoutresult-block-text.md`）。
 //!
-//! 两条判据，名字是任务书钉死的：
+//! T-073 的两条判据（名字是任务书钉死的）：
 //!
 //! | # | 断言 | 测试 |
 //! |---|---|---|
 //! | 1 | `/Outlines` 的 `/Title` 解码后 == 源标题（含空格/连字多码点） | [`test_pdf_outlines_title_from_block_text`] |
 //! | 2 | 文本层序列（去行分隔）== 源文本序列，逐字节相等（空格不丢、连字逐字符） | [`test_text_layer_sequence_roundtrip_100pct`] |
+//!
+//! **R-33 续作**：生成块（表格行 / 目录行 / 页码 / 脚注区）也补上 `Block.text`，
+//! 文本层对含表/目录/脚注文档同样逐字节保真（T-073 时这些块走字形反推，
+//! 见 ADR-0024 §3.1-1 的登记缺口）：
+//!
+//! | # | 断言 | 测试 |
+//! |---|---|---|
+//! | 3 | 四类生成块的 `Block.text` == 源内容等式，且簇区间可映射 | [`test_generated_block_text_channels`] |
+//! | 4 | 含表格+目录文档：文本层序列 == 期望（表格列间空格不丢） | [`test_text_layer_100pct_with_tables_and_toc`] |
+//! | 5 | 含脚注文档：注区块文本层序列 == `编号+注文`（空格不丢） | [`test_text_layer_footnote_area_100pct`] |
+//! | 6 | 负控制：无生成块样张三格式 sha 与改前逐字节相同 | [`test_no_generated_block_document_unchanged`] |
 //!
 //! # 为什么这是"通道级"判据
 //!
@@ -31,9 +42,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use matia_core::doc::{Node, NodeProps, Tree};
-use matia_core::layout::{layout, layout_blocks, BlockKind, LayoutResult, PageSetup};
+use matia_core::layout::{
+    layout, layout_blocks, paragraphs_from_text, Block, BlockKind, LayoutResult, Line, PageSetup,
+    FOOTNOTE_AREA_ID,
+};
 use matia_core::render::pdf::{layout_to_pdf, to_pdf_text};
+use matia_core::render::registry::{Capabilities, ExportOpts, ExporterId, Registry};
 use skrifa::FontRef;
+use std::path::PathBuf;
 
 // ---------------------------------------------------------------------------
 // 夹具
@@ -333,4 +349,547 @@ fn test_block_text_channel_is_source_text() {
         return;
     };
     assert!(ok);
+}
+
+// ---------------------------------------------------------------------------
+// R-33：生成块（表格行 / 目录行 / 页码 / 脚注区）的块文本通道与文本层 100%
+// ---------------------------------------------------------------------------
+//
+// T-073 只给**普通文本块**建了 `Block.text` 通道；生成块当时留空串、PDF 文本层走
+// 字形反推（ADR-0024 §3.1-1 的登记缺口）。R-33 把四类生成块的块文本补齐，判据：
+//
+// | # | 断言 | 测试 |
+// |---|---|---|
+// | 1 | 四类生成块的 `Block.text` == 源内容等式（表格行/目录行/页码/注文） | `test_generated_block_text_channels` |
+// | 2 | 含表格+TOC 文档的文本层序列 == 期望（逐字节；表格列间空格不丢） | `test_text_layer_100pct_with_tables_and_toc` |
+// | 3 | 含脚注文档的注区块在文本层里逐字节还原（编号+注文，空格不丢） | `test_text_layer_footnote_area_100pct` |
+// | 4 | 负控制：无生成块样张三格式 sha 与改前逐字节相同 | `test_no_generated_block_document_unchanged` |
+//
+// # 块文本口径（构造点的唯一事实源在实现里，这里写测试用的内容等式）
+//
+// - 表格块：`块文本 = 行0 + 行1 + …`，每行 = 该行单元格文本按**视觉顺序**（列序）
+//   用**单个 ASCII 空格**连接；行间不加分隔符（行结构由 `Line`/`\n` 表达）。
+// - 目录块：`块文本 = 条目0 + 条目1 + …`，每条目 = 标题（与标题块文本同源，编号
+//   入口下含 `编号 + 全角空格 U+3000`）+ 页码标签；条目间不加分隔符。
+// - 页码块：块文本 = 页码标签（它本来就是普通 `Flow::Text`）。
+// - 页底注区块：`块文本 = 注0 + 注1 + …`，每条注 = 页内编号 + 注文源文本；注间
+//   不加分隔符。
+// - 所有簇区间都是块文本的 UTF-8 字节区间（构造时按段平移），与普通块走同一条
+//   `render/pdf.rs::text_items` 映射（空白按源顺序回填）。
+
+/// 仓库根下的相对路径（样张/字体）。
+fn asset(rel: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(rel)
+}
+
+/// 按 `BlockId` 取块（测试夹具里每个块恰好落页一次；找不到 = 夹具坏了）。
+fn block_with_id(res: &LayoutResult, id: u32) -> &Block {
+    res.pages
+        .iter()
+        .flat_map(|page| page.blocks.iter())
+        .find(|block| block.id.0 == id)
+        .unwrap_or_else(|| panic!("块 id {id} 必须落页"))
+}
+
+/// 块文本通道的结构不变量（R-33 的"每字形可映射"前提）：
+/// - 块文本非空；
+/// - 每个字形的 `[cluster_start, cluster_end)` 是块文本的合法 UTF-8 区间且非空；
+/// - 行内簇起点单调不减（`render/pdf.rs::text_items` 的块文本路径前提；
+///   RTL 视觉序会走旧的字形反推兜底——T-41 未做，本判据只对 LTR 夹具成立）。
+fn assert_cluster_channel(block: &Block) {
+    assert!(
+        !block.text.is_empty(),
+        "生成块必须有块文本（R-33）：id={:?}",
+        block.id
+    );
+    for line in &block.lines {
+        for glyph in &line.glyphs {
+            let (start, end) = (glyph.cluster_start as usize, glyph.cluster_end as usize);
+            assert!(
+                start < end,
+                "簇区间必须非空：id={:?} {start}..{end}",
+                block.id
+            );
+            assert!(
+                end <= block.text.len(),
+                "簇区间越界：id={:?} {start}..{end} > {}",
+                block.id,
+                block.text.len()
+            );
+            assert!(
+                block.text.is_char_boundary(start) && block.text.is_char_boundary(end),
+                "簇区间必须落在 UTF-8 字符边界：id={:?} {start}..{end}",
+                block.id
+            );
+        }
+        assert!(
+            line.glyphs
+                .windows(2)
+                .all(|pair| pair[0].cluster_start <= pair[1].cluster_start),
+            "行内簇起点必须单调不减（块文本映射的前提）：id={:?}",
+            block.id
+        );
+    }
+}
+
+/// 行内字形的 `ch` 文本（空格/胶不产字形，不在其中）。
+fn line_glyph_text(line: &Line) -> String {
+    line.glyphs.iter().map(|glyph| glyph.ch).collect()
+}
+
+/// 夹具 1（四类生成块同现）：TOC + 标题 + 段落 + 2×2 表格 + 带引用段落 + 注文 +
+/// PageNumber，A4 默认版式恰好 1 页。
+///
+/// 文本块 3 个（标题 / 段落 / 带引用段落）→ 生成块 id 从 3 起按文档顺序：
+/// TOC = 3、表格 = 4、PageNumber = 5；页底注区块用保留 id [`FOOTNOTE_AREA_ID`]。
+fn generated_tree() -> Tree {
+    let mut nodes = vec![
+        node("doc-0001", "Document", None, ""),
+        node("sec-0002", "Section", Some(0), ""),
+        node("toc-0003", "TOC", Some(1), ""),
+    ];
+    let mut heading = node("h-0004", "Heading", Some(1), "第一章");
+    heading.props.heading_level = Some(1);
+    nodes.push(heading);
+    nodes.push(node("p-0005", "Paragraph", Some(1), "正文一。"));
+    let table = nodes.len();
+    nodes.push(node("tab-0006", "Table", Some(1), ""));
+    for (row_index, (first, second)) in [("甲", "乙"), ("丙", "丁")].iter().enumerate() {
+        let row = nodes.len();
+        nodes.push(node(
+            &format!("tr-{:04}", 7 + row_index * 3),
+            "TableRow",
+            Some(table),
+            "",
+        ));
+        nodes.push(node(
+            &format!("tc-{:04}", 8 + row_index * 3),
+            "TableCell",
+            Some(row),
+            first,
+        ));
+        nodes.push(node(
+            &format!("tc-{:04}", 9 + row_index * 3),
+            "TableCell",
+            Some(row),
+            second,
+        ));
+    }
+    let ref_paragraph = nodes.len();
+    nodes.push(node("p-0007", "Paragraph", Some(1), ""));
+    nodes.push(node("span-0008", "Span", Some(ref_paragraph), "引用"));
+    nodes.push(node("ref-0009", "FootnoteRef", Some(ref_paragraph), ""));
+    nodes.push(node("fn-0010", "Footnote", Some(1), "注文一"));
+    nodes.push(node("pn-0011", "PageNumber", Some(1), ""));
+    Tree {
+        nodes,
+        format_version: 4,
+    }
+}
+
+/// 夹具 2（表格 + TOC + 页码，无脚注）：文本层序列期望的全部素材。
+fn toc_table_tree() -> Tree {
+    let mut nodes = vec![
+        node("doc-0001", "Document", None, ""),
+        node("sec-0002", "Section", Some(0), ""),
+        node("toc-0003", "TOC", Some(1), ""),
+    ];
+    let mut heading = node("h-0004", "Heading", Some(1), "第一章");
+    heading.props.heading_level = Some(1);
+    nodes.push(heading);
+    nodes.push(node("p-0005", "Paragraph", Some(1), "第一节正文。"));
+    let table = nodes.len();
+    nodes.push(node("tab-0006", "Table", Some(1), ""));
+    for (row_index, (first, second)) in [("甲", "乙"), ("丙", "丁")].iter().enumerate() {
+        let row = nodes.len();
+        nodes.push(node(
+            &format!("tr-{:04}", 7 + row_index * 3),
+            "TableRow",
+            Some(table),
+            "",
+        ));
+        nodes.push(node(
+            &format!("tc-{:04}", 8 + row_index * 3),
+            "TableCell",
+            Some(row),
+            first,
+        ));
+        nodes.push(node(
+            &format!("tc-{:04}", 9 + row_index * 3),
+            "TableCell",
+            Some(row),
+            second,
+        ));
+    }
+    nodes.push(node("p-0007", "Paragraph", Some(1), "第二节正文。"));
+    nodes.push(node("pn-0011", "PageNumber", Some(1), ""));
+    Tree {
+        nodes,
+        format_version: 4,
+    }
+}
+
+/// 夹具 3（脚注）：一段带 2 个引用的正文 + 2 条注文。
+///
+/// 注文里**故意带英文空格**（`这是 第一条`）：注区块的文本层必须一个空格都不丢
+/// ——这正是生成块走 `Block.text` 通道、而不是字形反推的意义。
+const FOOTNOTE_BODY: &str = "引用甲 与乙 都在这一行。";
+const NOTE_ONE: &str = "注文甲：这是 第一条脚注。";
+const NOTE_TWO: &str = "注文乙：这是 第二条脚注。";
+
+fn footnote_tree() -> Tree {
+    let mut nodes = vec![
+        node("doc-0001", "Document", None, ""),
+        node("sec-0002", "Section", Some(0), ""),
+    ];
+    let paragraph = nodes.len();
+    nodes.push(node("p-0003", "Paragraph", Some(1), ""));
+    nodes.push(node("span-0004", "Span", Some(paragraph), "引用甲"));
+    nodes.push(node("ref-0005", "FootnoteRef", Some(paragraph), ""));
+    nodes.push(node("span-0006", "Span", Some(paragraph), "与乙"));
+    nodes.push(node("ref-0007", "FootnoteRef", Some(paragraph), ""));
+    nodes.push(node("span-0008", "Span", Some(paragraph), "都在这一行。"));
+    nodes.push(node("fn-0009", "Footnote", Some(1), NOTE_ONE));
+    nodes.push(node("fn-0010", "Footnote", Some(1), NOTE_TWO));
+    Tree {
+        nodes,
+        format_version: 4,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 判据 1：四类生成块的 `Block.text` 与源内容等式
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_generated_block_text_channels() {
+    let Some(ok) = with_font(|font| {
+        let tree = generated_tree();
+        let res = layout(&tree, font, &PageSetup::a4_default());
+        assert_eq!(res.pages.len(), 1, "固定夹具必须恰好 1 页");
+
+        // ---- 目录块（id=3）：编号+全角空格+标题+页码标签 ----
+        // 标题块文本 = `1` + U+3000 + `第一章`（T-072 编号默认启用，全角空格是 KP 胶
+        // 不产字形，但它必须出现在文本层里）；页码 = 1（全篇 1 页）。
+        let heading_text = "1\u{3000}第一章";
+        let toc = block_with_id(&res, 3);
+        assert_eq!(
+            toc.text,
+            format!("{heading_text}1"),
+            "目录块文本 = 条目标题 + 页码标签（条目间不加分隔符）"
+        );
+        assert_cluster_channel(toc);
+        // 目录行字形（不含全角空格/胶）：编号 + 标题 + 标签，逐字相等。
+        let toc_lines: Vec<String> = toc.lines.iter().map(line_glyph_text).collect();
+        assert_eq!(toc_lines, vec!["1第一章1".to_string()], "目录行字形文本");
+
+        // ---- 表格块（id=4）：一行 = 单元格文本按视觉顺序用单空格连接 ----
+        let table = block_with_id(&res, 4);
+        assert_eq!(
+            table.text, "甲 乙丙 丁",
+            "表格块文本 = 行0（`甲 乙`）+ 行1（`丙 丁`），行间不加分隔符"
+        );
+        assert_cluster_channel(table);
+        assert_eq!(table.lines.len(), 2, "2 行表 = 2 条 Line");
+        let table_rows: Vec<String> = table.lines.iter().map(line_glyph_text).collect();
+        assert_eq!(
+            table_rows,
+            vec!["甲乙".to_string(), "丙丁".to_string()],
+            "表行字形（空格是块文本里的分隔符，不是字形）"
+        );
+
+        // ---- 页码块（id=5）：块文本就是页码标签 ----
+        let page_number = block_with_id(&res, 5);
+        assert_eq!(page_number.text, "1", "页码块文本 = 所在页标签");
+        assert_cluster_channel(page_number);
+
+        // ---- 页底注区块：页内编号 + 注文源文本 ----
+        let note = block_with_id(&res, FOOTNOTE_AREA_ID.0);
+        assert_eq!(note.text, "1注文一", "注区块文本 = 页内编号 + 注文");
+        assert_cluster_channel(note);
+        assert_eq!(note.lines.len(), 1, "1 条注 = 1 行（本夹具注文短、不换行）");
+        assert_eq!(line_glyph_text(&note.lines[0]), "1注文一", "注区行字形文本");
+
+        // ---- 反空转：三个正文块的块文本仍是源文本（通道没串块） ----
+        assert_eq!(block_with_id(&res, 0).text, heading_text, "标题块文本");
+        assert_eq!(block_with_id(&res, 1).text, "正文一。", "段落块文本");
+        assert_eq!(block_with_id(&res, 2).text, "引用", "带引用段落块文本");
+        true
+    }) else {
+        eprintln!("SKIP: 字体缺失");
+        return;
+    };
+    assert!(ok);
+}
+
+// ---------------------------------------------------------------------------
+// 判据 2：表格 + TOC 文档的文本层序列 100%（逐字节，空格不丢）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_text_layer_100pct_with_tables_and_toc() {
+    let Some(ok) = with_font(|font| {
+        let tree = toc_table_tree();
+        let res = layout(&tree, font, &PageSetup::a4_default());
+        assert_eq!(res.pages.len(), 1, "固定夹具必须恰好 1 页");
+
+        // 源侧期望（与实现无关的推导）：
+        // - 标题块文本 = `编号 + 全角空格 + 标题`（T-072）；
+        // - 目录条目 = 标题块文本 + 页码标签（1 页 → "1"）；
+        // - 表格块 = 两行单元格用单空格连接、行间不加分隔符；
+        // - 页码块 = "1"。
+        let heading = "1\u{3000}第一章";
+        let toc_text = format!("{heading}1");
+        let table_text = "甲 乙丙 丁";
+        let want = format!("{toc_text}{heading}第一节正文。{table_text}第二节正文。1");
+
+        // 文本层序列 = 每个字形实例的映射文本按文档顺序拼接，每行后一个 `\n`。
+        // 去掉行分隔后必须**逐字节**等于期望（不是"包含"、不是"比例"）。
+        let got = to_pdf_text(&res).replace('\n', "");
+        assert_eq!(
+            got,
+            want,
+            "含表格+目录文档的文本层序列必须逐字节等于源内容序列（{} vs {} 字符）",
+            got.chars().count(),
+            want.chars().count()
+        );
+
+        // 反空转 1：表格的列间空格确实在序列里，且恰好 2 个（每行 1 个）。
+        assert_eq!(
+            got.matches(' ').count(),
+            2,
+            "表格列间空格必须一个不少（固定夹具：2 个 ASCII 空格）"
+        );
+        assert!(got.contains("甲 乙"), "第一行表格文本必须保留列间空格");
+        assert!(
+            got.contains("丙 丁"),
+            "第二行表格文本必须保留列间空格（行首到行尾都逐字）"
+        );
+
+        // 反空转 2：目录的编号与标题之间的全角空格也在文本层里（它是 KP 胶，
+        // 只有块文本通道能把它带回来）。
+        assert!(
+            got.contains("1\u{3000}第一章1"),
+            "目录行的 `编号+全角空格+标题+标签` 必须逐字出现在文本层"
+        );
+
+        // 反空转 3：生成块的块文本通道本身成立（否则文本层等式无信息量）。
+        let table = block_with_id(&res, 3 + 1);
+        let toc = block_with_id(&res, 3);
+        assert_eq!(toc.text, toc_text, "目录块块文本");
+        assert_eq!(table.text, table_text, "表格块块文本");
+        true
+    }) else {
+        eprintln!("SKIP: 字体缺失");
+        return;
+    };
+    assert!(ok);
+}
+
+// ---------------------------------------------------------------------------
+// 判据 3：脚注区文本层 100%（注文逐字节、空格不丢）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_text_layer_footnote_area_100pct() {
+    let Some(ok) = with_font(|font| {
+        let tree = footnote_tree();
+        let res = layout(&tree, font, &PageSetup::a4_default());
+        assert_eq!(res.pages.len(), 1, "固定夹具必须恰好 1 页");
+
+        // ---- 注区块的块文本：页内编号 + 注文源文本（注间不加分隔符） ----
+        let note = block_with_id(&res, FOOTNOTE_AREA_ID.0);
+        let want_note_text = format!("1{NOTE_ONE}2{NOTE_TWO}");
+        assert_eq!(
+            note.text, want_note_text,
+            "注区块文本 = 页内编号 + 注文源文本（每条注一段，注间不加分隔符）"
+        );
+        assert_cluster_channel(note);
+
+        // ---- 只取注区块（模拟"注区这段文本的文本层"）：序列必须逐字节相等 ----
+        let mut note_only = res.clone();
+        for page in &mut note_only.pages {
+            page.blocks.retain(|block| block.id == FOOTNOTE_AREA_ID);
+        }
+        let note_seq = to_pdf_text(&note_only).replace('\n', "");
+        assert_eq!(
+            note_seq, want_note_text,
+            "注区块的文本层序列必须逐字节等于 `编号+注文`（空格不丢）"
+        );
+        // 反空转：注文里的英文空格确实在注区块序列里（固定夹具 2 个）。
+        assert_eq!(
+            note_seq.matches(' ').count(),
+            2,
+            "注文里的英文空格必须一个不少（固定夹具：每条注 1 个）"
+        );
+
+        // ---- 全文档文本层序列 ----
+        // 正文块文本 = 两个 `Span` 子节点文本用空格聚合（块文本规则）；
+        // 正文块里 T-016 的上标引用行是**同一正文块**的一部分：它的字形共享
+        // 正文锚点簇（第一个字形 = 引用位置之后的字），所以 `text_items` 会按
+        // 旧的字形路径回填锚点字符（这里是 `与`、`都`）。这条路径不属于生成块
+        // （它没有独立块文本，`render/pdf.rs` 本任务禁改），期望里显式写出这两个
+        // 锚点字符，防止把它误判成注文丢失。
+        let want = format!("{FOOTNOTE_BODY}与都{want_note_text}");
+        let got = to_pdf_text(&res).replace('\n', "");
+        assert_eq!(
+            got, want,
+            "含脚注文档的文本层序列：正文 + 上标锚点 + 注区（注文逐字节）"
+        );
+        assert!(
+            got.ends_with(&want_note_text),
+            "注区文本必须完整出现在文档文本层末尾"
+        );
+        true
+    }) else {
+        eprintln!("SKIP: 字体缺失");
+        return;
+    };
+    assert!(ok);
+}
+
+// ---------------------------------------------------------------------------
+// 判据 4（负控制）：无表格/无目录/无脚注样张，三格式 sha 与改前逐字节相同
+// ---------------------------------------------------------------------------
+//
+// 生成块文本是"加字段 + 填充"，**不参与排版几何**：没有生成块的文档连 `Block` 都
+// 不该多出一条，产物必须逐字节不变。金标 = 现有样张基线（T-072 有意重 bless 后的
+// 值，见 `docs/dev/visual-baseline.md`；image_pipeline 的同名判据也钉着）。
+
+#[test]
+fn test_no_generated_block_document_unchanged() {
+    const GOLDEN_PDF: &str = "175883f948830aa6ddc07c42fc06361e5890d3e51bbd13f349b4c7470af8f39e";
+    const GOLDEN_SVG: &str = "2157bec76f44e4788ad69374c5d347f30c6c830c26a03620e609957b931b3258";
+    const GOLDEN_HTML: &str = "9965415ad7b9c2cfee43dde325368ddc726bfd262c196eefb362b7bc1a9c5510";
+
+    let Some(font_bytes) = std::fs::read(asset("assets/fonts/SourceHanSerifSC-Regular.otf")).ok()
+    else {
+        eprintln!("SKIP: 字体缺失");
+        return;
+    };
+    let Ok(font) = FontRef::new(&font_bytes) else {
+        eprintln!("SKIP: 字体解析失败");
+        return;
+    };
+    let text = std::fs::read_to_string(asset("docs/sample/lesson-3p.txt"))
+        .expect("样张缺失：docs/sample/lesson-3p.txt");
+    let blocks = paragraphs_from_text(&text);
+    let res = layout_blocks(&blocks, &font, &PageSetup::a4_default());
+    assert_eq!(res.pages.len(), 3, "样张必须仍是 3 页");
+    // 负控制的前提：样张里**没有任何生成块**（块 id 都在文本块 id 空间内）。
+    let generated: Vec<u32> = res
+        .pages
+        .iter()
+        .flat_map(|page| page.blocks.iter())
+        .map(|block| block.id.0)
+        .filter(|id| *id >= blocks.len() as u32)
+        .collect();
+    assert!(
+        generated.is_empty(),
+        "样张（无表/无目录/无脚注）不得出现生成块 id：{generated:?}"
+    );
+    assert!(
+        res.pages.iter().all(|page| page.items.is_empty()),
+        "样张必须没有 PageItem（R-33 不加任何排版构造点）"
+    );
+
+    let registry = Registry::with_builtin();
+    let opts = ExportOpts::new("lesson-3p".to_string());
+    let need = Capabilities::NONE;
+    let pdf = registry
+        .export(ExporterId::Pdf, &res, &font, &opts, &need)
+        .expect("样张 PDF 导出必须成功");
+    let svg = registry
+        .export(ExporterId::Svg, &res, &font, &opts, &need)
+        .expect("样张 SVG 导出必须成功");
+    let html = registry
+        .export(ExporterId::Html, &res, &font, &opts, &need)
+        .expect("样张 HTML 导出必须成功");
+    assert_eq!(sha256(&pdf), GOLDEN_PDF, "无生成块样张 PDF 必须逐字节不变");
+    assert_eq!(sha256(&svg), GOLDEN_SVG, "无生成块样张 SVG 必须逐字节不变");
+    assert_eq!(
+        sha256(&html),
+        GOLDEN_HTML,
+        "无生成块样张 HTML 必须逐字节不变"
+    );
+    assert_eq!(pdf.len(), 169_150, "PDF 字节数必须与基线一致");
+    assert_eq!(svg.len(), 4_257_712, "SVG 字节数必须与基线一致");
+    assert_eq!(html.len(), 4_259_248, "HTML 字节数必须与基线一致");
+}
+
+// ---------------------------------------------------------------- SHA-256
+
+/// SHA-256（FIPS 180-4）；正确性由上面的三个金标常量（与 `shasum -a 256` 一致）保证。
+fn sha256(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    let bit_len = (data.len() as u64) * 8;
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, slot) in w.iter_mut().take(16).enumerate() {
+            let b = &chunk[i * 4..i * 4 + 4];
+            *slot = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    h.iter().map(|value| format!("{value:08x}")).collect()
 }
