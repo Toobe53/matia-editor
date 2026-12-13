@@ -114,6 +114,7 @@ matia-core/geom.rs	within_ratio	契约
 matia-core/layout.rs	a4_default	契约
 matia-core/layout.rs	advance_block_tail	非契约
 matia-core/layout.rs	begin_block	非契约
+matia-core/layout.rs	code	非契约
 matia-core/layout.rs	content_height	契约
 matia-core/layout.rs	content_width	契约
 matia-core/layout.rs	exhausted	非契约
@@ -133,6 +134,7 @@ matia-core/layout.rs	layout_with_toc_report	非契约
 matia-core/layout.rs	layout_tree_flows_at	非契约
 matia-core/layout.rs	layout_numbered	非契约
 matia-core/layout.rs	layout_with_diagnostics	非契约
+matia-core/layout.rs	layout_with_resources	非契约
 matia-core/layout.rs	line_height	契约
 matia-core/layout.rs	line_pitch	非契约
 matia-core/layout.rs	line_pitch_at	非契约

@@ -30,9 +30,9 @@ use crate::page::{self, Grid};
 use super::build::{BreakToLine, BuiltBlock, KindMetrics, NoteSection, RefSite};
 use super::table::{TABLE_MIN_SIDE, TABLE_RULE_THICKNESS};
 use super::{
-    first_baseline, Block, BlockId, BlockKind, BuiltItem, FixedBox, FixedPayload, Footprint,
-    GlyphBox, Line, Page, PageCursor, PageItem, PageMark, PageSetup, RetreatBudget, TableBox,
-    TableSlice, FOOTNOTE_AREA_ID,
+    first_baseline, Block, BlockId, BlockKind, BuiltItem, FigureBox, FigureImage, FixedBox,
+    FixedPayload, Footprint, GlyphBox, Line, Page, PageCursor, PageImage, PageItem, PageMark,
+    PageSetup, RetreatBudget, TableBox, TableSlice, FOOTNOTE_AREA_ID,
 };
 use skrifa::GlyphId;
 
@@ -67,9 +67,10 @@ pub(crate) fn stack_blocks(
 
 /// 盒子（和类型）→ 页。返回 `(页, 字形总数)`。
 ///
-/// **主入口**（spec §6.2）：接受 `Vec<BuiltItem>`，本轮只接线 "`Lines` → `Block`"
-/// 的零行为路径；定高盒/表盒/浮动体的放置由 T-014/T-015/T-017 接线（它们会调用
-/// [`Footprint`] 的 `height`/`units`/`split_at` 等，不再走本循环）。
+/// **主入口**（spec §6.2）：接受 `Vec<BuiltItem>`。行盒走 "`Lines` → `Block`" 的
+/// 零行为路径；图盒（T-017）走 [`plan_figure`] 的**原子组**放置（图 + 题注同页、
+/// 整组下移）；定高盒/表盒/浮动体的放置仍由 T-014/T-015 的后续接线
+/// （它们会调用 [`Footprint`] 的 `height`/`units`/`split_at` 等，不再走本循环）。
 ///
 /// 版心高度放不下一行时返回 [`Code::LayoutPageTooShort`]（MT-2002，TD-23）：
 /// 这是**快速失败**，不是排版结果——继续走分页循环只会永远换页（见
@@ -89,6 +90,8 @@ pub(crate) fn stack_items(
             .iter()
             .map(|it| match it {
                 BuiltItem::Lines(b) => b.break_to_line.total_lines(),
+                // 图盒的行 = 题注行（图本身不产行：图走 `PageItem` 通道）。
+                BuiltItem::Figure(f) => f.caption.break_to_line.total_lines(),
                 // 非行盒本轮没有放置计划（`plan_placements` 已提前报错，走不到这里）
                 _ => 0,
             })
@@ -265,13 +268,28 @@ pub(crate) fn plan_placements_from(
             at_page_start,
             plan_len: base + plan.len(),
         });
-        // 本轮只接线行盒（零行为路径）；其他盒的放置属 T-014/T-015/T-017。
-        // **不静默跳过**：那会丢内容。显式报错，接线时把这里换成 Footprint 驱动的主循环。
-        let BuiltItem::Lines(b) = item else {
-            return Err(MatiaError::new(
-                Code::InternalInvariant,
-                "定高盒/表盒/浮动体的分页尚未接线（T-014/T-015/T-017）",
-            ));
+        // 行盒走零行为路径；图盒（T-017）走**原子组**放置（图 + 题注同页、整组下移）；
+        // 其余盒（定高/表盒/浮动体）的放置仍属 T-014/T-015 的后续接线。
+        // **不静默跳过**：那会丢内容。显式报错。
+        let b = match item {
+            BuiltItem::Lines(b) => b,
+            BuiltItem::Figure(fig) => {
+                plan_figure(
+                    fig,
+                    &mut plan,
+                    &mut pc,
+                    &mut at_page_start,
+                    grid,
+                    content_height,
+                )?;
+                continue;
+            }
+            BuiltItem::Fixed(_) | BuiltItem::Table(_) | BuiltItem::Float(_) => {
+                return Err(MatiaError::new(
+                    Code::InternalInvariant,
+                    "定高盒/表盒/浮动体的分页尚未接线（T-014/T-015）",
+                ));
+            }
         };
         // 原实现把 `fragment`/`frag_lines` 声明在块循环内（每块从 0 起算）；
         // 这里显式建模同一条语义，页级状态（`used`/`has_content`）跨块保留。
@@ -660,6 +678,116 @@ fn line_bottom(cursor_y: Length, m: KindMetrics, grid: Grid) -> Length {
     grid.snap_up(first_baseline(cursor_y, m.pitch, m.ascent, m.descent)) + m.descent
 }
 
+/// 图盒的**原子组**放置（T-017）：图 + 题注整组只做一次分页判据。
+///
+/// # 几何契约（`content-format-rules.md` §2 / D-20 第 14 条）
+///
+/// - 组顶 = 当前游标（`PageCursor::used`）；图顶 = 组顶；
+/// - 题注块顶 = 图顶 + `FigureBox::caption_top_offset`（= 图高 + 0.5 行间距）；
+/// - 题注首基线**不贴网格**：间距必须精确等于 0.5 × 正文字号，而图高是任意像素
+///   缩放的整数结果；若首基线先 snap_up，题注块顶会漂移最多一个网格步长，
+///   "题注顶 = 图底 + 0.5 行"就不再是精确等式（`tests/figure.rs` 钉着这一点）。
+///   题注第 2 行起仍按常规 snap_up（题注行距本身整除网格步长，见 Grid 构造）。
+/// - 组底 = 末条题注基线的 + `descent`。整组放不下 → 换页；空页也放不下 → `MT-2003`。
+///
+/// # 为什么是"原子"
+///
+/// 图题在图下方且必须同页（`docs/verify/page.verify.md`）：判据若拆成"图一次、题注
+/// 一次"，题注就可能被分页器单独推到下一页。本函数把两段高度合成一个
+/// `bottom` 再判一次，于是"整体下移"是结构性的，不是补丁。
+fn plan_figure(
+    fig: &FigureBox,
+    plan: &mut Vec<Placement>,
+    pc: &mut PageCursor,
+    at_page_start: &mut bool,
+    grid: Grid,
+    content_height: Length,
+) -> Result<()> {
+    let caption = &fig.caption;
+    let m = caption.metrics;
+    // 防御：构造点保证题注至少 1 行（空白题注也走空行盒），max(1) 只是不让 0 行把图漏掉。
+    let total = caption.break_to_line.total_lines().max(1);
+    // `first_baseline` 把行距的一半留在字形上方；`Block::top = 首基线 − ascent`，
+    // 所以要让题注块顶精确等于"图底 + 间距"，游标要先减掉这半份行距。
+    let lead = (m.pitch - m.ascent - m.descent).milli().max(0);
+    let half_lead = Length::from_milli(lead / 2);
+    let mut caption_used = fig.caption_top_offset - half_lead;
+    if caption_used < fig.image.height {
+        // 防御：间距 < 半行距时不许图与题注重叠（正常字体下 9pt/1.3 的 lead = 0，
+        // 这条分支不可达；它保证换字体时图仍不会被题注压住）。
+        caption_used = fig.image.height;
+    }
+    // 从组顶试排：返回 (各行基线, 组底)。
+    let simulate = |group_top: Length| -> (Vec<Length>, Length) {
+        let mut baselines: Vec<Length> = Vec::with_capacity(total);
+        let mut used = group_top + caption_used;
+        for line in 0..total {
+            let baseline = if line == 0 {
+                // 首基线不贴网格：保证 0.5 行间距是精确整数等式（见函数文档）。
+                first_baseline(used, m.pitch, m.ascent, m.descent)
+            } else {
+                grid.snap_up(first_baseline(used, m.pitch, m.ascent, m.descent))
+            };
+            baselines.push(baseline);
+            used = baseline + m.descent;
+        }
+        (baselines, used)
+    };
+    pc.begin_block();
+    let mut group_top = pc.used;
+    let mut page_break = *at_page_start;
+    let (mut baselines, mut bottom) = simulate(group_top);
+    if bottom > content_height {
+        if !pc.has_content {
+            return Err(figure_overflow_error(fig, bottom, content_height));
+        }
+        // 整组下移到下一页（图 + 题注一个都不留在本页）。
+        pc.open_page();
+        group_top = Length::ZERO;
+        page_break = true;
+        let (moved, moved_bottom) = simulate(group_top);
+        if moved_bottom > content_height {
+            return Err(figure_overflow_error(fig, moved_bottom, content_height));
+        }
+        baselines = moved;
+        bottom = moved_bottom;
+    }
+    for (index, baseline) in baselines.iter().enumerate() {
+        plan.push(Placement {
+            id: caption.id,
+            kind: caption.kind,
+            // 原子组不跨页 → 永远只有一个片段（fragment == 0）。
+            fragment: 0,
+            top: *baseline - m.ascent,
+            ascent: m.ascent,
+            descent: m.descent,
+            pitch: m.pitch,
+            baseline: *baseline,
+            page_break: page_break && index == 0,
+            header_baseline: None,
+            rules: TableRuleFlags::default(),
+        });
+    }
+    pc.used = bottom;
+    pc.has_content = true;
+    pc.frag_lines = total;
+    *at_page_start = false;
+    Ok(())
+}
+
+/// 图 + 题注整组高于一整页时的错误（`MT-2003`）：宁可拒绝，也不静默排出页外。
+fn figure_overflow_error(fig: &FigureBox, bottom: Length, content_height: Length) -> MatiaError {
+    MatiaError::new(
+        Code::LayoutBlockOverflow,
+        format!(
+            "MT-2003 图 + 题注超过一整页：图高 {} 毫点，组底 {} 毫点 > 版心 {} 毫点",
+            fig.image.height.milli(),
+            bottom.milli(),
+            content_height.milli()
+        ),
+    )
+}
+
 /// 本页"正文 + 注区"是否放得下（T-016 的反向约束判据）。
 ///
 /// 两条同时成立才算放得下：
@@ -821,10 +949,11 @@ fn has_legal_split(total: usize) -> bool {
 
 /// 阶段 B：按计划把行搬进 `Page`，每行只搬一次（不 clone）。
 ///
-/// `items` 里只有行盒（`plan_placements` 已拒绝其他变体），所以这里把行盒的
-/// 行序列按计划搬进 `Page::blocks`。`Page::items` 由 T-020 起只为**表格片段**产
-/// 三线表框线（[`PageItem::Rule`]）：普通行不产 item，无表格文档的 `items` 保持全空
-/// （I2 的结构性前提）。
+/// `items` 里只有行盒与图盒（`plan_placements` 已拒绝其他变体），所以这里把行盒
+/// （以及图盒的**题注行**）按计划搬进 `Page::blocks`，图本身写进 `Page::items`。
+/// `Page::items` 由 T-020 起为**表格片段**产三线表框线（[`PageItem::Rule`]），
+/// T-017 起为图产 [`PageItem::Image`]：普通行不产 item，无表格/无图文档的 `items`
+/// 保持全空（I2 的结构性前提）。
 ///
 /// # 脚注（T-016）
 ///
@@ -855,24 +984,33 @@ fn materialize(
     let headers = table_headers(&items);
     // T-073：块 id → 块文本（在搬走行盒之前摘出来；只有文本块有）。
     let texts = block_texts_owned(&items);
+    // T-017：题注块 id → 图（在搬走行盒之前摘出来）。
+    let figures = figure_entries(&items);
     // 每行（全局行序）带自己的引用落点：plan 与行严格同序，所以这两条流可以 zip。
     let mut flat_refs: Vec<Vec<RefSite>> = Vec::new();
     for (item, refs) in items.iter().zip(block_refs.iter()) {
-        if let BuiltItem::Lines(b) = item {
-            for line_no in 0..b.lines.len() {
-                flat_refs.push(
-                    refs.iter()
-                        .copied()
-                        .filter(|site| site.line == line_no)
-                        .collect(),
-                );
-            }
+        // 图盒的题注行没有脚注引用（题注节点不含 `FootnoteRef` 的排版语义），
+        // 但**必须占住对应行数**：`flat_refs` 与行流要逐条对齐（下面 zip）。
+        let line_count = match item {
+            BuiltItem::Lines(b) => b.lines.len(),
+            BuiltItem::Figure(f) => f.caption.lines.len(),
+            BuiltItem::Fixed(_) | BuiltItem::Table(_) | BuiltItem::Float(_) => 0,
+        };
+        for line_no in 0..line_count {
+            flat_refs.push(
+                refs.iter()
+                    .copied()
+                    .filter(|site| site.line == line_no)
+                    .collect(),
+            );
         }
     }
     let mut lines = items
         .into_iter()
         .flat_map(|item| match item {
             BuiltItem::Lines(b) => b.lines,
+            // T-017：图盒的行 = 题注行（图本身走 `PageItem::Image`，不产行）。
+            BuiltItem::Figure(f) => f.caption.lines,
             BuiltItem::Fixed(_) | BuiltItem::Table(_) | BuiltItem::Float(_) => Vec::new(),
         })
         .zip(flat_refs);
@@ -945,6 +1083,13 @@ fn materialize(
                 text: fragment_text_owned(&texts, p.id),
                 lines: Vec::new(),
             });
+            // T-017：图 → `PageItem::Image`。图与题注同页由放置阶段保证，所以只在
+            // 首片段落一次；图顶 = 题注块顶（`Placement::top`）− 图顶到题注块顶的偏移。
+            if p.fragment == 0 {
+                if let Some((image, offset)) = figure_of(&figures, p.id) {
+                    push_figure_image(&mut current, image, p.top - offset);
+                }
+            }
         }
         // T-015：续页表头行（视觉行；不进 T1 的覆盖集合、不占内容行名额）。
         if let Some(header_baseline) = p.header_baseline {
@@ -1297,8 +1442,48 @@ pub(crate) struct MaterializedPages {
 fn flat_line_refs(items: &[BuiltItem]) -> impl Iterator<Item = &Line> {
     items.iter().flat_map(|item| match item {
         BuiltItem::Lines(b) => b.lines.as_slice(),
+        // T-017：图盒的行 = 题注行（图本身不产行）。
+        BuiltItem::Figure(f) => f.caption.lines.as_slice(),
         BuiltItem::Fixed(_) | BuiltItem::Table(_) | BuiltItem::Float(_) => &[] as &[Line],
     })
+}
+
+/// 图盒的落页查表（T-017）：`(题注块 id, 图, 图顶→题注块顶偏移)`。
+///
+/// 落页阶段只拿到 `Placement`（没有图数据），所以在搬移/克隆行之前先把图登记成表：
+/// 题注首行的 `Placement::top` 减去偏移就是图的页内顶（坐标口径与 `Block::top` 相同）。
+fn figure_entries(items: &[BuiltItem]) -> Vec<(BlockId, FigureImage, Length)> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            BuiltItem::Figure(f) => Some((f.caption.id, f.image.clone(), f.caption_top_offset)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 按题注块 id 查图（找不到 → `None`：该块是普通文本/表格块）。
+fn figure_of(
+    figures: &[(BlockId, FigureImage, Length)],
+    id: BlockId,
+) -> Option<(&FigureImage, Length)> {
+    figures
+        .iter()
+        .find(|(block, _, _)| *block == id)
+        .map(|(_, image, offset)| (image, *offset))
+}
+
+/// 把一张图写进页的非行内容通道（`PageItem::Image`，与 `Block::top` 同坐标口径）。
+fn push_figure_image(page: &mut Page, image: &FigureImage, top: Length) {
+    page.items.push(PageItem::Image(PageImage {
+        px_w: image.px_w,
+        px_h: image.px_h,
+        pixels: image.pixels.clone(),
+        left: image.left,
+        top,
+        width: image.width,
+        height: image.height,
+    }));
 }
 
 /// 表格块的续页表头行（T-015）：`(块 id, 表头行)`，与 [`materialize`] 的两阶段落页共用。
@@ -1315,7 +1500,10 @@ fn table_headers(items: &[BuiltItem]) -> Vec<(BlockId, Line)> {
                 .as_ref()
                 .and_then(|t| t.header_line.as_ref())
                 .map(|line| (b.id, line.clone())),
-            BuiltItem::Fixed(_) | BuiltItem::Table(_) | BuiltItem::Float(_) => None,
+            BuiltItem::Figure(_)
+            | BuiltItem::Fixed(_)
+            | BuiltItem::Table(_)
+            | BuiltItem::Float(_) => None,
         })
         .collect()
 }
@@ -1332,10 +1520,19 @@ fn table_headers(items: &[BuiltItem]) -> Vec<(BlockId, Line)> {
 fn block_texts(items: &[BuiltItem]) -> Vec<(BlockId, &str)> {
     let mut out = Vec::new();
     for item in items {
-        if let BuiltItem::Lines(b) = item {
-            if !b.text.is_empty() {
-                out.push((b.id, b.text.as_str()));
+        match item {
+            BuiltItem::Lines(b) => {
+                if !b.text.is_empty() {
+                    out.push((b.id, b.text.as_str()));
+                }
             }
+            // T-017：图的题注也是文本块（PDF 文本层/书签可按块文本对齐）。
+            BuiltItem::Figure(f) => {
+                if !f.caption.text.is_empty() {
+                    out.push((f.caption.id, f.caption.text.as_str()));
+                }
+            }
+            BuiltItem::Fixed(_) | BuiltItem::Table(_) | BuiltItem::Float(_) => {}
         }
     }
     out
@@ -1391,6 +1588,7 @@ fn materialize_copied(
     grid: Grid,
     headers: &[(BlockId, Line)],
     texts: &[(BlockId, &str)],
+    figures: &[(BlockId, FigureImage, Length)],
 ) -> MaterializedPages {
     debug_assert!(
         range.start == 0 || plan.get(range.start).map(|p| p.page_break) == Some(true),
@@ -1456,6 +1654,12 @@ fn materialize_copied(
                 text: fragment_text(texts, p.id).to_string(),
                 lines: Vec::new(),
             });
+            // T-017：图 → `PageItem::Image`（与搬移版 `materialize` 同口径）。
+            if p.fragment == 0 {
+                if let Some((image, offset)) = figure_of(figures, p.id) {
+                    push_figure_image(&mut current, image, p.top - offset);
+                }
+            }
         }
         // T-015：续页表头行（视觉行；不进计划、不进 T1 覆盖集合）。
         if let Some(header_baseline) = p.header_baseline {
@@ -1544,7 +1748,17 @@ pub(crate) fn materialize_shared(
     let mut lines = flat_line_refs(items).cloned();
     let headers = table_headers(items);
     let texts = block_texts(items);
-    let out = materialize_copied(|| lines.next(), plan, 0..plan.len(), grid, &headers, &texts);
+    // T-017：图在落页时要写回 `PageItem::Image`（只 clone 行的快路径同样需要图数据）。
+    let figures = figure_entries(items);
+    let out = materialize_copied(
+        || lines.next(),
+        plan,
+        0..plan.len(),
+        grid,
+        &headers,
+        &texts,
+        &figures,
+    );
     debug_assert!(
         lines.next().is_none(),
         "pass 1 的行数多于 pass 2 的计划：不能多排内容"
@@ -1582,6 +1796,15 @@ pub(crate) fn materialize_incremental(
     // 增量落页不处理注区块/上标行；真走到这里就是缓存判据漏了，回退全量而不是静默丢注。
     let _ = block_refs;
     if !notes.notes.is_empty() {
+        return None;
+    }
+    // T-017：图在落页阶段要写回 `PageItem::Image`。缓存层今天不接线资源
+    // （`flows_styled` 传 `None`，图节点不进流），真走到这里说明判据漏了——
+    // 回退**全量**落页，不静默丢图。
+    if items
+        .iter()
+        .any(|item| matches!(item, BuiltItem::Figure(_)))
+    {
         return None;
     }
     let MaterializedPages {
@@ -1658,6 +1881,8 @@ pub(crate) fn materialize_incremental(
         grid,
         &headers,
         &texts,
+        // 图文档在本函数开头已回退全量；这里给空表（不可达，防御性签名）。
+        &[],
     );
     if rebuilt.pages.is_empty() {
         return None;

@@ -20,7 +20,7 @@ use skrifa::{FontRef, GlyphId};
 use super::table;
 use super::{
     first_baseline, line_pitch_at, style_from_kind, BlockId, BlockKind, BlockStyle, BuiltItem,
-    FixedBox, FixedPayload, FloatBox, GlyphBox, Line, PageSetup, TableBox,
+    FigureBox, FigureImage, FixedBox, FixedPayload, FloatBox, GlyphBox, Line, PageSetup, TableBox,
 };
 
 /// 一类块（标题/正文）的行度量。
@@ -363,9 +363,9 @@ pub(crate) struct BuiltBlocks {
 
 /// pass 1 的输入流（`engine-capability-spec.md` §6.1）。
 ///
-/// 今天唯一会被构造的变体是 [`Flow::Text`]（`build_blocks` 把每个
-/// `(BlockKind, String)` 映射成一条 `Text` 流）。其余三个是通道：
-/// 构造点分别在 T-014（定高盒）、T-015（表盒）、T-017（浮动体）。
+/// 今天的构造点：`Flow::Text`（`build_blocks` 把每个 `(BlockKind, String)` 映射成一条
+/// 文本流）、`Flow::Table`（T-015）、`Flow::Toc`（T-019）、`Flow::Figure`（T-017，资源表
+/// 就绪时才构造）。`Flow::Fixed` / `Flow::Float` 仍是通道（构造点属 T-014 的后续）。
 /// `#[allow(dead_code)]` 是 spec §6.1 的**显式分工**（通道先落地、行为后接线），
 /// 不是漏接线——`build_flows` 的 match 已按契约写好每个分支。
 #[allow(dead_code)]
@@ -397,6 +397,12 @@ pub(crate) enum Flow {
     Table(TableBox),
     /// 浮动体（不进正文流，由 pass 2 放到页边）
     Float(FloatBox),
+    /// 图流（T-017）：`Figure` 节点 → 图（`PageItem::Image`）+ 题注行盒。
+    ///
+    /// 图与题注作为**一个**流交给 pass 1：题注的断行/字形在 pass 1 一次做定
+    /// （与 `Flow::Text` 同一套 `build_one_with_width`），pass 2 只做纵向放置，
+    /// 于是"图 + 题注同页、整组下移"可以在 pass 2 用一次判据完成。
+    Figure(FigureFlow),
     /// 目录生成块（T-019）：一个 `TOC` 节点 → 一个多行行盒。
     ///
     /// 行块策略（与 T-015 的表格同一思路）：每条目一行、字形直接进 `Block.lines`，
@@ -413,9 +419,30 @@ impl Flow {
     fn kind(&self) -> BlockKind {
         match self {
             Flow::Text { kind, .. } | Flow::Fixed { kind, .. } => *kind,
-            Flow::Table(_) | Flow::Float(_) | Flow::Toc(_) => BlockKind::Paragraph,
+            Flow::Table(_) | Flow::Float(_) | Flow::Toc(_) | Flow::Figure(_) => {
+                BlockKind::Paragraph
+            }
         }
     }
+}
+
+/// 图流（T-017）：一张已定几何的图 + 题注的**源文本**（题注行盒在 pass 1 里建）。
+///
+/// `caption_text` 已经是**落版文本**（编号入口下 = `图 1-1　标题`，由 `layout.rs`
+/// 的 `caption_block_text` 给出）；本模块只负责把它断成行/定位字形，
+/// 与普通文本块同一实现（题注 9 pt 的样式由 `Flow::Figure` 对应的 `BlockStyle` 带）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FigureFlow {
+    /// 图盒的稳定 id（生成块 id 空间）
+    pub(crate) id: BlockId,
+    /// 图的几何 + 像素（96 dpi 定宽、版心封顶、水平居中）
+    pub(crate) image: FigureImage,
+    /// 题注块的 id（**文本 id 空间**：占 `paragraphs_indexed` 的块序号）
+    pub(crate) caption_id: BlockId,
+    /// 题注落版文本（含编号标签）
+    pub(crate) caption_text: String,
+    /// 图与题注的间距（0.5 × 正文字号）
+    pub(crate) gap: Length,
 }
 
 /// 目录生成块的一条目（T-019）。
@@ -675,6 +702,47 @@ fn build_flows_inner(
             }
             Flow::Float(f) => {
                 out.push(BuiltItem::Float(f.clone()));
+                out_refs.push(Vec::new());
+            }
+            // T-017：图流 → 图盒（图 + 题注行盒）。
+            //
+            // 题注行盒与普通文本块**同一套断行/整形**（`build_one_with_width`），
+            // 所以三渲染器对题注零改动；唯一差别是题注文本/样式来自图流而不是
+            // `Flow::Text`。题注文本排不出（全缺字/空白）时给一个**空行盒**：
+            // 图必须有落点，不能因为题注渲染失败就把图静默丢掉。
+            Flow::Figure(fig) => {
+                let Some(&(metrics, st)) = resolved.get(seq) else {
+                    continue; // 防御：resolved 与 flows 由同一循环生成，等长
+                };
+                let built = build_one_with_width(
+                    fig.caption_id,
+                    BlockKind::Paragraph,
+                    &fig.caption_text,
+                    font,
+                    setup,
+                    metrics,
+                    shaper,
+                    shape_cache.as_deref_mut(),
+                    setup.content_width(),
+                    true,
+                    &[],
+                    Length::ZERO,
+                );
+                let caption = match built {
+                    Some((mut b, _refs)) => {
+                        b.space_before = st.space_before;
+                        b.space_after = st.space_after;
+                        b
+                    }
+                    None => empty_caption_block(fig.caption_id, metrics),
+                };
+                out.push(BuiltItem::Figure(FigureBox {
+                    id: fig.id,
+                    image: fig.image.clone(),
+                    caption,
+                    gap: fig.gap,
+                    caption_top_offset: fig.image.height + fig.gap,
+                }));
                 out_refs.push(Vec::new());
             }
         }
@@ -970,6 +1038,31 @@ fn build_one_with_width(
         },
         ref_sites,
     ))
+}
+
+/// 题注排不出时的**空行盒**（T-017 防御路径）：一个不产字形、但占一行题注行距的行。
+///
+/// 为什么需要：图的落点由题注首行定位（`Placement::top − caption_top_offset = 图顶`），
+/// 所以图必须至少有一个可落的行。题注文本全缺字/全空白时 `build_one_with_width`
+/// 返回 `None`；此时给一个空行盒，图照常放置，题注文本层为空——
+/// **不因为题注渲染失败就把图静默丢掉**（H1：不 panic，也不静默）。
+fn empty_caption_block(id: BlockId, metrics: KindMetrics) -> BuiltBlock {
+    BuiltBlock {
+        id,
+        kind: BlockKind::Paragraph,
+        text: String::new(),
+        lines: vec![Line {
+            glyphs: Vec::new(),
+            baseline: Length::ZERO,
+            width: Length::ZERO,
+            badness: 0,
+        }],
+        break_to_line: BreakToLine::identity(1),
+        metrics,
+        space_before: Length::ZERO,
+        space_after: Length::ZERO,
+        table: None,
+    }
 }
 
 /// 页码标签预留宽度（位数上限，T-019）。

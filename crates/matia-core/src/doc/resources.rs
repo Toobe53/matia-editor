@@ -32,6 +32,9 @@ use std::io::Cursor;
 
 use crate::error::{Code, MatiaError};
 
+/// 容器里附属资源的条目前缀（`.mta` 的 `resources/**`）。
+pub const RESOURCE_ENTRY_PREFIX: &str = "resources/";
+
 /// 单边像素上限（4096 px）。
 pub const MAX_IMAGE_EDGE: u32 = 4096;
 /// 输入 PNG 字节上限（8 MiB，含容器开销）。
@@ -49,6 +52,12 @@ pub struct DecodedImage {
     /// RGBA8 像素，逐行紧密排列（无行 padding、无 alpha 预乘）
     pub rgba: Vec<u8>,
 }
+
+/// 资源名 → 解码后的位图（T-017 图排版的输入表）。
+///
+/// 键 = **资源名**（[`RESOURCE_ENTRY_PREFIX`] 之后的相对路径，如 `figs/flow.png`），
+/// 与语义树 `Figure` 节点的 `text` 同一口径——排版层只用这一张表，不碰容器/文件系统。
+pub type ResourceMap = std::collections::BTreeMap<String, DecodedImage>;
 
 /// 构造一条带稳定编号的图像错误。
 ///
