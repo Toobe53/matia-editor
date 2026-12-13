@@ -616,3 +616,5 @@ matia-desktop/engine.rs	write_journal	非契约
 matia-desktop/engine.rs	journal_state	非契约
 matia-desktop/engine.rs	recover_journal	非契约
 matia-desktop/engine.rs	discard_journal	非契约
+matia-desktop/engine.rs	recent_diagnostics	非契约
+matia-desktop/engine.rs	diagnostics_display_summary	非契约
