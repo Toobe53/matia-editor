@@ -14,3 +14,7 @@
 - [ ] 坏 PNG 资源：build 仍成功、stderr 点名资源与 MT-4001、PDF 不含图像 XObject、不 panic（test_build_with_bad_png_reports_issue_and_still_exports）
 - [ ] 缺资源：stderr 有诊断（缺资源名），不 panic（test_build_with_missing_resource_reports_diagnostic）
 - [ ] 未被引用的 resources 条目不改变无图文档 PDF 字节（test_unreferenced_resource_does_not_change_pdf_bytes）
+
+## 图目录（FigureList，`9d31f9a`）
+- [ ] 图目录条目 == Figure/题注，逐条 `(label, caption, page_label)` 内容等式；块文本逐条相等；负控制：删一条题注 → 条目少一条（test_figure_list_matches_figures_and_pages）
+- [ ] 图目录页码与 `PageItem::Image` 所在页一致；两 pass 收敛（1..=5 轮、converged）；无 Figure 文档不产块（test_figure_list_entries_match_figures_and_pages）

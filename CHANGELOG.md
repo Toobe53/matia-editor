@@ -5,6 +5,25 @@
 ## [Unreleased]
 
 ### Added
+- **V-2 页眉页脚生产接线（2026-12-13）**：CLI `matia build --headers` 与桌面 `ui.conf headers=1`（默认关）
+  接入 `layout_with_furniture`（书名取自 manifest title）：页眉页脚进 PDF/SVG/HTML/GUI；无开关时
+  产物与旧入口**逐字节相同**、页数/块/字形统计不变。R-38：CLI/桌面/FFI 的 canonical 解码改用
+  `Tree::from_canonical_bytes`（非法 UTF-8 → MT-1002，不再 lossy 替换）；GUI 新增诊断通道
+  （ResourceIssue/LayoutDiagnostic 汇总到状态栏，坏图/缺图/图超高有提示，最多 3 条 + 计数）。
+  证据：`e2e_header_footer.rs` 5 条 + desktop 3 条（页眉带像素/开关回旧结果/诊断 summary）。
+  已知残留：含图文档同时开 headers 时"保图舍页眉页脚"（两个 core 入口未合并，R-39）；
+  PDF 页眉为字形轮廓不进文本层（T-077 决策）；headers=1 时禁用增量缓存（正确性优先）。
+- **TD-17 收口：表题 TableCaption + 图目录 FigureList（2026-12-13）**：TableCaption 排在表**上方**、
+  9pt、0.5 行间距、标签 `表 章-序`，表+题注同页整组下移、续页重印表头不重试题注；FigureList 生成
+  图目录行（图标签+题注+页码，两 pass ≤5 轮收敛），条目与 Figure/题注/页码逐条内容等式。
+  证据：`table_caption.rs` 3 条 + `figure_list.rs` 2 条；**`tools/known-missing.txt` 清零（0 条 xfail）**；
+  无表题/图目录文档三形态 sha 不变。已知残留：FigureList 两 pass 排版 ≈2×（T-019 架构既有）、
+  `layout_cache` 未加 FigureList 判据（编辑退全量）、极小正文字号下 0.5 行间隙退化无断言。
+- **R-38 内核上限/版本门/批量读取（2026-12-13）**：`from_canonical` 版本门与 `is_readable` 一致
+  （v0 拒、过新拒，MT-1003）；新增 canonical 资源上限（节点 200k / 行 500k / 单字段 1MiB / 总字节
+  64MiB，超限 MT-1002 点名）防内存放大；新增 `container::read_entries`（一次解析目录）并让
+  `read_entry` 复用同一路径——1024 条目容器批量读取 **3.46ms vs 1.20s（×347）**，内容逐字节相等。
+  证据：`canonical_limits.rs` 10 条；合法大文档（b1）仍可读；样张不变。
 - **V-1 图的生产接线（2026-12-13）**：`.mta` 的 `resources/**` → `decode_resources` → `layout_with_resources`。
   CLI `build`/`typeset` 打开容器后构建资源表并把图排进导出（PDF 含 `/Subtype /Image`，尺寸=PNG 像素）；
   桌面 `ShellEngine` 打开含图文档同样接资源（GUI 光栅器显示图；含图文档暂回退全量重排）。

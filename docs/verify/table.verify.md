@@ -27,3 +27,8 @@
 - [ ] `features_required=["table.span"]` 的文档被 `check_features` 拒绝（MT-1005，detail 含 table.span）（test_features_required_table_span_is_rejected）
 - [ ] content.canonical 里 TableCell 带 `colspan`（v4 props 只允许 6 字段）→ `Tree::from_canonical` 拒绝且 detail 点名字段（不静默接受）（test_canonical_with_colspan_prop_is_rejected）
 - [ ] 负控制：普通 Table 文档仍加载成功、单元格文本逐字相等（test_table_without_span_still_loads）
+
+## 表题（TableCaption，`9d31f9a`）
+- [ ] 表题在表上方：表首块顶 == 题注块顶 + 题注行盒高 + 0.5 行（内容等式）；9pt/行距 12933；标签 `表 章-序`（test_table_caption_above_table）
+- [ ] 表+题注同页：页底放不下 → 整组下移（片段数 1，不拆表）（test_table_caption_same_page_as_table）
+- [ ] 表题不重复：跨页表续页重印表头但不重印题注；孤立题注照排不编号（test_table_caption_not_duplicated）

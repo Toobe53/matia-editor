@@ -11,3 +11,11 @@
 - [ ] 页眉页脚不占版心高：开/关页数、正文字形数、每页 Rule/Image 几何逐字段相同（test_furniture_does_not_change_pagination）
 - [ ] 负控制：`doc_title=None` → 偶数页无页眉、不 panic、页脚不受影响（test_no_title_even_page_has_no_header）
 - [ ] 四端渲染：PDF/SVG/HTML 内容含 Furniture 字形/节点、GUI 光栅在页眉/页脚带有墨且正文不带（test_furniture_rendered_in_four_outputs）
+
+## 生产接线（V-2，`38d78eb`）
+- [ ] 无 `--headers` 时 CLI 产物与旧生产入口逐字节相同（test_build_without_headers_is_byte_identical_to_old_entry）
+- [ ] `--headers` 时 PDF 里 9pt 页眉页脚字形轮廓条数 == 复算 Furniture 字形数（内容等式），页码/章名/书名文本正确（test_build_with_headers_renders_furniture_in_pdf）
+- [ ] 开/关 `--headers` 页数、页/块/字形统计相同（页眉页脚不改分页与正文）（test_headers_switch_adds_furniture_without_changing_pagination）
+- [ ] 无 manifest title → 偶数页只有页脚页码、不印页眉（test_build_with_headers_without_manifest_title_omits_even_header）
+- [ ] R-38：非法 UTF-8 canonical → MT-1002、非零退出、不写产物（test_invalid_utf8_canonical_is_rejected_with_mt1002）
+- [ ] 桌面 `ui.conf headers=1` → GUI 光栅页眉带有墨；关闭 → 回 `layout()` 逐字段结果；默认不写 headers 行（test_ui_conf_headers_switch_drives_engine_and_raster）

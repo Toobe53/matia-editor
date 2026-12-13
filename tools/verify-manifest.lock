@@ -11,7 +11,10 @@ test_budget_verdict_boundary	docs/verify/verify.verify.md
 test_build_blocks_forwards_to_build_flows	docs/verify/typeset.verify.md
 test_build_with_bad_png_reports_issue_and_still_exports	docs/verify/figure.verify.md
 test_build_with_figure_embeds_png_in_pdf	docs/verify/figure.verify.md
+test_build_with_headers_renders_furniture_in_pdf	docs/verify/headers.verify.md
+test_build_with_headers_without_manifest_title_omits_even_header	docs/verify/headers.verify.md
 test_build_with_missing_resource_reports_diagnostic	docs/verify/figure.verify.md
+test_build_without_headers_is_byte_identical_to_old_entry	docs/verify/headers.verify.md
 test_canonical_extreme_inputs_never_panic	docs/verify/robust.verify.md
 test_canonical_with_colspan_prop_is_rejected	docs/verify/table.verify.md
 test_capability_gap_is_reported_before_export	docs/verify/render.verify.md
@@ -94,9 +97,12 @@ test_ffi_frame_double_buffer	docs/verify/ffi.verify.md
 test_ffi_handles_are_isolated	docs/verify/ffi.verify.md
 test_ffi_release_wrong_pointer_rejected	docs/verify/ffi.verify.md
 test_ffi_version_not_empty	docs/verify/ffi.verify.md
+test_field_limit_boundary	docs/verify/limits.verify.md
 test_figure_and_caption_move_to_next_page_together	docs/verify/page.verify.md
 test_figure_caption_same_page_below	docs/verify/page.verify.md
 test_figure_float_area_limit	docs/verify/figure.verify.md
+test_figure_list_entries_match_figures_and_pages	docs/verify/figure.verify.md
+test_figure_list_matches_figures_and_pages	docs/verify/figure.verify.md
 test_figure_list_matches_figures_and_pages	docs/verify/page.verify.md
 test_figure_missing_resource_is_diagnostic	docs/verify/figure.verify.md
 test_figure_placed_with_image	docs/verify/figure.verify.md
@@ -120,6 +126,7 @@ test_geom_pt_mm_conversion	docs/verify/geom.verify.md
 test_glyphbox_carries_cluster_range	docs/verify/typeset.verify.md
 test_grid_snap_up_and_lines_for	docs/verify/page.verify.md
 test_header_odd_even_text	docs/verify/headers.verify.md
+test_headers_switch_adds_furniture_without_changing_pagination	docs/verify/headers.verify.md
 test_hit_test_above_first_line_hits_first	docs/verify/edit.verify.md
 test_hit_test_across_page_fragment_line_index	docs/verify/edit.verify.md
 test_hit_test_between_paragraphs_picks_nearest_line	docs/verify/edit.verify.md
@@ -150,6 +157,7 @@ test_incremental_only_dirty_block_relayouts	docs/verify/edit.verify.md
 test_incremental_relayout_under_budget	docs/verify/edit.verify.md
 test_invalid_image_rejected	docs/verify/image.verify.md
 test_invalid_plugin_bundle_does_not_crash	docs/verify/ui.verify.md
+test_invalid_utf8_canonical_is_rejected_with_mt1002	docs/verify/headers.verify.md
 test_keyboard_follows_caret_page	docs/verify/edit.verify.md
 test_keyboard_moves_caret_and_shift_extends	docs/verify/edit.verify.md
 test_kinsoku_whitespace_edge_cases	docs/verify/line.verify.md
@@ -165,6 +173,7 @@ test_layout_kinsoku_no_leading_punct	docs/verify/line.verify.md
 test_layout_line_height_not_less_than_ink	docs/verify/line.verify.md
 test_layout_regions_visibility	docs/verify/ui.verify.md
 test_layout_to_px_matches_page_point	docs/verify/edit.verify.md
+test_legal_large_document_still_reads	docs/verify/limits.verify.md
 test_line_deterministic	docs/verify/line.verify.md
 test_line_emergency_break_overlong_word	docs/verify/line.verify.md
 test_line_fullwidth_space_is_one_em	docs/verify/line.verify.md
@@ -173,6 +182,7 @@ test_line_kinsoku_head_all_chars	docs/verify/line.verify.md
 test_line_kinsoku_not_at_line_start	docs/verify/line.verify.md
 test_line_kinsoku_tail_all_chars	docs/verify/line.verify.md
 test_line_knuth_plass_beats_greedy	docs/verify/line.verify.md
+test_line_limit_boundary	docs/verify/limits.verify.md
 test_line_nbsp_is_kept_but_never_breaks	docs/verify/line.verify.md
 test_line_punct_compress_in_paragraph	docs/verify/line.verify.md
 test_line_tab_matches_halfwidth_space	docs/verify/line.verify.md
@@ -188,6 +198,7 @@ test_no_generated_block_document_unchanged	docs/verify/render.verify.md
 test_no_image_document_unchanged	docs/verify/image.verify.md
 test_no_table_document_has_no_rules	docs/verify/table.verify.md
 test_no_title_even_page_has_no_header	docs/verify/headers.verify.md
+test_node_limit_boundary	docs/verify/limits.verify.md
 test_note_area_height_within_limit	docs/verify/notes.verify.md
 test_numbered_toc_entries_match_heading_numbers	docs/verify/page.verify.md
 test_numbering_does_not_affect_documents_without_numbers	docs/verify/page.verify.md
@@ -300,6 +311,8 @@ test_raster_rule_is_drawn	docs/verify/raster.verify.md
 test_raster_rule_matches_export_geometry	docs/verify/raster.verify.md
 test_raster_without_images_unchanged	docs/verify/raster.verify.md
 test_raster_without_items_unchanged	docs/verify/raster.verify.md
+test_read_entries_matches_read_entry	docs/verify/limits.verify.md
+test_read_entries_parses_directory_once	docs/verify/limits.verify.md
 test_read_entry_failures_are_none	docs/verify/robust.verify.md
 test_redo_routes_patch_back_to_own_bucket	docs/verify/plugin.verify.md
 test_registry_has_three_builtin_exporters	docs/verify/render.verify.md
@@ -332,6 +345,9 @@ test_slide_one_block_per_page	docs/verify/line.verify.md
 test_slide_preset_sizes	docs/verify/line.verify.md
 test_split_at_two_lines_is_allowed_control	docs/verify/page.verify.md
 test_stack_blocks_forwards_to_stack_items	docs/verify/typeset.verify.md
+test_table_caption_above_table	docs/verify/table.verify.md
+test_table_caption_not_duplicated	docs/verify/table.verify.md
+test_table_caption_same_page_as_table	docs/verify/table.verify.md
 test_table_cell_text_in_pdf_text_layer	docs/verify/table.verify.md
 test_table_header_repeats_across_pages	docs/verify/table.verify.md
 test_table_rows_cover_all_content	docs/verify/table.verify.md
@@ -360,9 +376,11 @@ test_toc_page_matches_heading_page	docs/verify/page.verify.md
 test_top_invariants_hold_under_widow_rollback	docs/verify/typeset.verify.md
 test_top_is_page_absolute_in_slide_layout_too	docs/verify/typeset.verify.md
 test_top_is_row_box_top_of_first_line_on_sample	docs/verify/typeset.verify.md
+test_total_bytes_limit	docs/verify/limits.verify.md
 test_triple_click_selects_block	docs/verify/edit.verify.md
 test_triple_click_selects_whole_block	docs/verify/edit.verify.md
 test_type_to_relayout_latency_measured	docs/verify/edit.verify.md
+test_ui_conf_headers_switch_drives_engine_and_raster	docs/verify/headers.verify.md
 test_ui_error_codes_are_pinned	docs/verify/plugin.verify.md
 test_ui_icon_whitelist	docs/verify/plugin.verify.md
 test_ui_json_subset_is_strict	docs/verify/plugin.verify.md
