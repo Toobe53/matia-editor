@@ -38,7 +38,10 @@ fn main() -> ExitCode {
 fn print_help() {
     println!("Matia CLI (骨架版)\n");
     println!("用法：");
-    println!("  matia build <book.mta> -o <out.pdf> [--headers]  导出 PDF（--headers 加页眉页脚）");
+    println!("  matia build <book.mta> -o <out> [--format pdf|svg|html|pdf,svg,html] [--headers]");
+    println!(
+        "     导出（默认 pdf；多格式时 -o 是目录，文件名 <输入stem>.<ext>；--headers 加页眉页脚）"
+    );
     println!("  matia dump-doc <book.mta> -o <out.txt>    导出规范化文档（供三端比对/合规检查）");
     println!(
         "  matia save <book.mta> [-o <out.mta>]     写回 .mta（省略 -o = 原地保存，原子替换）"
@@ -57,7 +60,10 @@ fn cmd_build(args: &[String]) -> ExitCode {
         Some(v) => v,
         None => {
             eprintln!(
-                "用法：matia build <book.mta> -o <out.pdf> [--font <otf>] [--size 10.5] [--headers]"
+                "用法：matia build <book.mta> -o <out> [--format pdf|svg|html|pdf,svg,html] [--font <otf>] [--size 10.5] [--headers]"
+            );
+            eprintln!(
+                "  -o 单格式时是输出文件路径（指向已存在目录则写 <目录>/<输入stem>.<ext>）；多格式时必须是输出目录"
             );
             return ExitCode::from(2);
         }
@@ -66,6 +72,8 @@ fn cmd_build(args: &[String]) -> ExitCode {
     let mut size_pt = 10.5f64;
     // V-2：页眉页脚开关。**默认关**——不传这个 flag 时排版入口与导出字节与改前逐字节相同。
     let mut headers = false;
+    // R-56②：导出格式。默认（一个都不给）→ pdf，与原行为一致；逗号分隔与重复出现都支持。
+    let mut raw_formats: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -84,8 +92,41 @@ fn cmd_build(args: &[String]) -> ExitCode {
                 headers = true;
                 i += 1;
             }
-            _ => i += 1,
+            "--format" => {
+                match args.get(i + 1) {
+                    Some(value) => raw_formats.push(value.clone()),
+                    None => {
+                        eprintln!(
+                            "MT-4001 --format 缺少格式值（支持 pdf/svg/html，可逗号分隔或重复 --format）"
+                        );
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
+            other => {
+                // 兼容 `--format=pdf,svg` 写法（与 `--format pdf,svg` 等价）。
+                if let Some(value) = other.strip_prefix("--format=") {
+                    raw_formats.push(value.to_string());
+                }
+                i += 1;
+            }
         }
+    }
+    // 未知格式必须在读容器/排版**之前**拒绝（不留半成品输出），错误点名格式本身。
+    let formats = match parse_export_formats(&raw_formats) {
+        Ok(v) => v,
+        Err(message) => {
+            eprintln!("MT-4001 {message}");
+            return ExitCode::from(2);
+        }
+    };
+    let multi_format = formats.len() > 1;
+    let output_path = std::path::Path::new(&output);
+    // 多格式的 -o 是**目录**；已存在同名文件时明确拒绝，别把它当目录用（否则写盘报错难懂）。
+    if multi_format && output_path.exists() && !output_path.is_dir() {
+        eprintln!("MT-4001 多格式导出时 -o 必须是目录：{output} 已存在且不是目录");
+        return ExitCode::from(2);
     }
     let bytes = match std::fs::read(&input) {
         Ok(b) => b,
@@ -173,7 +214,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     // 一个入口同时承载两样东西：图资源表（V-1）与页眉页脚（V-2）。
     // 默认只给资源表（无 `resources/` 时与旧 `layout()` 结果逐字段相同）；
     // `--headers` 时再给页眉页脚——含图文档也**同时生效**，不再"保图舍页眉页脚"。
-    // 页眉页脚进 PDF/SVG/HTML 的同一份 `Page.items`，CLI 这里只写 PDF。
+    // 页眉页脚进 PDF/SVG/HTML 的同一份 `Page.items`；导出哪些格式由 `--format` 决定（R-56②）。
     let layout_options = matia_core::layout::LayoutOptions {
         resources: Some(&resources),
         furniture: headers.then_some(matia_core::layout::FurnitureOpts {
@@ -201,12 +242,38 @@ fn cmd_build(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let stem = std::path::Path::new(&output)
+    // ---------- R-56② 输出路径规则（与 --help / 用法文案一致）----------
+    //   · 单格式 + `-o` 是文件路径（默认）→ 原样写到该文件（不猜扩展名；既有行为不变）；
+    //   · 单格式 + `-o` 是**已存在的目录** → `<目录>/<输入 stem>.<ext>`；
+    //   · 多格式 → `-o` **必须是目录**（不存在则创建），每个格式写 `<目录>/<输入 stem>.<ext>`。
+    // 输入 stem 取自输入 `.mta` 的文件名（`book.mta` → `book`），不是输出路径。
+    let input_stem = std::path::Path::new(&input)
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "doc".into());
+    let output_as_dir = multi_format || output_path.is_dir();
+    let stem = if output_as_dir {
+        input_stem.clone()
+    } else {
+        output_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "doc".into())
+    };
+    let jobs: Vec<(matia_core::render::registry::ExporterId, std::path::PathBuf)> = formats
+        .iter()
+        .map(|id| {
+            let path = if output_as_dir {
+                output_path.join(format!("{stem}.{}", id.as_str()))
+            } else {
+                std::path::PathBuf::from(&output)
+            };
+            (*id, path)
+        })
+        .collect();
+
+    // 每个格式都走**唯一入口** `Registry::export`（与桌面/验收同一条路径，R-56② 要求）。
     let registry = matia_core::render::registry::Registry::with_builtin();
-    let opts = matia_core::render::registry::ExportOpts::new(stem);
     let need = matia_core::render::registry::Capabilities {
         tables: false,
         columns: false,
@@ -215,37 +282,145 @@ fn cmd_build(args: &[String]) -> ExitCode {
         text_layer: false,
         animation: false,
     };
-    let pdf = match registry.export(
-        matia_core::render::registry::ExporterId::Pdf,
-        &res,
-        &font,
-        &opts,
-        &need,
-    ) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("MT-4001 导出 PDF 失败：{e}");
-            return ExitCode::FAILURE;
+    // 成功/失败分两张清单收集：多格式时**部分失败不静默、也不放弃其余格式**——
+    // 先导完所有能导的，再统一报清单并非零退出。
+    let mut exported: Vec<(
+        matia_core::render::registry::ExporterId,
+        std::path::PathBuf,
+        usize,
+    )> = Vec::new();
+    let mut failed: Vec<(
+        matia_core::render::registry::ExporterId,
+        std::path::PathBuf,
+        String,
+    )> = Vec::new();
+    for (id, path) in &jobs {
+        let opts = matia_core::render::registry::ExportOpts::new(stem.clone());
+        match registry.export(*id, &res, &font, &opts, &need) {
+            Ok(data) => {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                match std::fs::write(path, &data) {
+                    Ok(()) => exported.push((*id, path.clone(), data.len())),
+                    Err(e) => failed.push((*id, path.clone(), format!("MT-4001 写出失败：{e}"))),
+                }
+            }
+            Err(e) => failed.push((*id, path.clone(), e.to_string())),
         }
-    };
-    if let Some(dir) = std::path::Path::new(&output).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Err(e) = std::fs::write(&output, &pdf) {
-        eprintln!("MT-4001 写出 PDF 失败：{e}");
-        return ExitCode::FAILURE;
     }
     let blocks: usize = res.pages.iter().map(|p| p.blocks.len()).sum();
+
+    // 单格式：stdout 与改前**逐字节相同**（既有 e2e 用这一行取 页/块/字形；不破坏既有断言）。
+    if !multi_format {
+        if let Some((_, _, message)) = failed.first() {
+            eprintln!(
+                "MT-4001 导出 {} 失败：{message}",
+                exporter_label(formats[0])
+            );
+            return ExitCode::FAILURE;
+        }
+        if let Some((_, path, size)) = exported.first() {
+            println!(
+                "已导出 {}（{} 页 / {} 块 / {} 字形 / {} 字节）",
+                path.display(),
+                res.pages.len(),
+                blocks,
+                res.glyph_count,
+                size
+            );
+            println!("  title: {title}");
+            return ExitCode::SUCCESS;
+        }
+        eprintln!("MT-4001 没有导出任何格式（内部状态异常）");
+        return ExitCode::FAILURE;
+    }
+
+    // 多格式：一次排版 → N 份导出；报告是**清单**（每格式字节数 + 失败项点名）。
     println!(
-        "已导出 {}（{} 页 / {} 块 / {} 字形 / {} 字节）",
-        output,
+        "已导出 {}/{} 个格式（{} 页 / {} 块 / {} 字形）：",
+        exported.len(),
+        jobs.len(),
         res.pages.len(),
         blocks,
-        res.glyph_count,
-        pdf.len()
+        res.glyph_count
     );
+    for (id, path, size) in &exported {
+        println!("  {:<4} {:>10} 字节  {}", id.as_str(), size, path.display());
+    }
+    for (id, path, _) in &failed {
+        println!(
+            "  {:<4} {:>10}      {}",
+            id.as_str(),
+            "失败",
+            path.display()
+        );
+    }
     println!("  title: {title}");
+    if !failed.is_empty() {
+        for (id, _, message) in &failed {
+            eprintln!("MT-4001 导出 {} 失败：{message}", exporter_label(*id));
+        }
+        let names: Vec<&str> = failed
+            .iter()
+            .map(|(id, _, _)| exporter_label(*id))
+            .collect();
+        eprintln!(
+            "MT-4001 多格式导出失败 {}/{}：{} 个成功，{}（见上方明细）",
+            failed.len(),
+            jobs.len(),
+            exported.len(),
+            names.join("、")
+        );
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
+}
+
+/// 解析 `--format` 的原始值：逗号分隔与重复出现都支持，按**首次出现顺序**去重。
+///
+/// 返回 `Err(人话)` 表示格式缺失/未知——调用方负责加 `MT-4001` 前缀并非零退出。
+/// 一个 `--format` 都不给 → 默认 `[pdf]`（与 R-56② 之前的行为一致）。
+fn parse_export_formats(
+    raw: &[String],
+) -> Result<Vec<matia_core::render::registry::ExporterId>, String> {
+    use matia_core::render::registry::ExporterId;
+    let mut out: Vec<ExporterId> = Vec::new();
+    for spec in raw {
+        for item in spec.split(',') {
+            let item = item.trim();
+            if item.is_empty() {
+                return Err(format!("--format 含空格式（原始值：{spec:?}）"));
+            }
+            match ExporterId::parse(item) {
+                Some(id) => {
+                    if !out.contains(&id) {
+                        out.push(id);
+                    }
+                }
+                None => {
+                    return Err(format!(
+                        "未知导出格式：{item:?}（--format 支持 pdf/svg/html，可逗号分隔或重复 --format）"
+                    ));
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(ExporterId::Pdf);
+    }
+    Ok(out)
+}
+
+/// 导出格式的人话名（错误/清单里用；小写短名用于文件名，见 `ExporterId::as_str`）。
+fn exporter_label(id: matia_core::render::registry::ExporterId) -> &'static str {
+    use matia_core::render::registry::ExporterId;
+    match id {
+        ExporterId::Pdf => "PDF",
+        ExporterId::Svg => "SVG",
+        ExporterId::Html => "HTML",
+        _ => "未知格式",
+    }
 }
 
 /// 排版诊断 → 一句人话（stderr 提示用；不改变退出码，诊断不是失败）。
