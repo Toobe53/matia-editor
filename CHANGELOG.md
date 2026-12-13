@@ -5,6 +5,25 @@
 ## [Unreleased]
 
 ### Added
+- **T-017 图排版 v1（2026-12-13）**。
+  新增 `layout_with_resources(tree, font, setup, &ResourceMap)` 入口（默认 `layout()` 不接资源、无 Figure
+  文档零行为变化）：`Figure`（`text` = 资源名）→ `PageItem::Image`，按 **96dpi 定宽**
+  （`px_w×25400/96` 整数）、等比缩放、超版心缩到版心宽、水平居中；`FigureCaption` 排在图下方、
+  **间距 0.5 行**、9pt、编号入口下标签 `图 章-序`；图+题注放不下**整组下移不拆开**；
+  **浮动面积上限 70%**（超 1 毫点 → 诊断 MT-2003 拒放图、题注照排；图+题注高于整页 → Err MT-2003）；
+  缺资源 → 诊断 MT-4001 不 panic、不静默。证据：`tests/figure.rs` 6 条（rect 内容等式/题注同页 0.5 行/
+  70% 边界/缺资源/无图零变化/整组下移）+ 无 Figure 样张三形态 sha 逐字节不变。性能：60 图+正文
+  27 页排版 11.56ms（release）。已知残留：**CLI/desktop 未把 `.mta` 的 `resources/**` 喂给
+  `layout_with_resources`**（布局侧入口已交付、还不能算"软件支持插图"，R-35）；图目录 FigureList 未做；
+  表题未做。
+- **T-056 性能门禁化（2026-12-13）**。
+  新增 `tools/gate-perf.sh`：跑 `matia-cli bench --size 100 --rounds 5`，用 `page-layout` 与
+  `export-pdf` 两行实测 ms/页判定 D-20 阈值（各 **≤30ms/页**；page-layout 取 `budget::PAGE_LAYOUT`），
+  退出码 0 过 / 1 超限（点名项）/ 2 测不出来；新增 `tools/fixtures/perf-gate-negative.sh` 负控制
+  （真绿 / 强制 1ms 必红且点名 / 边界 0 与实测+1 / 复原绿无残留 / 红由强制阈值决定 / 字体缺失 exit 2），
+  已接入 `make gates`（**20 → 22 步**）。实测 page-layout 4–5ms/页、export-pdf 6–7ms/页（余量 4–5×）。
+  已知残留：`matia bench` 自合成语料约 639 字形/页，低于 S-07 的 ≥1500 密度下限（密度一半仍靠
+  `tools/measure-perf.py`，未接 gates，R-36）；绝对阈值不跨机（只在基准机/开发机接）。
 - **R-33 生成块文本层 100% 收尾（2026-12-13）**。
   表格行块/目录行/页码/脚注区块现在都携带 `Block.text`：表格块 = 行内单元格文本空格连接（行间无分隔符、
   空单元格跳过）、目录块 = 条目（编号+全角空格+标题）+页码标签、页码块 = 页标签、注区块 = 编号+注文。

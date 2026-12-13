@@ -40,6 +40,8 @@ gates:
 	bash tools/fixtures/manifest-negative.sh
 	bash tools/fixtures/g6-negative.sh
 	bash tools/gate-g6-typeset.sh
+	bash tools/fixtures/perf-gate-negative.sh
+	bash tools/gate-perf.sh
 
 test:
 	cargo test --workspace

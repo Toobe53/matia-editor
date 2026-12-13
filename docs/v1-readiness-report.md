@@ -1,0 +1,77 @@
+# Matia v1 可交付性核对报告
+
+> 生成时间：2026-12-13 14:10 +08:00 · HEAD `075334a`（批次 16 已合并）
+> 口径：**只认可复核的证据**（commit / 测试名 / 门禁收据 / 实测数字）。**"已决定" ≠ "已支持"。**
+> 结论先行：**v1 尚未可交付**。9 条硬标准中 **7 条达成、2 条部分达成**；剩余缺口集中在
+> "图的生产接线 / 页眉页脚 / 插件真实运行时 / 鸿蒙壳"四类，均已在 `worker-requests.md` 与
+> `progress/` 报告中登记。
+
+## 0. 一页速读
+
+| 项 | 值 |
+|---|---|
+| 主干 | `main` = `origin/main`（0/0），工作树 clean |
+| 提交数 | **289** |
+| 不变量清单 | **379 条，缺失 0** |
+| 已实现测试 | **607 个** |
+| 已知未实现台账 | **2 条**（TD-16 奇偶页眉、图目录 FigureList） |
+| 全门 | **22 步 exit 0**（新增 `perf-gate` 正/负控制） |
+| 实测性能 | page-layout **4–5ms/页**、export-pdf **6–7ms/页**、改 1 字"重排+局部重绘" **4ms/0.08ms**（引擎/发布版） |
+
+## 1. 九条硬标准逐项核对
+
+| # | 标准 | 判定 | 证据（commit / 测试 / 收据） |
+|---|---|---|---|
+| 1 | 能用界面打字、选中、复制粘贴、撤销 | ✅ **达成** | T-E1…T-E7 + 编辑手感 + 剪贴板（`81d…`/`61293b5`/`398965a`/`a13659d`）；desktop 测试 70+；`test_app_ime_commit_roundtrip_headless`、`test_copy_selection_writes_clipboard`、`test_paste_inserts_text_at_caret`；改 1 字增量重排 1ms + 局部重绘 4ms/80µs（`tests/incremental_relayout.rs`、`tests/raster_rule.rs`）。剩：真实窗口 IME 人工手测未做（非代码缺口） |
+| 2 | 表格能排（含跨页表头重复） | ✅ **达成（v1 范围）** | T-015（`677dade`）+ 三线表框线（`0fab1d0`）+ GUI 画线（`af56632`）+ span 拒绝（`b1c0ad1`）；`table_split` 10 条、`raster_rule` 4 条；`pdftotext` 验证单元格文本进文本层、续页重印表头。v1 不支持 colspan/rowspan（D-21：明确报错 MT-1005/MT-1002，不静默） |
+| 3 | 图与题注不分家 | ⚠️ **部分达成**：**布局侧已交付、生产接线未做** | T-075 渲染通道（`99528fb`：png 解码 + `PageItem::Image` + PDF XObject/SVG/HTML）+ GUI 画图（`6e3386a`）+ T-017 图排版（`c989d07`：`layout_with_resources`、96dpi 定宽、题注在图下 0.5 行、图+题注整组下移、70% 浮动上限 MT-2003、缺资源诊断）。`tests/figure.rs` 6 条 + `tests/image_pipeline.rs` 5 条 + `tests/raster_image.rs` 4 条。**未做**：CLI/desktop 把 `.mta` 的 `resources/**` 喂给 `layout_with_resources`（R-35）——所以用户还不能在软件里插图；图目录 FigureList 缺（TD-17） |
+| 4 | 目录 / 编号 / 交叉引用自动生成 | ✅ **达成** | T-019 目录两 pass 不动点（`41fef1e`）+ T-071 编号/CrossRef（`cafa3f7`）+ T-072 默认启用（`80e14a9`）；`toc.rs` 6 条、`numbering.rs` 5 条；台账 TD-18 三条已销。剩：页眉页脚（TD-16）不属于本标准的目录/编号项 |
+| 5 | 印刷级 PDF（书签 + 出血 + 字体子集 + 文本层） | ✅ **达成** | T-005 书签/裁切（`7c5fac2`）+ R-07 `/BleedBox` 开关（`6ca25d8`）+ 自研 CFF 子集（`fd45885`）+ T-073 文本层 100%（`80e14a9`）+ R-33 生成块文本层（`8efbf26`）；`render_outlines` 4 条、`pdf_text_100` 7 条、`pdf_size`（≤120KB/页门禁，实测 7009 B/页）；样张三形态可导出。仅 RTL 文本层仍走旧路径（T-41 未做，非 v1 硬要求） |
+| 6 | 一份文档导出三种形态 | ✅ **达成** | PDF/SVG/HTML 同源 `Registry`（T-005/`6ca25d8`）；`scripts/sample.sh` 三形态可复现；本轮基线变更已记录在 `visual-baseline.md` |
+| 7 | 插件能装能跑（桌面 Python） | ⚠️ **部分达成**：**端口层全齐、真实运行时未正式接** | 骨架（`cfc7cf7`）+ 命令表（`a97f12d`）+ 撤销分桶（`3ba06ff`）+ 文档 API 27/27（`98dbca5`）+ `matia.compute`（`32ec241`）+ UI 描述符/加载/安装/主题/菜单/工具栏/when（`0c3f27b`/`28e777c`/`93125b1`/`bf4b24c`/`8499b49`/`bba7e32`/`7be4758`）；`plugin_store` 6 条、`plugin_api` 11 条、`when_eval` 4+条。**未做**：Tier A（pyo3）正式接入——spike 已证明可行（ADR-0023 Proposed，`311d6f8`），但 CPython 分发/许可例外/GIL 预算未定（R-31）；ArkTS 侧未接 |
+| 8 | 全门禁通过 | ✅ **达成** | `make gates` **22 步 exit 0**；每道关键门有负控制（r1/r2/r3/r7/r8/pixel-diff/manifest/g6/perf/G5b）；本阶段修过 3 个"门禁自己失效"的真 bug |
+| 9 | 不定量清单全部通过 | ✅ **达成** | 379 条不变量、缺失 0；断言强度 600+ 测试全达标；known-missing 仅 2 条（TD-16 奇偶页眉、FigureList） |
+
+**判定：7 ✅ + 2 ⚠️（标准 3、7）→ v1 尚不可交付。**
+
+## 2. 剩余缺口（按阻塞程度）
+
+### 2.1 阻塞 v1 的（必须做）
+
+| # | 缺口 | 工作量估计 | 说明 |
+|---|---|---|---|
+| V-1 | **图的生产接线**（R-35）：`.mta` 的 `resources/**` → `decode_png` → `layout_with_resources`；GUI 用资源排版含图文档 | 1–2 天 | 布局/渲染/GUI 全部就绪，只差容器与引擎/CLI/桌面三处接线 + e2e |
+| V-2 | **页眉页脚（TD-16）**：9pt、奇章名/偶书名、页脚外侧、目录页印页眉；奇偶页眉需 Section 字段规格 | 2–3 天（含少量规格补全） | 参数已批（D-20 第 16 条），缺奇偶页的章节归属规格与实现 |
+| V-3 | **插件真实运行时正式化（Tier A）**：CPython 分发方案（framework/静态 + rpath/PYO3_PYTHON）、`deny.toml` 例外、GIL/超时预算 | 3–5 天 + 打包决策 | ADR-0023 已给数据与边界条件；`pyo3` 依赖引入需批准（S-20 已批准 spike，正式接 Tier A 需新一轮排期） |
+| V-4 | **鸿蒙壳 + Tier B**（S-20 后半）：ArkTS 渲染器、pyo3/wasmi 门控、设备验证 | 外部依赖（SDK/设备） | 一直标为外部资源阻塞，未开始 |
+
+### 2.2 不阻塞 v1 的（可排后续）
+
+- 表题 `TableCaption`（0.5 行/同页）与图目录 `FigureList`（TD-17 剩余）。
+- 注区分隔线（30% 版心宽，需扩展 `PageItem::Rule` 几何出 x/width）。
+- RTL/bidi 文本层与排版（T-41）；TOC 多行条目；源文本行首空白。
+- 表格合并单元格（D-21：报错拒绝，实现留后续）。
+- 插件 ArkTS 渲染器、tools/help 宿主菜单、icon、禁用名单 prune；多插件帧开销缓存。
+- 真实窗口人工验收（IME、GPU 局部上传、命令面板交互）——非代码缺口，但 v1 发布前必须人工过一遍。
+- T-056 密度门（S-07 的 ≥1500 字形/页一半）、`cargo deny` 机械许可门（本机无该工具）。
+
+## 3. 下一步建议顺序
+
+1. **V-1 图的生产接线**（可在 1–2 天内让"插图"用户可见，标准 3 转 ✅）。
+2. **V-2 页眉页脚**（补规格 + 实现，标准 4 完整）。
+3. **人工验收一轮**：真实窗口 IME/编辑/翻页/导出；把发现的问题写成清单。
+4. **V-3 Tier A 正式化排期**（需打包/分发决策）→ 再决定是否 v1 包含插件执行。
+5. V-4 鸿蒙按外部资源到位后排。
+
+## 4. 复核命令
+
+```bash
+cd /Users/zhubinqi/Documents/创业项目/latex新时代客户端
+git rev-parse --short HEAD && git status --short
+bash tools/check-verify-list.sh
+bash tools/check-known-missing.sh
+make gates; echo "exit=$?"
+bash tools/gate-perf.sh       # 单跑性能门（page-layout/export-pdf ≤30ms/页）
+```
+
+*本报告由 integrator 在最后一轮（12/12）生成；结论以本文件为准，progress/ 两份报告是面向人的版本。*

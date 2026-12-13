@@ -87,9 +87,12 @@ test_ffi_frame_double_buffer	docs/verify/ffi.verify.md
 test_ffi_handles_are_isolated	docs/verify/ffi.verify.md
 test_ffi_release_wrong_pointer_rejected	docs/verify/ffi.verify.md
 test_ffi_version_not_empty	docs/verify/ffi.verify.md
-test_figure_caption_same_page_and_adjacent	docs/verify/page.verify.md
+test_figure_and_caption_move_to_next_page_together	docs/verify/page.verify.md
+test_figure_caption_same_page_below	docs/verify/page.verify.md
+test_figure_float_area_limit	docs/verify/figure.verify.md
 test_figure_list_matches_figures_and_pages	docs/verify/page.verify.md
-test_figure_not_separated_at_page_bottom	docs/verify/page.verify.md
+test_figure_missing_resource_is_diagnostic	docs/verify/figure.verify.md
+test_figure_placed_with_image	docs/verify/figure.verify.md
 test_fixture_is_not_vacuous	docs/verify/notes.verify.md
 test_float_area_limit	docs/verify/page.verify.md
 test_font_missing_is_error	docs/verify/font.verify.md
@@ -168,6 +171,7 @@ test_line_width_tolerance	docs/verify/line.verify.md
 test_many_footnotes_under_watchdog	docs/verify/notes.verify.md
 test_multicolumn_balance	docs/verify/page.verify.md
 test_no_blank_pages	docs/verify/typeset.verify.md
+test_no_figure_document_unchanged	docs/verify/figure.verify.md
 test_no_footnote_document_unchanged	docs/verify/notes.verify.md
 test_no_generated_block_document_unchanged	docs/verify/render.verify.md
 test_no_image_document_unchanged	docs/verify/image.verify.md

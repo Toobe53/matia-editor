@@ -1,0 +1,10 @@
+# figure 必须验证清单（T-017 图排版 v1）
+
+> 规则：每条以括号标出的测试名，必须在 `cargo test --list` 中存在（G5）。**条目只增不删**。
+> 入库提交 `c989d07`（经 `075334a` 进 main）；布局入口 `layout_with_resources`（默认 `layout()` 不接资源，
+> 无 Figure 文档零行为变化）。资源/CLI/桌面接线仍未做（R-35）。
+
+- [ ] Figure → `PageItem::Image` 放置：96dpi 定宽（px_w×25400/96，整数 floor）、等比缩放、超版心宽缩到版心、水平居中、rect 内容等式、像素与资源一致（test_figure_placed_with_image）
+- [ ] 浮动面积上限：图高 == 70% 版心过；超 1 毫点 → 诊断 `MT-2003` 且拒放图、题注照排（不静默）；图+题注高于整页 → Err MT-2003（test_figure_float_area_limit）
+- [ ] 缺资源：不 panic、诊断非空（MT-4001 点名资源名）、不产 Image、题注照排（test_figure_missing_resource_is_diagnostic）
+- [ ] 无 Figure 文档零变化：带资源入口与默认入口逐字段相同、无 PageItem、Tree canonical 不变（test_no_figure_document_unchanged）
