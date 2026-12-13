@@ -54,6 +54,9 @@
 | tpagefix | `desktop/{app,engine}.rs` | 2026-12-14T02:15+08:00 | — | R-57① | **done**（5adcd1b，经 eff8280 进 main） |
 | tfeatures | `core/doc/mod.rs` + 例外 `tests/table_split.rs`（负控制实例有据更新，单独 commit） | 2026-12-14T02:15+08:00 | — | R-56① | **done**（62716f2/def60af，经 62cde72 进 main） |
 | tcli | `cli/main.rs` + 新 `tests/e2e_formats.rs` | 2026-12-14T02:15+08:00 | — | R-56② | **done**（2be9e10，经 e5d0c93 进 main） |
+| tfinal | `docs/v1-final-acceptance.md`（新） | 2026-12-14T02:45+08:00 | 2026-12-14T03:45+08:00 | 最终验收报告 | **open** |
+| tpack2 | `scripts/build-macos-app.sh`（W-EX）· `docs/dev/manual-acceptance.md` | 2026-12-14T02:45+08:00 | 2026-12-14T03:45+08:00 | 打包收尾 | **open** |
+| tdevtools | `tools/devtools-check.sh`（新）· `tools/fixtures/devtools-check-negative.sh`（新）· `docs/dev/devtools.md`（新） | 2026-12-14T02:45+08:00 | 2026-12-14T03:30+08:00 | R-52 收尾 | **open** |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |
