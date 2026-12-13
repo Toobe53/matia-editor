@@ -497,14 +497,53 @@ pub fn is_readable(version: u16) -> bool {
 /// 能承载什么」，本常量描述「这一版引擎做不做得到」。规范 §2 要求：`features_required`
 /// 里任一特性读者不支持时**必须拒绝打开，不得静默降级**——判定依据就是这张表。
 ///
-/// **今天只有 `table`（T-015 / TD-12）**：`layout::layout` 会把 `Table` 节点排进页面，
-/// 单元格文本进入 `Block.lines[].glyphs`，因此 PDF 文本层含单元格文本——
-/// 准入门槛是 `tests/table_split.rs::test_table_cell_text_in_pdf_text_layer`（逐字断言）。
-/// 图、公式、脚注、目录、分栏、交叉引用**仍是丢弃**，不在表里（空集时的"诚实"原则不变：
-/// 每往这里加一项，都必须先有一条测试证明它真的排出来了）。
+/// # 准入规则（TD-12）
+///
+/// **每往这里加一项，都必须先有一条测试证明它真的排出来了**（"先测后白名单"）：
+/// `table` 就是这么进来的（T-015），R-56① 按同一规则补齐 v1 验收文档已经真实覆盖的
+/// 能力——它们此前"能排但不登记"，于是声明了这些特性的文档会被特性门**误拒**
+/// （或者反过来：特性门保护不到它们）。逐项依据：
+///
+/// | 特性 | 语义树载体 | 准入测试（"真的排出来了"） |
+/// |---|---|---|
+/// | `table` | `Table`/`TableRow`/`TableCell`/`TableCaption` | `tests/table_split.rs::test_table_cell_text_in_pdf_text_layer`（T-015：单元格文本逐字进 PDF 文本层；跨页表头重印与三线表框线由同文件 `test_table_header_repeats_across_pages` / `test_table_three_line_rules_emitted` 钉着） |
+/// | `figure` | `Figure`/`FigureCaption` + `resources/**` 位图 | `tests/figure.rs::test_figure_placed_with_image`（T-017：图 + 题注同页、96 dpi 定宽）+ `tests/image_pipeline.rs::test_image_xobject_emitted`（T-075：PDF `/XObject /Image`）+ `crates/matia-cli/tests/e2e_figure.rs::test_build_with_figure_embeds_png_in_pdf`（V-1：`.mta resources/**` 生产接线） |
+/// | `footnote` | `FootnoteRef`/`Footnote` | `tests/footnotes.rs::test_footnote_same_page`（T-016：引用与注文同页、每页重编号、注区高度 ≤1/3 版心）+ `tests/note_separator.rs::test_note_separator_geometry`（R-23①：页底分隔线 30% 版心宽、四端真渲染） |
+/// | `toc` | `TOC` | `tests/toc.rs::test_toc_entries_match_headings_in_order`（T-019：条目逐条 == 标题、页码两 pass 不动点回填） |
+/// | `figure-list` | `FigureList` | `tests/figure_list.rs::test_figure_list_matches_figures_and_pages`（TD-17：条目/页码与正文题注同源） |
+/// | `crossref` | `CrossRef` + 自动编号 | `tests/numbering.rs::test_crossref_has_no_dangling_targets`（T-071：编号/引用解析成行内标签；T-072 起编号默认启用） |
+/// | `page-number` | `PageNumber` | `tests/toc.rs::test_page_number_label_matches_page`（T-019：节点落成所在页实际标签） |
+/// | `header-footer` | `PageItem::Furniture`（章名/书名派生） | `tests/headers_footers.rs::test_header_odd_even_text`（TD-16：奇偶页眉与页脚外侧；同文件 `test_toc_page_has_header_without_footer_number`）+ `crates/matia-cli/tests/e2e_header_footer.rs::test_build_with_headers_renders_furniture_in_pdf`（V-2：`matia build --headers` 进 PDF） |
+///
+/// 两项**入口条件**（是接线方式，不是能力缺口）：
+/// - `figure`：默认 `layout()` 传空资源表；生产路径（CLI/桌面）都先 `decode_resources`
+///   再走 [`crate::layout::layout_with_options`]，含图文档因此可见（V-1）。
+/// - `header-footer`：默认 `layout()` 不产 Furniture（零行为变化）；由
+///   [`crate::layout::layout_with_options`] 的 `furniture` 选项 / CLI `--headers` /
+///   桌面 `headers=1` 显式开启（V-2）。默认是否开启是产品决策（R-39），
+///   不影响"引擎做得到"这一条。
+///
+/// **仍不登记（声明即拒，`MT-1005`）**：`math`（公式管线未做，行内 `$…$` 原样排出）、
+/// `exercise`（只有 `Exercise` 单节点当段落排，题组/选项/答案语义未做）、
+/// `multicolumn`（分栏模型未做）、`comment`（无显式忽略通道）等。
+///
+/// **名称依据**：`footnote` / `crossref` 取自 `docs/mta-spec.md` §2 的示例清单；
+/// `table` / `figure` / `toc` 沿用仓库唯一真实 manifest 生产者
+/// （`bench/b1-stress-book/build_book.py`）的既有写法；`figure-list` / `page-number` /
+/// `header-footer` 规范未定义，按节点名小写连字符命名（`FigureList` / `PageNumber` /
+/// 页眉+页脚一体通道）。
 ///
 /// 顺序即判定顺序：`check_features` 逐项比对，第一个不支持的项决定 `MT-1005` 的 detail。
-pub const SUPPORTED_FEATURES: &[&str] = &["table"];
+pub const SUPPORTED_FEATURES: &[&str] = &[
+    "table",
+    "figure",
+    "footnote",
+    "toc",
+    "figure-list",
+    "crossref",
+    "page-number",
+    "header-footer",
+];
 
 /// 检查 `manifest.json` 的 `features_required` 是否全部被本引擎支持。
 ///
@@ -619,36 +658,121 @@ mod tests {
     #[test]
     fn test_doc_features_unsupported_is_refused() {
         // mta-spec §2：文档要求的特性本版本做不到时必须拒绝，不得静默降级。
-        // T-015：`table` 已进支持集（它有自己的准入测试），这里换一个**仍不支持**的
-        // 特性做同一判据——断言强度不变，只是实例随支持集更新。
-        let err = check_features(&["crossref".to_string()]).unwrap_err();
+        // T-015 / R-56①：`table`/`figure`/`footnote`/`toc`/`figure-list`/`crossref`/
+        // `page-number`/`header-footer` 都已进支持集（各有准入测试），这里换一个
+        // **仍不支持**的特性做同一判据——断言强度不变，只是实例随支持集更新。
+        let err = check_features(&["math".to_string()]).unwrap_err();
         assert_eq!(err.code, Code::DocFeatureUnsupported);
         assert!(
             err.to_string().contains("MT-1005"),
             "错误必须带稳定编号：{err}"
         );
-        assert!(err.detail.contains("crossref"), "detail 要指出是哪个特性");
+        assert!(err.detail.contains("math"), "detail 要指出是哪个特性");
     }
 
-    /// 负控制（TD-12 准入规则）：`table` 进支持集**不会**让 `check_features` 变成
-    /// "什么都放行"——同一份 `features_required` 里混入一个仍不支持的项，必须逐项
-    /// 报 `MT-1005`，且 detail 指到那一项。
+    /// R-56①：`SUPPORTED_FEATURES` 与引擎能力**逐项内容等式**——多一项 = 声明了做不到
+    /// 的特性；少一项 = 能排的文档被误拒；改序 = 判定顺序变了（detail 会换名字）。
+    /// 因此期望值在测试里**逐字**列出，任何增删改都必须同步改这里并补准入测试。
+    #[test]
+    fn test_supported_features_match_engine_capabilities() {
+        // 每一项的"真的排出来了"准入测试见 `SUPPORTED_FEATURES` 常量文档里的表格
+        // （TD-12 的"先测后白名单"规则）。
+        let expected = [
+            "table",
+            "figure",
+            "footnote",
+            "toc",
+            "figure-list",
+            "crossref",
+            "page-number",
+            "header-footer",
+        ];
+        assert_eq!(
+            SUPPORTED_FEATURES, &expected,
+            "特性门白名单必须与 v1 真能排出来的能力逐项相等"
+        );
+        // 每项必须唯一（重复会让"顺序即判定顺序"不可预期）；全部同时声明必须放行。
+        let mut all: Vec<String> = Vec::new();
+        for feature in expected {
+            assert_eq!(
+                SUPPORTED_FEATURES
+                    .iter()
+                    .filter(|name| **name == feature)
+                    .count(),
+                1,
+                "特性名必须唯一：{feature}"
+            );
+            all.push(feature.to_string());
+        }
+        assert!(
+            check_features(&all).is_ok(),
+            "全部已登记特性同时声明必须放行（负控制：不是只有单一项能过）"
+        );
+    }
+
+    /// R-56① 负控制：**未登记**的特性名仍必须拒绝——登记新特性**不会**把特性门变成
+    /// "什么都放行"。错误码 / `MT-1005` 编号 / detail 点名三项都做**内容断言**。
+    #[test]
+    fn test_features_gate_rejects_unknown_feature() {
+        // `math`/`exercise`/`multicolumn` 是规范 §2 示例清单里本版仍做不到的；
+        // `image` 不是规范定义的特性名（位图资源能力随 `figure` 登记，语义树里没有
+        // 独立的 `Image` 节点）；大小写与层级前缀**不做**模糊匹配
+        // （`Table` != `table`；`table.span` 是子特性，见 tests/span_reject.rs）。
+        for unknown in [
+            "math",
+            "exercise",
+            "multicolumn",
+            "image",
+            "Table",
+            "table.span",
+            "future-feature",
+        ] {
+            let err = check_features(&[unknown.to_string()])
+                .expect_err(&format!("未登记特性必须拒绝：{unknown}"));
+            assert_eq!(
+                err.code,
+                Code::DocFeatureUnsupported,
+                "{unknown} 必须报稳定错误码 DocFeatureUnsupported"
+            );
+            assert!(
+                err.to_string().contains("MT-1005"),
+                "{unknown} 的错误必须带稳定编号：{err}"
+            );
+            assert!(
+                err.detail.contains(unknown),
+                "detail 必须点名未登记的那一项：{err}"
+            );
+        }
+    }
+
+    /// 负控制（TD-12 准入规则）：白名单变长后 `check_features` 仍是**逐项**判定——
+    /// 同一份 `features_required` 里混入一个未登记项，必须拒绝，且 detail 指到
+    /// **第一个**未登记项（顺序即判定顺序），不是"有支持项就整体放行"。
     #[test]
     fn test_doc_features_table_supported_does_not_blanket_accept() {
         assert!(
             check_features(&["table".to_string()]).is_ok(),
             "table 必须被支持（准入测试见 tests/table_split.rs）"
         );
-        let err = check_features(&["table".to_string(), "footnote".to_string()])
-            .expect_err("混入不支持特性必须拒绝");
+        let err = check_features(&[
+            "table".to_string(),
+            "figure".to_string(),
+            "math".to_string(),
+            "footnote".to_string(),
+        ])
+        .expect_err("混入不支持特性必须拒绝");
         assert_eq!(err.code, Code::DocFeatureUnsupported);
         assert!(
             err.to_string().contains("MT-1005"),
             "负控制必须报稳定编号：{err}"
         );
         assert!(
-            err.detail.contains("footnote"),
-            "detail 必须指出不支持的那一项：{err}"
+            err.detail.contains("math"),
+            "detail 必须指出第一个不支持的那一项：{err}"
+        );
+        assert!(
+            !err.detail.contains("footnote"),
+            "已登记项不得出现在 detail 里：{err}"
         );
     }
 
