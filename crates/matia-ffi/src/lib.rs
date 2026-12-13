@@ -631,7 +631,8 @@ fn raster_only(st: &State, width: u32, height: u32) -> Result<Vec<u8>, i32> {
 ///
 /// 两条入口：
 /// - `.mta` 容器（`PK\x03\x04`）：读 `manifest.json` 过特性门（MT-1005），
-///   再读 `content.canonical`（缺 → MT-1004），最后 `Tree::from_canonical`；
+///   再读 `content.canonical`（缺 → MT-1004），最后走**严格字节入口**
+///   [`Tree::from_canonical_bytes`]（非法 UTF-8 → MT-1002，不做有损替换）；
 /// - 裸 canonical 文本：直接解析（方便测试与"贴一段文本先画出来"）。
 fn parse_document(doc: &[u8]) -> Result<Tree, i32> {
     if doc.is_empty() {
@@ -650,11 +651,10 @@ fn parse_document(doc: &[u8]) -> Result<Tree, i32> {
             Ok(v) => v,
             Err(_) => return Err(MT_CONTAINER),
         };
-        let text = String::from_utf8_lossy(&canonical).into_owned();
-        return Tree::from_canonical(&text).map_err(|e| e.code.number() as i32);
+        // R-38：坏字节必须报 MT-1002，不许 `from_utf8_lossy` 静默替换成 U+FFFD。
+        return Tree::from_canonical_bytes(&canonical).map_err(|e| e.code.number() as i32);
     }
-    let text = String::from_utf8_lossy(doc).into_owned();
-    Tree::from_canonical(&text).map_err(|e| e.code.number() as i32)
+    Tree::from_canonical_bytes(doc).map_err(|e| e.code.number() as i32)
 }
 
 /// 从 manifest JSON 里取一个字符串数组（**极简**：不引 JSON 依赖）。

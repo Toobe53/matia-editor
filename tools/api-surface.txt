@@ -355,6 +355,7 @@ matia-desktop/editor.rs	take_clipboard	非契约
 matia-desktop/editor.rs	take_dirty	非契约
 matia-desktop/engine.rs	dirty_pages	非契约
 matia-desktop/engine.rs	dirty_rect_on_page	非契约
+matia-desktop/engine.rs	diagnostics_summary	非契约
 matia-desktop/engine.rs	doc	非契约
 matia-desktop/engine.rs	draft	非契约
 matia-desktop/engine.rs	draft_mut	非契约
@@ -362,6 +363,7 @@ matia-desktop/engine.rs	export_pdf	非契约
 matia-desktop/engine.rs	export_pdf_to	非契约
 matia-desktop/engine.rs	font_bytes	非契约
 matia-desktop/engine.rs	font_path	非契约
+matia-desktop/engine.rs	headers	非契约
 matia-desktop/engine.rs	layout_ms	非契约
 matia-desktop/engine.rs	last_reflow	非契约
 matia-desktop/engine.rs	length_from_pt	非契约
@@ -374,6 +376,7 @@ matia-desktop/engine.rs	relayout_dirty	非契约
 matia-desktop/engine.rs	res	非契约
 matia-desktop/engine.rs	reset_draft	非契约
 matia-desktop/engine.rs	setup	非契约
+matia-desktop/engine.rs	set_headers	非契约
 matia-desktop/engine.rs	status_text	非契约
 matia-desktop/engine.rs	set_tree	非契约
 matia-desktop/headless.rs	frames	非契约

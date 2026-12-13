@@ -26,12 +26,12 @@
 //! 但调用点是**真调用**——不是装饰。
 
 use matia_core::budget::{self, BudgetVerdict};
-use matia_core::doc::resources::{decode_resources, ResourceMap};
+use matia_core::doc::resources::{decode_resources, ResourceIssue, ResourceMap};
 use matia_core::doc::{Node, Tree};
 use matia_core::edit::layout_cache::{DirtySet, LayoutCache, ReflowStats};
 use matia_core::facade::{DocumentCodec, LayoutEngine};
 use matia_core::geom::Length;
-use matia_core::layout::{Block, LayoutResult, Line, PageSetup};
+use matia_core::layout::{Block, FurnitureOpts, LayoutDiagnostic, LayoutResult, Line, PageSetup};
 use matia_core::raster::{GlyphCache, RasterImage, RasterRect, Renderer};
 use matia_core::render::registry::{Capabilities, ExportOpts, ExporterId, Registry};
 use skrifa::FontRef;
@@ -82,6 +82,25 @@ pub(crate) struct ShellEngine {
     /// （资源表属于文档内容，改文字不会改图）。空表 = 无图文档，排版走旧路径，
     /// 结果与改前逐字段相同。
     resources: ResourceMap,
+    /// 是否启用页眉页脚（`ui.conf` 的 `headers=1`；默认 `false` = 与改前逐字段相同）。
+    ///
+    /// 由 [`ShellEngine::set_headers`] 在打开文档时按配置置位。`true` 时排版走
+    /// [`matia_core::layout::layout_with_furniture`]，`Page.items` 追加
+    /// [`matia_core::layout::PageItem::Furniture`]（页眉页脚不占版心高、不改分页）。
+    headers: bool,
+    /// 打开容器时 [`decode_resources`] 的非致命诊断（V-2 GUI 诊断通道的输入之一）。
+    ///
+    /// 坏图/超限只跳过并在这里留一条，不阻断打开；`diagnostics_summary` 把它们
+    /// 点名到状态栏（"哪张图 + MT-xxxx"），而不是让用户拿到一份"图悄悄没了"的文档。
+    resource_issues: Vec<ResourceIssue>,
+    /// 最近一次排版的布局诊断（缺图 / 图超高 / 悬空引用；V-2 GUI 诊断通道的输入之一）。
+    ///
+    /// 由免费函数入口（`layout_with_furniture` / `layout_with_resources`）返回；默认
+    /// 缓存路径不产诊断（再排一遍会让打开耗时翻倍），改由
+    /// [`ShellEngine::default_layout_diagnostics`] 用同一判据补缺图/引用两条。
+    layout_diagnostics: Vec<LayoutDiagnostic>,
+    /// 排版入口层面的说明（如"含图文档 + 页眉页脚入口尚未合并"），并入状态栏摘要。
+    layout_notes: Vec<String>,
     font_bytes: Vec<u8>,
     font_path: String,
     font_name: String,
@@ -119,11 +138,13 @@ impl ShellEngine {
     /// 时退化为空表——与改前行为相同；真正的容器错误由 `mtafile::open` 在更早的
     /// 步骤报 `MT-1001`/`MT-1005`。
     pub(crate) fn new(doc: MtaDoc, font_bytes: Vec<u8>, font_path: String) -> Result<Self, String> {
-        let resources = match std::fs::read(&doc.path) {
-            Ok(bytes) => decode_resources(&bytes).0,
-            Err(_) => ResourceMap::new(),
+        // V-2：`decode_resources` 的 issue 也一并收下（坏图/超限要在状态栏点名），
+        // 不再只取资源表、把诊断丢掉。
+        let (resources, resource_issues) = match std::fs::read(&doc.path) {
+            Ok(bytes) => decode_resources(&bytes),
+            Err(_) => (ResourceMap::new(), Vec::new()),
         };
-        Self::new_with_resources(doc, font_bytes, font_path, resources)
+        Self::new_with_resources_and_issues(doc, font_bytes, font_path, resources, resource_issues)
     }
 
     /// 首次排版的实体（资源表由调用方给）：生产路径经 [`ShellEngine::new`]，
@@ -133,11 +154,23 @@ impl ShellEngine {
     /// - 资源表**非空**：走 [`matia_core::layout::layout_with_resources`]，并把
     ///   `LayoutCache` 置 `None`——缓存入口不认识资源表，若让它接手会把图静默排丢；
     ///   代价是含图文档的编辑路径回退全量重排（正确性优先，增量优化留给后续任务）。
+    #[cfg(test)]
     fn new_with_resources(
         doc: MtaDoc,
         font_bytes: Vec<u8>,
         font_path: String,
         resources: ResourceMap,
+    ) -> Result<Self, String> {
+        Self::new_with_resources_and_issues(doc, font_bytes, font_path, resources, Vec::new())
+    }
+
+    /// [`ShellEngine::new_with_resources`] 的完整版：额外接收容器解码的非致命诊断。
+    fn new_with_resources_and_issues(
+        doc: MtaDoc,
+        font_bytes: Vec<u8>,
+        font_path: String,
+        resources: ResourceMap,
+        resource_issues: Vec<ResourceIssue>,
     ) -> Result<Self, String> {
         let setup = PageSetup::a4_default();
         let font_name = std::path::Path::new(&font_path)
@@ -147,6 +180,10 @@ impl ShellEngine {
         let mut me = Self {
             doc,
             resources,
+            headers: false,
+            resource_issues,
+            layout_diagnostics: Vec::new(),
+            layout_notes: Vec::new(),
             font_bytes,
             font_path,
             font_name,
@@ -175,6 +212,10 @@ impl ShellEngine {
         // 逐字段相同，由 `crates/matia-core/tests/incremental_relayout.rs` 钉着。
         match me.rebuild_cache() {
             Ok(()) => {
+                // 缓存路径只给结果、不产诊断：用同一判据补缺图/交叉引用两条
+                // （不重排，打开耗时不变）。
+                let diagnostics = me.default_layout_diagnostics();
+                me.layout_diagnostics = diagnostics;
                 me.layout_ms = t0.elapsed().as_millis() as u64;
             }
             Err(_) => {
@@ -197,13 +238,39 @@ impl ShellEngine {
         self.doc.tree = tree;
     }
 
+    /// 开关页眉页脚（`ui.conf` 的 `headers=1/0`）：状态变了才重排。
+    ///
+    /// 默认 `false`：不重排、结果与改前逐字段相同（"默认入口零行为变化"的壳层保证）。
+    /// `MatiaApp` 在构造时按 `ui.conf` 调一次；**失败回滚开关**并返回错误——排版成功前
+    /// `res` 不会被改，所以旧版面保留，开关与结果不会静默不一致。
+    pub(crate) fn set_headers(&mut self, enabled: bool) -> Result<(), String> {
+        if self.headers == enabled {
+            return Ok(());
+        }
+        self.headers = enabled;
+        if let Err(e) = self.relayout() {
+            self.headers = !enabled;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// 页眉页脚开关的当前值（测试断言 `ui.conf` → 引擎的接线）。
+    pub(crate) fn headers(&self) -> bool {
+        self.headers
+    }
+
     /// 全量重排（`supports_incremental_relayout() == false`，改一个字也得全量）。
     ///
     /// 错误码来源：`validate_setup` → MT-2002/5001；`Renderer::layout` → MT-2002/3001。
-    /// 含图文档（资源表非空）改走 [`ShellEngine::relayout_with_resources`]。
+    /// 含图文档（资源表非空）改走 [`ShellEngine::relayout_with_resources`]；开页眉页脚时
+    /// 无图文档改走 [`ShellEngine::relayout_with_furniture`]。
     pub(crate) fn relayout(&mut self) -> Result<(), String> {
         if !self.resources.is_empty() {
             return self.relayout_with_resources();
+        }
+        if self.headers {
+            return self.relayout_with_furniture();
         }
         // ① 参数校验（门面契约）：非法 setup 必须在排版前拦住，不产出空白页
         MatiaEngine
@@ -226,12 +293,18 @@ impl ShellEngine {
             self.layout_ms = elapsed;
             self.rebuild_cache_quiet();
             self.last_dirty = None;
+            let diagnostics = self.default_layout_diagnostics();
+            self.layout_diagnostics = diagnostics;
+            self.layout_notes.clear();
             return Ok(());
         }
         self.setup = self.draft;
         self.res = res;
         self.layout_ms = elapsed;
         self.last_reflow = None;
+        let diagnostics = self.default_layout_diagnostics();
+        self.layout_diagnostics = diagnostics;
+        self.layout_notes.clear();
         // 全量路径不提供"哪里变了"的局部信息 → 调用方整页重光栅化。
         self.last_dirty = None;
         // 全量排版后重建缓存（参数面板改字号/边距后，后续编辑仍可走增量）。
@@ -249,7 +322,7 @@ impl ShellEngine {
             .map_err(|e| format!("{e}"))?;
         // ② 排版：资源表交给 `layout_with_resources`（含编号/两 pass 不动点）
         let t0 = std::time::Instant::now();
-        let (res, _diagnostics) = {
+        let (res, diagnostics) = {
             let font =
                 FontRef::new(&self.font_bytes).map_err(|e| format!("MT-3001 字体解析失败：{e}"))?;
             matia_core::layout::layout_with_resources(
@@ -261,6 +334,12 @@ impl ShellEngine {
             .map_err(|e| format!("{e}"))?
         };
         let elapsed = t0.elapsed().as_millis() as u64;
+        // V-2：V-1 的含图入口不认识页眉页脚（两个入口尚未合并）。不静默改行为：
+        // 保图（内容优先），把"页眉页脚未生效"写进状态栏摘要。
+        let mut notes = Vec::new();
+        if self.headers {
+            notes.push("页眉页脚未启用：含图文档入口尚未合并（保图优先）".to_string());
+        }
         // ③ 与 `Renderer::layout` 的 `ensure_laid_out` 同判据：有文字却 0 字形 = 排不出来，
         //    不能交付白纸（这里没有 `Renderer` 的包装，所以就地复算同一条不变量）。
         let has_text = self
@@ -276,9 +355,58 @@ impl ShellEngine {
         self.res = res;
         self.layout_ms = elapsed;
         self.last_reflow = None;
+        self.layout_diagnostics = diagnostics;
+        self.layout_notes = notes;
         // 含图文档不提供局部重绘信息（图/题注的 items 变化时整页重绘更安全）。
         self.last_dirty = None;
         // 缓存入口不认识资源表：显式置空 → `relayout_dirty` 自动回退本函数。
+        self.cache = None;
+        Ok(())
+    }
+
+    /// 启用页眉页脚的全文重排（无图像资源时走这条）：[`matia_core::layout::layout_with_furniture`]。
+    ///
+    /// 与 [`ShellEngine::relayout`] 的记账/诊断/缓存纪律相同，只换排版入口；页数/块/字形
+    /// 与不开页眉页脚时逐字段相同，`Page.items` 多出 Furniture（引擎不变量，core 测试钉着）。
+    ///
+    /// `LayoutCache` 的建流入口内部走 `layout()`，不认识 Furniture——若让它接手会把页眉
+    /// 页脚静默排丢，所以这里显式 `cache = None`，编辑路径自动回退本函数（全量重排）。
+    fn relayout_with_furniture(&mut self) -> Result<(), String> {
+        // ① 参数校验：与无图路径同一道门面契约
+        MatiaEngine
+            .validate_setup(&self.draft)
+            .map_err(|e| format!("{e}"))?;
+        // ② 排版：页眉页脚入口（doc_title 来自 manifest；无书名 → 偶数页不印页眉）
+        let t0 = std::time::Instant::now();
+        let (res, diagnostics) = {
+            let font =
+                FontRef::new(&self.font_bytes).map_err(|e| format!("MT-3001 字体解析失败：{e}"))?;
+            let opts = FurnitureOpts {
+                doc_title: self.doc_title(),
+                enabled: true,
+            };
+            matia_core::layout::layout_with_furniture(&self.doc.tree, &font, &self.draft, &opts)
+        };
+        let elapsed = t0.elapsed().as_millis() as u64;
+        // ③ 与 `Renderer::layout` 的 `ensure_laid_out` 同判据：有文字却 0 字形 = 排不出来。
+        let has_text = self
+            .doc
+            .tree
+            .nodes
+            .iter()
+            .any(|node| !node.text.trim().is_empty());
+        if has_text && res.glyph_count == 0 {
+            return Err("MT-2002 排版未产出任何字形（版心放不下一行，或字体缺字形）".to_string());
+        }
+        self.setup = self.draft;
+        self.res = res;
+        self.layout_ms = elapsed;
+        self.last_reflow = None;
+        self.layout_diagnostics = diagnostics;
+        self.layout_notes.clear();
+        // 页眉页脚不提供局部重绘信息（Furniture 的 items 变化时整页重绘更安全）；
+        // 缓存入口不认识页眉页脚 → 显式置空，`relayout_dirty` 自动回退本函数。
+        self.last_dirty = None;
         self.cache = None;
         Ok(())
     }
@@ -344,6 +472,11 @@ impl ShellEngine {
         } else {
             diff_dirty_pages(&old_res, &self.res)
         };
+        // 增量路径同样刷新布局诊断（缺图/引用是**树**的性质，改字也可能改掉/新增它们）；
+        // 这里只按节点 kind 与资源表重算，不再排一遍版。
+        let diagnostics = self.default_layout_diagnostics();
+        self.layout_diagnostics = diagnostics;
+        self.layout_notes.clear();
         Ok(())
     }
 
@@ -354,6 +487,12 @@ impl ShellEngine {
 
     /// 重建会话级缓存（成功 = 后续编辑可走增量）。
     fn rebuild_cache(&mut self) -> Result<(), String> {
+        if self.headers {
+            // 页眉页脚模式不走增量缓存：`LayoutCache` 内部走 `layout()`，接手会把
+            // `PageItem::Furniture` 静默排丢。
+            self.cache = None;
+            return Err("页眉页脚模式不使用增量重排缓存（缓存入口不认识 Furniture）".to_string());
+        }
         if !self.resources.is_empty() {
             // 含图文档不走增量缓存：`LayoutCache` 的建流入口不接资源表，接手会静默丢图。
             self.cache = None;
@@ -439,6 +578,60 @@ impl ShellEngine {
             .iter()
             .find(|dirty| dirty.page == page)
             .map(|dirty| (dirty.x, dirty.y, dirty.width, dirty.height))
+    }
+
+    /// GUI 状态栏的诊断摘要（V-2 诊断通道）：资源 issue + 布局诊断，多条截断 + 计数。
+    ///
+    /// 返回 `None` = 没有任何诊断（状态栏 note 保持原样——正常文档零变化）。
+    /// 每条都点名**具体资源 + MT 编号**，用户能据此定位"哪张图没了/为什么"；
+    /// 超过 [`MAX_DIAGNOSTIC_ITEMS`] 条时只显示前几条，末尾给剩余条数（不无限拉长状态栏）。
+    pub(crate) fn diagnostics_summary(&self) -> Option<String> {
+        let mut items: Vec<String> = Vec::with_capacity(
+            self.resource_issues.len() + self.layout_diagnostics.len() + self.layout_notes.len(),
+        );
+        for issue in &self.resource_issues {
+            items.push(format!(
+                "图资源 {} 已跳过（{}）",
+                issue.name,
+                resource_issue_code(issue)
+            ));
+        }
+        for diagnostic in &self.layout_diagnostics {
+            items.push(layout_diagnostic_summary(diagnostic));
+        }
+        items.extend(self.layout_notes.iter().cloned());
+        if items.is_empty() {
+            return None;
+        }
+        let total = items.len();
+        let shown = total.min(MAX_DIAGNOSTIC_ITEMS);
+        let mut summary = items.drain(..shown).collect::<Vec<_>>().join("；");
+        if total > shown {
+            summary.push_str(&format!("；另 {} 条", total - shown));
+        }
+        Some(summary)
+    }
+
+    /// 容器 manifest 的**真实书名**（偶数页页眉用）：占位名不算标题。
+    ///
+    /// [`crate::mtafile::open`] 在 manifest 缺 `title` 时填 [`crate::mtafile::UNTITLED`]；
+    /// 页眉页脚规格要求"无标题 → 偶数页不印页眉"，所以占位名必须回到 `None`。
+    fn doc_title(&self) -> Option<&str> {
+        let title = self.doc.title.as_str();
+        if title == crate::mtafile::UNTITLED {
+            None
+        } else {
+            Some(title)
+        }
+    }
+
+    /// 默认缓存路径的布局诊断（**不重排**）：与 `layout_with_resources` / 编号表同一判据。
+    ///
+    /// 为什么不在默认路径调 `layout_with_diagnostics` 再取诊断：那是**第二遍完整排版**，
+    /// 会让打开耗时翻倍；命中默认路径的是无图文档，缺图与交叉引用的输入（节点 kind /
+    /// 资源表）本来就不需要排版。
+    fn default_layout_diagnostics(&self) -> Vec<LayoutDiagnostic> {
+        default_layout_diagnostics(&self.doc.tree, &self.resources)
     }
 
     /// 导出 PDF（`render::Registry` 是唯一扩展点，§22）。
@@ -723,6 +916,81 @@ fn include_line_band(band: &mut Option<(i64, i64)>, block: &Block, line: &Line) 
     });
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// V-2 诊断通道：资源 issue / 布局诊断 → 状态栏摘要
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 状态栏诊断摘要最多显示几条（剩下的折成"另 N 条"）。
+///
+/// 3 条的依据：状态栏是一行文本，2~3 条已经能覆盖"坏图 + 缺图 + 图超高"这类典型组合；
+/// 再多就该看日志而不是挤在状态栏里。
+const MAX_DIAGNOSTIC_ITEMS: usize = 3;
+
+/// [`crate::doc::resources::ResourceIssue`] → 稳定 `MT-xxxx` 编号。
+///
+/// `ResourceIssue.message` 的约定是"以错误码开头"（`decode_png` 的错误 `Display` 同款）；
+/// 解析不出来时按图像资源统一编号 `MT-4001` 兜底——resources 层所有失败都属于这一类。
+fn resource_issue_code(issue: &ResourceIssue) -> String {
+    let message = issue.message.trim();
+    let Some(at) = message.find("MT-") else {
+        return "MT-4001".to_string();
+    };
+    let digits: String = message[at + 3..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .take(4)
+        .collect();
+    if digits.is_empty() {
+        "MT-4001".to_string()
+    } else {
+        format!("MT-{digits}")
+    }
+}
+
+/// [`LayoutDiagnostic`] → 一句点名到资源/引用的状态栏文案（编号走 `diagnostic.code()`，
+/// 不在这里另写一份码表）。
+fn layout_diagnostic_summary(diagnostic: &LayoutDiagnostic) -> String {
+    let code = diagnostic.code();
+    match diagnostic {
+        LayoutDiagnostic::DanglingCrossRef { target, .. } => {
+            format!("交叉引用 {target} 不存在（{code}）")
+        }
+        LayoutDiagnostic::DuplicateCrossRefTarget { target, .. } => {
+            format!("交叉引用 {target} 重复（{code}）")
+        }
+        LayoutDiagnostic::FigureMissingResource { resource, .. } => {
+            format!("缺图资源 {resource}（{code}）")
+        }
+        LayoutDiagnostic::FigureTooLarge { .. } => format!("图超高被拒放（{code}）"),
+    }
+}
+
+/// 默认缓存路径的诊断（**不重排**）：
+///
+/// - 缺图：`Figure` 节点的资源名不在资源表里 → [`LayoutDiagnostic::FigureMissingResource`]
+///   （与 `layout_with_resources` 对空资源表的判据逐条同源）；
+/// - 交叉引用：树里真有 `CrossRef` 时才调公开的 [`matia_core::layout::numbering`] 取诊断
+///   （无引用的文档零额外开销）。
+fn default_layout_diagnostics(tree: &Tree, resources: &ResourceMap) -> Vec<LayoutDiagnostic> {
+    let mut out = Vec::new();
+    for (node, item) in tree.nodes.iter().enumerate() {
+        if item.kind != "Figure" {
+            continue;
+        }
+        let resource = item.text.trim();
+        if !resources.contains_key(resource) {
+            out.push(LayoutDiagnostic::FigureMissingResource {
+                node,
+                resource: resource.to_string(),
+            });
+        }
+    }
+    if tree.nodes.iter().any(|item| item.kind == "CrossRef") {
+        out.extend(matia_core::layout::numbering(tree).diagnostics);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -750,6 +1018,10 @@ mod tests {
                 },
             },
             resources: ResourceMap::new(),
+            headers: false,
+            resource_issues: Vec::new(),
+            layout_diagnostics: Vec::new(),
+            layout_notes: Vec::new(),
             font_bytes: Vec::new(),
             font_path: "FONT.otf".into(),
             font_name: "FONT.otf".into(),
@@ -918,6 +1190,10 @@ mod tests {
                 tree,
             },
             resources: ResourceMap::new(),
+            headers: false,
+            resource_issues: Vec::new(),
+            layout_diagnostics: Vec::new(),
+            layout_notes: Vec::new(),
             font_bytes: Vec::new(),
             font_path: "FONT.otf".into(),
             font_name: "FONT.otf".into(),
@@ -1206,6 +1482,318 @@ mod tests {
             "`ShellEngine::new` 必须从 .mta 的 resources/** 解出图并产 PageItem::Image"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // V-2：页眉页脚开关 + GUI 诊断通道
+    // ─────────────────────────────────────────────────────────────
+
+    /// 2 页文档：`第一章` 标题 + 30 个单行段落（每段行高 + 段后距约 31.5pt）。
+    fn two_page_tree() -> Tree {
+        let mut nodes = vec![
+            Node {
+                id: "doc-0001".into(),
+                kind: "Document".into(),
+                parent: None,
+                unknown: false,
+                text: String::new(),
+                props: NodeProps::default(),
+            },
+            Node {
+                id: "h-0002".into(),
+                kind: "Heading".into(),
+                parent: Some(0),
+                unknown: false,
+                text: "第一章".into(),
+                props: NodeProps::default(),
+            },
+        ];
+        for i in 3..=32u32 {
+            nodes.push(Node {
+                id: format!("par-{i:04}"),
+                kind: "Paragraph".into(),
+                parent: Some(0),
+                unknown: false,
+                text: format!("第{i:02}段填充文字用于控制分页并保持版面稳定可复现"),
+                props: NodeProps::default(),
+            });
+        }
+        Tree {
+            nodes,
+            format_version: matia_core::doc::SUPPORTED_FORMAT,
+        }
+    }
+
+    /// 一页里的 Furniture 文本（页眉/页脚按 items 顺序）。
+    fn furniture_texts(page: &matia_core::layout::Page) -> Vec<&str> {
+        page.items
+            .iter()
+            .filter_map(|item| match item {
+                PageItem::Furniture(block) => Some(block.text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 光栅图的纵向行带里有多少墨像素（灰度 > 0）。
+    fn band_ink(img: &RasterImage, rows: std::ops::Range<usize>) -> usize {
+        let width = img.width as usize;
+        rows.map(|row| &img.gray[row * width..(row + 1) * width])
+            .flat_map(|line| line.iter())
+            .filter(|value| **value > 0)
+            .count()
+    }
+
+    /// `headers=1`：`Page.items` 多出 Furniture（奇页章名/偶页书名 + 页脚页码），
+    /// 页数/正文档流/字形数不变；GUI 光栅器的页眉带/页脚带有墨。`headers=0` 恢复原结果。
+    #[test]
+    fn test_headers_switch_adds_furniture_without_changing_pagination() {
+        let Some(font_bytes) = shell_font() else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let tree = two_page_tree();
+        let mut engine = ShellEngine::new_with_resources(
+            mem_doc(tree.clone()),
+            font_bytes.clone(),
+            "FONT.otf".into(),
+            ResourceMap::new(),
+        )
+        .expect("首次排版");
+        let font = FontRef::new(&font_bytes).expect("字体解析");
+        let plain = matia_core::layout::layout(&tree, &font, engine.setup());
+        // ① 默认关：与 `layout()` 逐字段相同（既有行为零变化）。
+        assert!(!engine.headers(), "headers 默认必须是 false");
+        assert_eq!(
+            engine.res(),
+            &plain,
+            "headers=0 时必须与 layout() 逐字段相同"
+        );
+        assert!(
+            engine.res().pages.iter().all(|page| page.items.is_empty()),
+            "headers=0 时 Page.items 必须为空"
+        );
+
+        // 对照组光栅（同一画布尺寸）。
+        let (w, h) = (600u32, 848u32);
+        let without = engine.rasterize(0, w, h).expect("无页眉页脚光栅化");
+
+        // ② 开：页数/块/字形不变，items 多出 Furniture。
+        engine.set_headers(true).expect("启用页眉页脚");
+        assert!(engine.headers());
+        let res = engine.res();
+        assert_eq!(res.pages.len(), plain.pages.len(), "页眉页脚不得改变页数");
+        assert_eq!(
+            res.glyph_count, plain.glyph_count,
+            "字形数只由正文档流决定（Furniture 不计入 glyph_count）"
+        );
+        for (with, base) in res.pages.iter().zip(plain.pages.iter()) {
+            assert_eq!(with.blocks, base.blocks, "页眉页脚不得进 Page.blocks");
+        }
+        assert_eq!(res.pages.len(), 2, "夹具必须恰好排 2 页");
+        let page1 = furniture_texts(&res.pages[0]);
+        let page2 = furniture_texts(&res.pages[1]);
+        assert!(
+            page1.contains(&"第一章") && page1.contains(&"1"),
+            "页 1 页眉=章名、页脚=页码：{page1:?}"
+        );
+        assert!(
+            page2.contains(&"engine-figure") && page2.contains(&"2"),
+            "页 2 页眉=manifest 书名、页脚=页码：{page2:?}"
+        );
+
+        // ③ GUI 光栅器：页眉带/页脚带在关时纯白、开时有墨（负控制 + 正样本）。
+        let with_ink = engine.rasterize(0, w, h).expect("有页眉页脚光栅化");
+        let margin = i64::from(engine.setup().margin.milli());
+        let offset = if margin >= 0 {
+            (margin * 6 + 5) / 10
+        } else {
+            (margin * 6 - 5) / 10
+        };
+        let header_baseline = Length::from_milli(-offset as i32);
+        let (_, header_y) = with_ink.page_to_px(engine.res(), Length::ZERO, header_baseline);
+        let header_rows = 0..(header_y.ceil() as usize + 1);
+        let (_, content_bottom_y) =
+            with_ink.page_to_px(engine.res(), Length::ZERO, engine.setup().content_height());
+        let footer_rows = (content_bottom_y.ceil() as usize + 1)..h as usize;
+        assert_eq!(
+            band_ink(&without, header_rows.clone()),
+            0,
+            "headers=0 时页眉带必须纯白"
+        );
+        assert!(
+            band_ink(&with_ink, header_rows) > 0,
+            "headers=1 时 GUI 光栅器必须画出页眉字形（页边距区，负 y 不裁剪）"
+        );
+        assert_eq!(
+            band_ink(&without, footer_rows.clone()),
+            0,
+            "headers=0 时页脚带必须纯白"
+        );
+        assert!(
+            band_ink(&with_ink, footer_rows) > 0,
+            "headers=1 时 GUI 光栅器必须画出页脚页码字形"
+        );
+
+        // ④ 关回去：结果必须逐字段回到 `layout()`（开关可逆，缓存重建不改变结果）。
+        engine.set_headers(false).expect("关闭页眉页脚");
+        assert_eq!(
+            engine.res(),
+            &plain,
+            "关闭页眉页脚后必须回到 layout() 的逐字段结果"
+        );
+        assert!(!engine.headers());
+    }
+
+    /// 诊断 summary：缺图（MT-4001）、图超高（MT-2003）各一例，内容点名字符串。
+    #[test]
+    fn test_diagnostics_summary_reports_missing_and_too_large_figures() {
+        let Some(font_bytes) = shell_font() else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        // ① 缺图：Figure 指向资源表里没有的名字 → 点名字符串 + MT-4001。
+        let missing = ShellEngine::new_with_resources(
+            mem_doc(figure_tree("figs/absent.png")),
+            font_bytes.clone(),
+            "FONT.otf".into(),
+            ResourceMap::new(),
+        )
+        .expect("缺图文档仍须排版");
+        let summary = missing.diagnostics_summary().expect("缺图必须产诊断");
+        assert!(
+            summary.contains("figs/absent.png") && summary.contains("MT-4001"),
+            "诊断摘要必须点名缺图资源与 MT-4001：{summary}"
+        );
+        // ② 图超高：注入 8×4000 黑图（96dpi → 1058pt > 70% 版心）→ MT-2003。
+        let mut resources = ResourceMap::new();
+        resources.insert("figs/huge.png".into(), black_image(8, 4000));
+        let too_large = ShellEngine::new_with_resources(
+            mem_doc(figure_tree("figs/huge.png")),
+            font_bytes,
+            "FONT.otf".into(),
+            resources,
+        )
+        .expect("图超高文档仍须排版");
+        let summary = too_large.diagnostics_summary().expect("图超高必须产诊断");
+        assert!(
+            summary.contains("MT-2003"),
+            "诊断摘要必须含图超高编号 MT-2003：{summary}"
+        );
+    }
+
+    /// 生产入口：含坏 `resources/**` 的容器 → `decode_resources` 的 issue 进诊断摘要
+    /// （坏图静默跳过不可接受，状态栏必须点名"哪张图 + MT-4001"）。
+    #[test]
+    fn test_diagnostics_summary_reports_bad_resource_from_container() {
+        let Some(font_bytes) = shell_font() else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let canonical = "format_version\t3\n\
+                         doc-0001\tDocument\t-\t0\t\n\
+                         par-0002\tParagraph\t0\t0\t坏图容器：正文照排。\n";
+        let manifest = br#"{"title":"bad-resource","format_version":3}"#;
+        let entries: [(&str, &[u8]); 3] = [
+            ("manifest.json", manifest),
+            ("content.canonical", canonical.as_bytes()),
+            ("resources/figs/bad.png", b"not a png"),
+        ];
+        let mta = store_zip(&entries);
+        let dir = std::env::temp_dir().join(format!(
+            "matia-engine-bad-resource-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let path = dir.join("book.mta");
+        std::fs::write(&path, &mta).expect("写测试 .mta");
+
+        let doc = crate::mtafile::open(&path.to_string_lossy()).expect("测试容器必须能打开");
+        let engine = ShellEngine::new(doc, font_bytes, "FONT.otf".into()).expect("坏图容器排版");
+        let summary = engine.diagnostics_summary().expect("坏图必须产诊断");
+        assert!(
+            summary.contains("figs/bad.png") && summary.contains("MT-4001"),
+            "诊断摘要必须点名坏图资源与 MT-4001：{summary}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 多条诊断截断 + 计数；无诊断 → `None`（状态栏 note 保持原样）。
+    #[test]
+    fn test_diagnostics_summary_truncates_and_is_none_when_clean() {
+        let Some(font_bytes) = shell_font() else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let mut engine = ShellEngine::new_with_resources(
+            mem_doc(plain_tree()),
+            font_bytes,
+            "FONT.otf".into(),
+            ResourceMap::new(),
+        )
+        .expect("正常文档排版");
+        // 正常文档：无诊断（`status_note` 什么都不加）。
+        assert_eq!(engine.diagnostics_summary(), None, "正常文档不得有诊断");
+        // 5 条资源诊断 → 只显示 3 条 + "另 2 条"（不无限拉长状态栏）。
+        engine.resource_issues = (0..5)
+            .map(|i| ResourceIssue {
+                name: format!("figs/bad{i}.png"),
+                message: "MT-4001 图像：坏数据".to_string(),
+            })
+            .collect();
+        let summary = engine.diagnostics_summary().expect("有诊断");
+        assert!(
+            summary.contains("另 2 条"),
+            "超过 3 条必须折叠成计数：{summary}"
+        );
+        assert_eq!(
+            summary.matches("图资源").count(),
+            3,
+            "截断后只显示 3 条条目：{summary}"
+        );
+        assert!(
+            summary.contains("MT-4001"),
+            "每条诊断都必须带 MT 编号：{summary}"
+        );
+    }
+
+    /// 含图文档 + `headers=1`：保图（V-1 入口优先），页眉页脚不生效但**明确报告**到摘要，
+    /// 不静默改行为（两个入口的合并留给后续任务）。
+    #[test]
+    fn test_headers_switch_on_image_document_keeps_images_and_reports_note() {
+        let Some(font_bytes) = shell_font() else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let mut resources = ResourceMap::new();
+        resources.insert("figs/dot.png".into(), black_image(96, 48));
+        let mut engine = ShellEngine::new_with_resources(
+            mem_doc(figure_tree("figs/dot.png")),
+            font_bytes,
+            "FONT.otf".into(),
+            resources,
+        )
+        .expect("含图文档排版");
+        engine
+            .set_headers(true)
+            .expect("含图文档开页眉页脚不得报错");
+        let res = engine.res();
+        assert!(
+            res.pages
+                .iter()
+                .flat_map(|page| page.items.iter())
+                .any(|item| matches!(item, PageItem::Image(_))),
+            "含图文档必须保住 PageItem::Image（内容优先）"
+        );
+        let summary = engine.diagnostics_summary().expect("入口未合并必须报告");
+        assert!(
+            summary.contains("页眉页脚未启用"),
+            "含图文档开页眉页脚必须明确报告未生效：{summary}"
+        );
     }
 
     /// 最小 STORE zip 写入器（测试专用；容器层不校验 CRC）。

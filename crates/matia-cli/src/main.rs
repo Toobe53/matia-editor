@@ -37,7 +37,7 @@ fn main() -> ExitCode {
 fn print_help() {
     println!("Matia CLI (骨架版)\n");
     println!("用法：");
-    println!("  matia build <book.mta> -o <out.pdf>       导出 PDF");
+    println!("  matia build <book.mta> -o <out.pdf> [--headers]  导出 PDF（--headers 加页眉页脚）");
     println!("  matia dump-doc <book.mta> -o <out.txt>    导出规范化文档（供三端比对/合规检查）");
     println!("  matia verify <doc.canonical|doc.mta> --check all|rules [--strict]  合规检查");
     println!("  matia bench-check [measurements.env]      性能绝对阈值门（G8）");
@@ -52,12 +52,16 @@ fn cmd_build(args: &[String]) -> ExitCode {
     let (input, output) = match parse_io(args) {
         Some(v) => v,
         None => {
-            eprintln!("用法：matia build <book.mta> -o <out.pdf> [--font <otf>] [--size 10.5]");
+            eprintln!(
+                "用法：matia build <book.mta> -o <out.pdf> [--font <otf>] [--size 10.5] [--headers]"
+            );
             return ExitCode::from(2);
         }
     };
     let mut font_path = None;
     let mut size_pt = 10.5f64;
+    // V-2：页眉页脚开关。**默认关**——不传这个 flag 时排版入口与导出字节与改前逐字节相同。
+    let mut headers = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -71,6 +75,10 @@ fn cmd_build(args: &[String]) -> ExitCode {
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(size_pt);
                 i += 2;
+            }
+            "--headers" => {
+                headers = true;
+                i += 1;
             }
             _ => i += 1,
         }
@@ -87,8 +95,12 @@ fn cmd_build(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let manifest = zipread::read_entry(&bytes, "manifest.json").unwrap_or_default();
-    let title =
-        extract_json_str(&manifest, "\"title\"").unwrap_or_else(|| "Matia 文档（未命名）".into());
+    // V-2：manifest 的**真实**书名给页眉页脚用（偶数页页眉）；缺 title 时保持 `None`
+    // ——规格要求"无标题 → 偶数页不印页眉"，不能拿占位名冒充标题。
+    let doc_title = extract_json_str(&manifest, "\"title\"");
+    let title = doc_title
+        .clone()
+        .unwrap_or_else(|| "Matia 文档（未命名）".into());
 
     // TD-12 / mta-spec §2：`features_required` 里任一特性本引擎做不到时**必须拒绝打开**，
     // 不得静默降级。这条此前全仓没人读，于是表格/图/公式/目录/分栏被无声丢弃。
@@ -114,11 +126,13 @@ fn cmd_build(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let canonical = String::from_utf8_lossy(&canonical).into_owned();
-    let tree = match matia_core::doc::Tree::from_canonical(&canonical) {
+    // R-38：canonical 是外部输入，必须走**严格字节入口**——非法 UTF-8 → MT-1002，
+    // 不做 `from_utf8_lossy` 的有损替换（坏字节静默变 U+FFFD = 接受一份被改写过的文档）。
+    let tree = match matia_core::doc::Tree::from_canonical_bytes(&canonical) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("{e}");
+            eprintln!("  content.canonical 必须是合法的 UTF-8 canonical 文本（非法字节一律拒绝）");
             return ExitCode::FAILURE;
         }
     };
@@ -151,14 +165,35 @@ fn cmd_build(args: &[String]) -> ExitCode {
 
     let mut setup = matia_core::layout::PageSetup::a4_default();
     setup.body_size = matia_core::geom::Length::from_milli((size_pt * 1000.0) as i32);
-    let (res, layout_diagnostics) =
+    // ---------- 排版入口选择（V-2）----------
+    // 默认：V-1 的 `layout_with_resources`（无 `resources/` 时与旧 `layout()` 同结果）。
+    // `--headers`：T-077 的 `layout_with_furniture`，页眉页脚进 PDF/SVG/HTML（三端渲染器共用
+    // 同一份 `Page.items`，CLI 这里只写 PDF）。
+    //
+    // 两个入口尚未合并（V-1 与 V-2 并行）：含图像资源 + `--headers` 时保图舍页眉页脚，
+    // 并明确告警——不静默丢图，也不静默不印页眉。
+    let use_furniture = headers && resources.is_empty();
+    if headers && !resources.is_empty() {
+        eprintln!(
+            "警告：--headers 暂不适用于含图像资源的容器（`layout_with_resources` 与 \
+             `layout_with_furniture` 入口尚未合并）：本次仍按含图入口排版，页眉页脚不生效"
+        );
+    }
+    let (res, layout_diagnostics) = if use_furniture {
+        let opts = matia_core::layout::FurnitureOpts {
+            doc_title: doc_title.as_deref(),
+            enabled: true,
+        };
+        matia_core::layout::layout_with_furniture(&tree, &font, &setup, &opts)
+    } else {
         match matia_core::layout::layout_with_resources(&tree, &font, &setup, &resources) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("MT-2002 排版失败：{e}");
                 return ExitCode::FAILURE;
             }
-        };
+        }
+    };
     for diagnostic in &layout_diagnostics {
         eprintln!(
             "警告：{} {}",
@@ -342,25 +377,28 @@ fn cmd_verify(args: &[String]) -> ExitCode {
         }
     }
 
-    let _text_probe = if is_container {
+    // R-38：canonical 的字节入口必须**严格** UTF-8——坏字节报 MT-1002，不做有损替换。
+    let canonical = if is_container {
         match zipread::read_entry(&bytes, "content.canonical") {
-            Ok(c) => String::from_utf8_lossy(&c).into_owned(),
+            Ok(c) => c,
             Err(e) => {
                 eprintln!("MT-1001 无法读取 content.canonical：{e}");
                 return ExitCode::FAILURE;
             }
         }
     } else {
-        String::from_utf8_lossy(&bytes).into_owned()
+        bytes.clone()
     };
-
-    if let Err(e) = matia_core::doc::Tree::from_canonical(&_text_probe) {
+    if let Err(e) = matia_core::doc::Tree::from_canonical_bytes(&canonical) {
         eprintln!("{e}");
         return ExitCode::FAILURE;
     }
-    // 先过真实解析器：曾经这里手写 lines().split('\t')，坏文档也能"校验通过"。
-    // 现在 canonical / .mta 两条入口都在上面统一读成字符串。
-    let text = _text_probe;
+    // 先过真实解析器（严格入口已验证 UTF-8）：曾经这里手写 lines().split('\t')，
+    // 坏文档也能"校验通过"。canonical / .mta 两条入口在这里统一成文本。
+    let Ok(text) = String::from_utf8(canonical) else {
+        eprintln!("MT-1002 canonical 不是合法的 UTF-8 字节流");
+        return ExitCode::FAILURE;
+    };
 
     if check == "rules" {
         return cmd_verify_rules(&text, heading_size, tpl_heading_size);

@@ -481,6 +481,15 @@ impl MatiaApp {
         let draft_ui = DraftUi::from_setup(engine.draft());
         // 配置在创建时读一次；拿不到路径（无 HOME）就只用默认值，不报错。
         let ui_config = conf_path.as_deref().map(UiConfig::load).unwrap_or_default();
+        // V-2：`ui.conf` 的 `headers=1` → 打开文档后立刻按页眉页脚入口重排
+        // （默认 `0`：不调、不重排，结果与时序与改前相同）。
+        // 失败不阻断打开：保留无页眉页脚的版面，错误并进状态栏。
+        let mut engine = engine;
+        let headers_error = if ui_config.headers {
+            engine.set_headers(true).err()
+        } else {
+            None
+        };
         let plugin_dir: Option<std::path::PathBuf> = plugin_dir.map(std::path::Path::to_path_buf);
         let plugins = Plugins::discover(plugin_dir.as_deref());
         let mut app = Self {
@@ -514,6 +523,13 @@ impl MatiaApp {
         };
         app.reset_edit_state();
         app.restore_startup_state();
+        if let Some(error) = headers_error {
+            let note = format!("页眉页脚启用失败：{error}");
+            app.note = match app.note.take() {
+                Some(existing) => Some(format!("{existing}；{note}")),
+                None => Some(note),
+            };
+        }
         app
     }
 
@@ -1301,6 +1317,20 @@ impl MatiaApp {
         }
     }
 
+    /// 状态栏/底部面板要显示的 note：**瞬态操作反馈 + 引擎诊断摘要**（V-2 通道）。
+    ///
+    /// 独立成方法而不是直接改 `self.note`：诊断是**文档状态**（坏图/缺图/图超高），
+    /// note 是**操作反馈**（"已打开 x"/"已按新参数重排"）。混在一起会让诊断被下一条
+    /// 消息覆盖、或在每次重排时重复拼接。无诊断时返回原 note（正常文档 note 不变）。
+    fn status_note(&self) -> Option<String> {
+        match (self.note.clone(), self.engine.diagnostics_summary()) {
+            (None, None) => None,
+            (Some(note), None) => Some(note),
+            (None, Some(diagnostics)) => Some(diagnostics),
+            (Some(note), Some(diagnostics)) => Some(format!("{note}；{diagnostics}")),
+        }
+    }
+
     /// R5 状态栏文本（与 `ShellEngine::status_text` 同源，另加当前页与缩放）。
     pub(crate) fn status_text(&self) -> String {
         let pages = self.engine.res().pages.len();
@@ -1327,8 +1357,15 @@ impl MatiaApp {
                 }
             }
         };
+        // V-2：页眉页脚开着时在状态栏标出来（`ui.conf` 的 `headers=1` 生效的可见证据）。
+        // 默认关 → 这段是空串，R5 文本与改前逐字节相同（冒烟断言的对象不变）。
+        let furniture = if self.engine.headers() {
+            " · 页眉页脚"
+        } else {
+            ""
+        };
         format!(
-            "第 {shown}/{pages} 页 · {} · 缩放 {:.0}%{paint}",
+            "第 {shown}/{pages} 页 · {} · 缩放 {:.0}%{paint}{furniture}",
             self.engine.status_text(),
             self.zoom * 100.0
         )
@@ -1361,8 +1398,15 @@ impl MatiaApp {
     /// 打开另一个文档（重建引擎；失败时保留旧文档并报错）。
     fn open_path(&mut self, path: &str) {
         let font = self.font_path.clone();
+        let headers = self.ui_config.headers;
         match crate::open_document(path, Some(&font)) {
-            Ok(engine) => {
+            Ok(mut engine) => {
+                // V-2：新文档沿用当前工作区的页眉页脚开关（默认 0 = 不重排）。
+                let headers_error = if headers {
+                    engine.set_headers(true).err()
+                } else {
+                    None
+                };
                 self.engine = engine;
                 self.page = 0;
                 self.pan = egui::Vec2::ZERO;
@@ -1373,7 +1417,10 @@ impl MatiaApp {
                 // 新文档 = 新的 Tree：DocMap 与插入点必须重建（光标不能沿用旧文档的节点）
                 self.reset_edit_state();
                 self.open_dialog = None;
-                self.note = Some(format!("已打开 {path}"));
+                self.note = Some(match headers_error {
+                    Some(error) => format!("已打开 {path}；页眉页脚启用失败：{error}"),
+                    None => format!("已打开 {path}"),
+                });
             }
             Err(e) => self.note = Some(e),
         }
@@ -1865,7 +1912,7 @@ impl MatiaApp {
             self.regions_drawn[5] = true;
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new(self.status_text()).color(tokens.status));
-                if let Some(note) = self.note.clone() {
+                if let Some(note) = self.status_note() {
                     ui.separator();
                     ui.colored_label(tokens.fg_secondary, format!("· {note}"));
                 }
@@ -1889,7 +1936,7 @@ impl MatiaApp {
                     ui.colored_label(tokens.fg_secondary, "Ctrl/Cmd+J 收起");
                 });
                 ui.separator();
-                let line = match self.note.clone() {
+                let line = match self.status_note() {
                     Some(note) => note,
                     None => self.engine.status_text(),
                 };
@@ -5435,5 +5482,305 @@ when = "export.format == \"html\""
             "隐藏插件命令的标题不得出现在面板候选里"
         );
         let _ = std::fs::remove_file(&conf);
+    }
+    // ─────────────────────────────────────────────────────────────
+    // V-2：`ui.conf` 的 headers 开关 / 诊断通道 → 状态栏 note
+    // ─────────────────────────────────────────────────────────────
+
+    use matia_core::layout::PageItem;
+
+    /// 临时目录（测试自建自清，不碰 HOME/真实配置）。
+    fn app_test_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("matia-app-v2-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        dir
+    }
+
+    /// 最小 STORE zip 写入器（测试专用；与 CLI e2e / engine 测试同款）。
+    fn store_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in entries {
+            let offset = out.len() as u32;
+            let name_len = name.len() as u16;
+            let size = data.len() as u32;
+            out.extend_from_slice(b"PK\x03\x04");
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&[0, 0]);
+            out.extend_from_slice(&[0, 0]); // STORE
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            out.extend_from_slice(&[0, 0, 0, 0]); // crc
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&[0, 0]);
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(data);
+            central.extend_from_slice(b"PK\x01\x02");
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&[0, 0]);
+            central.extend_from_slice(&[0, 0]);
+            central.extend_from_slice(&[0, 0, 0, 0]);
+            central.extend_from_slice(&[0, 0, 0, 0]); // crc
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&name_len.to_le_bytes());
+            central.extend_from_slice(&[0, 0]); // extra
+            central.extend_from_slice(&[0, 0]); // comment
+            central.extend_from_slice(&[0, 0]); // disk
+            central.extend_from_slice(&[0, 0]); // internal attrs
+            central.extend_from_slice(&[0, 0, 0, 0]); // external attrs
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let central_offset = out.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&central_offset.to_le_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out
+    }
+
+    /// 造一个测试 `.mta`（manifest + canonical + 可选 `resources/**`）。
+    fn write_test_container(
+        dir: &std::path::Path,
+        name: &str,
+        canonical: &[u8],
+        title: Option<&str>,
+        resources: &[(&str, &[u8])],
+    ) -> std::path::PathBuf {
+        let manifest = match title {
+            Some(title) => format!("{{\"title\":\"{title}\",\"format_version\":3}}").into_bytes(),
+            None => br#"{"format_version":3}"#.to_vec(),
+        };
+        let mut entries: Vec<(&str, &[u8])> = vec![
+            ("manifest.json", manifest.as_slice()),
+            ("content.canonical", canonical),
+        ];
+        entries.extend_from_slice(resources);
+        let path = dir.join(name);
+        std::fs::write(&path, store_zip(&entries)).expect("写测试 .mta");
+        path
+    }
+
+    /// 默认样张 + 字体（缺失则整条测试跳过，与既有测试同约定）。
+    fn sample_paths() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        let doc = repo_path("bench/a10-minimal/book.mta");
+        let font = repo_path("assets/fonts/SourceHanSerifSC-Regular.otf");
+        if !doc.exists() || !font.exists() {
+            return None;
+        }
+        if std::fs::metadata(&font).map(|m| m.len()).unwrap_or(0) == 0 {
+            return None;
+        }
+        Some((doc, font))
+    }
+
+    /// 注入 `ui.conf` 的 `headers` 开关：1 → 引擎用 `layout_with_furniture`、GUI 光栅页眉带
+    /// 有墨；缺行/0 → 引擎与改前逐字段相同（R5 文本也不多"页眉页脚"）。
+    #[test]
+    fn test_ui_conf_headers_switch_drives_engine_and_raster() {
+        let Some((doc, font)) = sample_paths() else {
+            eprintln!("跳过：样张/字体缺失（scripts/bootstrap.sh 未拉）");
+            return;
+        };
+        let dir = app_test_dir("headers");
+        let plugins = dir.join("plugins");
+        std::fs::create_dir_all(&plugins).expect("建插件目录");
+        let conf_on = dir.join("on.conf");
+        std::fs::write(&conf_on, "theme=light\nheaders=1\n").expect("写 ui.conf");
+        let conf_off = dir.join("off.conf");
+        std::fs::write(&conf_off, "theme=light\n").expect("写 ui.conf");
+
+        let engine = crate::open_document(&doc.to_string_lossy(), Some(&font.to_string_lossy()))
+            .expect("样张必须能打开");
+        let plain = crate::open_document(&doc.to_string_lossy(), Some(&font.to_string_lossy()))
+            .expect("样张必须能打开");
+        let app = MatiaApp::new_with_plugins(
+            engine,
+            font.to_string_lossy().to_string(),
+            Some(&plugins),
+            Some(conf_on),
+        );
+        // ① `ui.conf` 的 headers=1 必须落到引擎：开关打开、R5 文本标出、items 有 Furniture。
+        assert!(app.engine().headers(), "headers=1 必须驱动引擎开关");
+        assert!(
+            app.status_text().contains("页眉页脚"),
+            "R5 文本必须标出页眉页脚已开：{}",
+            app.status_text()
+        );
+        let res = app.engine().res();
+        let furniture: usize = res
+            .pages
+            .iter()
+            .flat_map(|page| page.items.iter())
+            .filter(|item| matches!(item, PageItem::Furniture(_)))
+            .count();
+        assert!(
+            furniture > 0,
+            "headers=1 必须产 Furniture（GUI 才有页眉页脚可画）"
+        );
+        // ② 页数/正文档流不变（页眉页脚不占版心高）。
+        assert_eq!(
+            res.pages.len(),
+            plain.res().pages.len(),
+            "页眉页脚不得改变页数"
+        );
+        for (with, base) in res.pages.iter().zip(plain.res().pages.iter()) {
+            assert_eq!(with.blocks, base.blocks, "页眉页脚不得进正文档流");
+        }
+        // ③ GUI 光栅器（app 画布用的同一入口）：页眉带开时有墨、关时纯白。
+        let (w, h) = (600u32, 848u32);
+        let with_ink = app.engine().rasterize(0, w, h).expect("有页眉页脚光栅化");
+        let without = plain.rasterize(0, w, h).expect("无页眉页脚光栅化");
+        let margin = i64::from(app.engine().setup().margin.milli());
+        let offset = if margin >= 0 {
+            (margin * 6 + 5) / 10
+        } else {
+            (margin * 6 - 5) / 10
+        };
+        let (_, header_y) = with_ink.page_to_px(
+            app.engine().res(),
+            Length::ZERO,
+            Length::from_milli(-offset as i32),
+        );
+        let rows = 0..(header_y.ceil() as usize + 1);
+        let band_ink = |img: &RasterImage, rows: std::ops::Range<usize>| {
+            let width = img.width as usize;
+            rows.map(|row| &img.gray[row * width..(row + 1) * width])
+                .flat_map(|line| line.iter())
+                .filter(|value| **value > 0)
+                .count()
+        };
+        assert_eq!(
+            band_ink(&without, rows.clone()),
+            0,
+            "headers=0 时页眉带必须纯白"
+        );
+        assert!(
+            band_ink(&with_ink, rows) > 0,
+            "headers=1 时 GUI 光栅器必须画出页眉字形"
+        );
+
+        // ④ 缺 headers 行 → 按 0：开关关、items 为空、R5 文本与改前一致。
+        let off_engine =
+            crate::open_document(&doc.to_string_lossy(), Some(&font.to_string_lossy()))
+                .expect("样张必须能打开");
+        let off_app = MatiaApp::new_with_plugins(
+            off_engine,
+            font.to_string_lossy().to_string(),
+            Some(&plugins),
+            Some(conf_off),
+        );
+        assert!(!off_app.engine().headers(), "缺 headers 行必须按 0");
+        assert!(
+            off_app
+                .engine()
+                .res()
+                .pages
+                .iter()
+                .all(|page| page.items.is_empty()),
+            "headers=0 时 Page.items 必须为空（与改前逐字段相同）"
+        );
+        assert!(
+            !off_app.status_text().contains("页眉页脚"),
+            "headers=0 时 R5 文本不得多出开关标记：{}",
+            off_app.status_text()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// GUI 诊断通道：坏图/缺图 → 状态栏 note 点名资源与 MT-4001；正常文档 note 不变、
+    /// 旧诊断不残留。
+    #[test]
+    fn test_status_note_carries_diagnostics_and_is_clean_for_normal_document() {
+        let Some((doc, font)) = sample_paths() else {
+            eprintln!("跳过：样张/字体缺失（scripts/bootstrap.sh 未拉）");
+            return;
+        };
+        let dir = app_test_dir("diagnostics");
+        let plugins = dir.join("plugins");
+        std::fs::create_dir_all(&plugins).expect("建插件目录");
+        let conf = dir.join("ui.conf");
+        std::fs::write(&conf, "theme=light\n").expect("写 ui.conf");
+
+        let engine = crate::open_document(&doc.to_string_lossy(), Some(&font.to_string_lossy()))
+            .expect("样张必须能打开");
+        let mut app = MatiaApp::new_with_plugins(
+            engine,
+            font.to_string_lossy().to_string(),
+            Some(&plugins),
+            Some(conf),
+        );
+        // ① 正常文档：无诊断，note 保持原样（"已打开 <路径>" 后面不追加任何东西）。
+        assert!(
+            app.engine().diagnostics_summary().is_none(),
+            "正常样张不得有诊断"
+        );
+        assert_eq!(app.status_note(), None, "正常文档的 note 必须保持原样");
+        app.open_path(&doc.to_string_lossy());
+        assert_eq!(
+            app.status_note(),
+            Some(format!("已打开 {}", doc.display())),
+            "正常文档 note 不变"
+        );
+
+        // ② 坏图容器：资源 issue 必须点名文件 + MT-4001。
+        let bad_canonical = "format_version\t3\n\
+                             doc-0001\tDocument\t-\t0\t\n\
+                             par-0002\tParagraph\t0\t0\t坏图容器：正文照排。\n";
+        let bad = write_test_container(
+            &dir,
+            "bad.mta",
+            bad_canonical.as_bytes(),
+            Some("bad"),
+            &[("resources/figs/bad.png", b"not a png")],
+        );
+        app.open_path(&bad.to_string_lossy());
+        let note = app.status_note().expect("坏图必须出现在状态栏 note");
+        assert!(
+            note.contains("已打开") && note.contains("figs/bad.png") && note.contains("MT-4001"),
+            "坏图 note 必须点名资源名 + MT-4001：{note}"
+        );
+
+        // ③ 缺图容器：Figure 指向不存在的资源 → 布局诊断 MT-4001 点名。
+        let missing_canonical = "format_version\t3\n\
+                                 doc-0001\tDocument\t-\t0\t\n\
+                                 par-0002\tParagraph\t0\t0\t图前正文。\n\
+                                 fig-0003\tFigure\t0\t0\tfigs/absent.png\n\
+                                 cap-0004\tFigureCaption\t0\t0\t图说明\n";
+        let missing = write_test_container(
+            &dir,
+            "missing.mta",
+            missing_canonical.as_bytes(),
+            Some("missing"),
+            &[],
+        );
+        app.open_path(&missing.to_string_lossy());
+        let note = app.status_note().expect("缺图必须出现在状态栏 note");
+        assert!(
+            note.contains("figs/absent.png") && note.contains("MT-4001"),
+            "缺图 note 必须点名资源名 + MT-4001：{note}"
+        );
+
+        // ④ 重新打开正常文档：诊断不残留（note 恰好回到"已打开 <路径>"）。
+        app.open_path(&doc.to_string_lossy());
+        assert_eq!(
+            app.status_note(),
+            Some(format!("已打开 {}", doc.display())),
+            "正常文档的 note 不得残留旧诊断"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -22,6 +22,12 @@
 
 use matia_core::doc::{self, Tree};
 
+/// manifest 缺 `title` 时的占位书名（状态栏/导出文件名用它）。
+///
+/// 页眉页脚（V-2）必须能区分"真的没有书名"与"有个占位名"：规格要求无标题的文档
+/// 偶数页**不印**页眉，所以占位名不能当书名用（见 `ShellEngine::doc_title`）。
+pub(crate) const UNTITLED: &str = "Matia 文档（未命名）";
+
 /// 打开的文档：容器元信息 + 语义树。
 pub(crate) struct MtaDoc {
     /// 打开时使用的路径（状态栏与导出默认名用）
@@ -43,8 +49,7 @@ pub(crate) fn open(path: &str) -> Result<MtaDoc, String> {
     }
     let manifest = read_entry(&bytes, "manifest.json")?;
     let manifest = String::from_utf8_lossy(&manifest).into_owned();
-    let title =
-        json_string(&manifest, "title").unwrap_or_else(|| "Matia 文档（未命名）".to_string());
+    let title = json_string(&manifest, "title").unwrap_or_else(|| UNTITLED.to_string());
 
     // 特性门：`features_required` 里任一特性本引擎做不到 → MT-1005，拒绝打开
     let required = json_string_array(&manifest, "features_required");
@@ -61,8 +66,9 @@ pub(crate) fn open(path: &str) -> Result<MtaDoc, String> {
     }
 
     let canonical = read_entry(&bytes, "content.canonical")?;
-    let canonical = String::from_utf8_lossy(&canonical).into_owned();
-    let tree = Tree::from_canonical(&canonical).map_err(|e| e.to_string())?;
+    // R-38：严格字节入口——非法 UTF-8 → MT-1002，不做 `from_utf8_lossy` 的有损替换
+    // （坏字节静默变 U+FFFD = 打开一份被改写过的文档，错误路径还看不见）。
+    let tree = Tree::from_canonical_bytes(&canonical).map_err(|e| e.to_string())?;
     Ok(MtaDoc {
         path: path.to_string(),
         title,

@@ -17,8 +17,9 @@
 //! # 为什么手写 key=value
 //!
 //! 不引新依赖（不引 serde/ron/egui 的 persistence feature）。文件小、格式固定，
-//! `theme=light|dark`、`sidebar=0|1`、`bottom_panel=0|1` 三行（插件被禁用时追加
-//! `plugins_disabled=id1,id2` 一行；空则不写——**没有禁用插件时文件字节与旧版逐字节相同**），
+//! `theme=light|dark`、`sidebar=0|1`、`bottom_panel=0|1` 三行（页眉页脚开启时追加
+//! `headers=1` 一行、插件被禁用时追加 `plugins_disabled=id1,id2` 一行；空/默认不写
+//! ——**没有开启页眉页脚、没有禁用插件时文件字节与旧版逐字节相同**），
 //! 非法值忽略（保留默认），文件不存在/读失败 → 全默认，**不 panic**（H1 精神）。
 //!
 //! # token → egui `Visuals` 的映射
@@ -421,6 +422,12 @@ pub(crate) struct UiConfig {
     pub(crate) sidebar: bool,
     /// 底部面板是否显示（默认隐藏）
     pub(crate) bottom_panel: bool,
+    /// 页眉页脚是否启用（`headers=1`；默认 `0`，**没有这一行也按 0**）。
+    ///
+    /// 与"文档内容"无关，是这份工作区的导出选项：`1` 时桌面壳打开文档后用
+    /// `layout_with_furniture` 排版（书名取 manifest title），GUI 画页眉页脚。
+    /// 默认 `0` ⇒ 打开/重排入口与改前逐字段相同（既有字节与时序不变）。
+    pub(crate) headers: bool,
 }
 
 impl Default for UiConfig {
@@ -431,6 +438,7 @@ impl Default for UiConfig {
             plugins_disabled: Vec::new(),
             sidebar: true,
             bottom_panel: false,
+            headers: false,
         }
     }
 }
@@ -470,6 +478,11 @@ impl UiConfig {
             u8::from(self.sidebar),
             u8::from(self.bottom_panel)
         );
+        // 默认 0 不写行：没有开启页眉页脚时文件字节与旧版**逐字节相同**（向后兼容），
+        // `load` 对缺失行按 `false` 处理。顺序固定在 `plugins_disabled` 之前。
+        if self.headers {
+            text.push_str("headers=1\n");
+        }
         // 空集合不写行：没有禁用插件时文件字节与旧版逐字节相同（向后兼容）。
         if !self.plugins_disabled.is_empty() {
             text.push_str(&format!(
@@ -482,7 +495,8 @@ impl UiConfig {
 
     /// 读配置：文件不存在/读失败/坏行 → 对应项保留默认值，**不 panic**。
     ///
-    /// 逐行解析：只认 `theme` / `sidebar` / `bottom_panel` 三个键；未知键、
+    /// 逐行解析：只认 `theme` / `sidebar` / `bottom_panel` / `headers`（及
+    /// `plugins_disabled`）几个键；未知键、
     /// 空行、`#` 注释、非法值一律忽略。整份文件是垃圾时结果就是 [`UiConfig::default`]。
     pub(crate) fn load(path: &Path) -> Self {
         let mut config = Self::default();
@@ -514,6 +528,11 @@ impl UiConfig {
                 "bottom_panel" => {
                     if let Some(on) = parse_bool01(value) {
                         config.bottom_panel = on;
+                    }
+                }
+                "headers" => {
+                    if let Some(on) = parse_bool01(value) {
+                        config.headers = on;
                     }
                 }
                 "plugins_disabled" => {
@@ -779,6 +798,7 @@ mod tests {
                 plugins_disabled: Vec::new(),
                 sidebar: true,
                 bottom_panel: false,
+                headers: false,
             },
             "默认配置必须是 theme=light sidebar=1 bottom_panel=0"
         );
@@ -794,6 +814,7 @@ mod tests {
             plugins_disabled: Vec::new(),
             sidebar: false,
             bottom_panel: true,
+            headers: false,
         };
         let saved = want.save(&path);
         assert!(saved.is_ok(), "写 ui.conf 失败：{saved:?}");
@@ -816,6 +837,7 @@ mod tests {
             plugins_disabled: Vec::new(),
             sidebar: true,
             bottom_panel: false,
+            headers: false,
         };
         assert_eq!(
             want_plugin.encode(),
@@ -931,6 +953,54 @@ mod tests {
         let failed = want.save(&blocker.join("ui.conf"));
         assert!(failed.is_err(), "父目录不可建时必须返回 Err");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// V-2：`headers` 开关的读写契约——默认 `0`（不写行、缺行按 0），`1` 才写行；
+    /// 非法值忽略保留默认；写→读逐字段相等（与 `theme`/`sidebar` 同一口径）。
+    #[test]
+    fn test_ui_config_headers_switch_is_opt_in() {
+        let dir = temp_path("ui-conf-headers");
+        let path = dir.join("matia").join("ui.conf");
+        // ① 默认 false，且 encode **不出现** headers 行：既有 ui.conf 字节逐字节不变。
+        assert!(!UiConfig::default().headers, "headers 默认必须是 0");
+        assert!(
+            !UiConfig::default().encode().contains("headers"),
+            "默认配置不得写 headers 行（旧版 ui.conf 字节级兼容）"
+        );
+        // ② 旧文件没有该行 → 按 0（不是错误、不 panic）。
+        std::fs::create_dir_all(path.parent().expect("父目录")).expect("建目录");
+        std::fs::write(&path, "theme=dark\nsidebar=0\nbottom_panel=1\n").expect("写旧版 ui.conf");
+        assert!(!UiConfig::load(&path).headers, "缺 headers 行必须按 0");
+        // ③ 手写 headers=1 → 读成 true；写回带该行，写→读逐字段相等。
+        std::fs::write(&path, "headers=1\n").expect("写 headers=1");
+        let loaded = UiConfig::load(&path);
+        assert!(loaded.headers, "headers=1 必须读成 true");
+        assert_eq!(
+            loaded.encode(),
+            "theme=light\nsidebar=1\nbottom_panel=0\nheaders=1\n",
+            "headers=1 必须写成独立一行、在 plugins_disabled 之前"
+        );
+        assert!(loaded.save(&path).is_ok(), "写 headers 配置必须成功");
+        assert_eq!(UiConfig::load(&path), loaded, "headers 写→读必须逐字段相等");
+        // ④ 非法值忽略（保留默认 false），不 panic。
+        std::fs::write(&path, "headers=maybe\n").expect("写非法值");
+        assert!(
+            !UiConfig::load(&path).headers,
+            "非法 headers 值必须保留默认 false"
+        );
+        // ⑤ headers=1 + 禁用插件：两行都写，headers 在前（确定性顺序）。
+        let mut both = UiConfig {
+            headers: true,
+            ..UiConfig::default()
+        };
+        assert!(both.set_plugin_disabled("com.example.x", true));
+        assert!(
+            both.encode()
+                .ends_with("headers=1\nplugins_disabled=com.example.x\n"),
+            "headers 行必须在 plugins_disabled 之前：{}",
+            both.encode()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
