@@ -216,6 +216,10 @@ grep -rn 'test_contract_block_height_and_page_fields' crates/        # → 0 命
 | **T-095**（R-50 收尾） | 自动保存 30s + 崩溃恢复 journal + 命令面板 file.save + content.json 一致性 | `desktop/{app,engine}.rs` · `palette.rs`（批准例外）· `core/mtafile.rs` | R-50 | 4 | desktop 3 条 + core 1 条；29s/30s 注入时钟；journal canonical 逐字节 | — | **已完成（`8dd303f`，经 `e46a00a` 进 main）** |
 | **T-096**（R-52①） | layout.rs → layout/ 目录模块（纯移动，零行为变化） | `layout.rs` → `layout/{mod,blocks,items,slides,coords}.rs` · `tools/api-surface.txt`（批准例外） | R-52 | 1 | 三形状 sha 不变；98.8% 逐行相同；pub 路径不变 | — | **第一步完成（`f37dabe`，经 `56d8beb` 进 main）**；mod.rs 余 3376 行待拆（R-53） |
 | **T-097**（R-52②+流程） | G5 清单门缓存 + 六步负控制 + gates 23 步 + 独立 verifier 首次执行 | `tools/check-verify-list.sh` · 新 `g5-cache-negative.sh` · `Makefile` | R-52 | 2 | warm<5s；负控制六步；verifier 独立 PASS | — | **已完成（`fb09438` + `aeb6359` 进 main）** |
+| **T-098**（R-48） | 桌面诊断展示：状态栏摘要 + 诊断详情窗口 + 缓存路径最近诊断 | `desktop/{app,engine}.rs` | R-48 | 6 | 4+2 条测试内容断言；正常文档不变；smoke PASS | — | **已完成（`d400ec1`，经 `e786c7b` 进 main）**；R-54 收尾 |
+| **T-099**（R-53①） | layout 第二步拆分：paragraphs/furniture/flow（纯移动） | `layout/mod.rs` + 新 3 文件 · `tools/api-surface.txt`（批准例外） | R-53 | 2 | 1178 行 moved 对等；三 sha 不变；R8 新增 0 | — | **已完成（`2d18c00`，经 `0d74dce` 进 main）**；mod.rs 余 2204 行待第三步（R-53） |
+| **T-100**（R-52③） | Cargo dev/test profile `line-tables-only`（体积/时间/调试可用性验证） | `Cargo.toml` · `docs/dev/ai-velocity-guide.md`（授权例外） | R-52 | 2 | target −22.9%；panic 栈 file:line；lib 186 passed | — | **已完成（`faf86e3`/`bccb493`，经 `67733cc` 进 main）** |
+
 
 
 

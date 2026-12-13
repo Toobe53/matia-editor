@@ -5,6 +5,23 @@
 ## [Unreleased]
 
 ### Added
+- **R-48 桌面诊断展示（2026-12-14）**：engine 汇总布局诊断（MT-2005 不支持节点类型+数量、MT-2003 图超高、
+  MT-4001 缺图资源）与资源诊断（去重计数、最多 N 条+"另 N 条"），并保留最近一次摘要供缓存路径显示；
+  状态栏显示摘要（正常文档 note 逐字节不变），视图菜单/状态栏按钮打开只读"诊断详情"列表窗口。
+  证据：desktop 4 条 app 测试 + 2 条 engine 测试（内容断言：MT-2005+Formula+数量/MT-4001+资源名/
+  正常文档不变/缓存重排前后逐字相同）；smoke PASS。已知残留：无诊断时视图菜单仍渲染 disabled 占位项、
+  `recent_diagnostics` 用 pub(crate) 字段而非登记 API、缓存标签文案未直接断言（R-54）。
+- **R-53① layout 第二步拆分（纯移动，2026-12-14）**：`layout/mod.rs` 3376 → **2204** 行，新增
+  `layout/{flow,paragraphs,furniture}.rs`（434/493/308 行）。`git diff --color-moved`：**1178 行 moved
+  add == 1178 moved del**，真新增 73 行（头/import/门面）、真删除 10 行（旧 import/私有 plan_len）；
+  api-surface 仅 24 行路径迁移（592 条目多重集不变，R8 新增 0）；**三形态样张 sha 逐字节不变**。
+  剩余：建流主循环 `flows_styled_once`（386 行）、TOC/两 pass 支撑、公开入口与行距 helpers、单元测试
+  （≈1200 行）仍在 mod.rs，第三步拆分与 W-EX 粒度切换待后续（R-53）。
+- **R-52③ 构建 profile 优化（2026-12-14）**：`[profile.dev]`/`[profile.test]` 改 `debug="line-tables-only"`
+  （release 逐字未动）。实测自有 target **608M→469M（−22.9%）**、冷构建 18.25s→15.97s、panic 栈仍保留
+  `file:line`（变量不可见时临时 `CARGO_PROFILE_DEV_DEBUG=2`）；lib 测试 186 passed。已知：改 profile
+  会让全员触发一次全量重编译，且 cargo 不自动清旧 debug 产物（清 target/<name> 才拿到体积收益）；
+  sccache/nextest/持久 target/integ 仍未落地（R-52）。
 - **R-50 保存收尾（2026-12-14）**：自动保存（30s 注入时钟可测；仅脏时写、失败保留脏）、崩溃恢复
   （journal = 完整 `.mta` 容器、原子写；编辑后落盘，正常保存清理；重开检测可恢复、恢复失败/损坏不破坏
   原文件）、命令面板 `file.save`/`file.save_as` 接线（palette 最小 3 处 + app 执行链，内存文档引导另存）、

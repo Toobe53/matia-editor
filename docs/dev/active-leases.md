@@ -42,9 +42,9 @@
 | tsaverest | `desktop/{app,engine}.rs` + 批准例外 `palette.rs`（3 处）、`core/mtafile.rs`、`tools/api-surface.txt`(+7) | 2026-12-14T00:40+08:00 | — | R-50 | **done**（8dd303f，经 e46a00a 进 main；例外经 integrator 批准） |
 | tsplit | `layout.rs` → `layout/`（纯移动）+ 批准例外 `tools/api-surface.txt`（路径迁移 55 行） | 2026-12-14T00:40+08:00 | — | R-52① | **done**（f37dabe，经 56d8beb 进 main；MATIA_ALLOW_MIXED 批准） |
 | tg5cache | `tools/check-verify-list.sh` + 新 `tools/fixtures/g5-cache-negative.sh` | 2026-12-14T00:40+08:00 | — | R-52② | **done**（fb09438，经 7cef50e 进 main） |
-| tsplit2 | `crates/matia-core/src/layout/mod.rs` + 新 `layout/{paragraphs,furniture,flow}.rs`（纯移动） | 2026-12-14T01:05+08:00 | 2026-12-14T03:30+08:00 | R-53① | **open** |
-| tuidiag | `crates/matia-desktop/src/{app,engine}.rs` | 2026-12-14T01:05+08:00 | 2026-12-14T02:30+08:00 | R-48 | **open** |
-| tprof | `Cargo.toml`（profile） | 2026-12-14T01:05+08:00 | 2026-12-14T02:00+08:00 | R-52③ | **open** |
+| tsplit2 | `layout/mod.rs` + 新 `layout/{paragraphs,furniture,flow}.rs` + 批准例外 `tools/api-surface.txt`（路径迁移） | 2026-12-14T01:05+08:00 | — | R-53① | **done**（2d18c00，经 0d74dce 进 main） |
+| tuidiag | `desktop/{app,engine}.rs` | 2026-12-14T01:05+08:00 | — | R-48 | **done**（d400ec1，经 e786c7b 进 main） |
+| tprof | `Cargo.toml` + 批准例外 `docs/dev/ai-velocity-guide.md`（§10/§3.1） | 2026-12-14T01:05+08:00 | — | R-52③ | **done**（faf86e3/bccb493，经 67733cc 进 main） |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |

@@ -17,6 +17,7 @@ test_build_with_headers_renders_furniture_in_pdf	docs/verify/headers.verify.md
 test_build_with_headers_without_manifest_title_omits_even_header	docs/verify/headers.verify.md
 test_build_with_missing_resource_reports_diagnostic	docs/verify/figure.verify.md
 test_build_without_headers_is_byte_identical_to_old_entry	docs/verify/headers.verify.md
+test_cached_document_diagnostics_survive_relayout	docs/verify/diagnostics.verify.md
 test_canonical_extreme_inputs_never_panic	docs/verify/robust.verify.md
 test_canonical_with_colspan_prop_is_rejected	docs/verify/table.verify.md
 test_capability_gap_is_reported_before_export	docs/verify/render.verify.md
@@ -209,6 +210,7 @@ test_line_thin_space_is_one_fifth_em	docs/verify/line.verify.md
 test_line_tokenize_items_boxes_match_tokens_and_kinsoku	docs/verify/line.verify.md
 test_line_width_tolerance	docs/verify/line.verify.md
 test_many_footnotes_under_watchdog	docs/verify/notes.verify.md
+test_missing_figure_diagnostic_shown	docs/verify/diagnostics.verify.md
 test_multicolumn_balance	docs/verify/page.verify.md
 test_no_blank_pages	docs/verify/typeset.verify.md
 test_no_figure_document_unchanged	docs/verify/figure.verify.md
@@ -219,6 +221,7 @@ test_no_table_document_has_no_rules	docs/verify/table.verify.md
 test_no_title_even_page_has_no_header	docs/verify/headers.verify.md
 test_node_limit_boundary	docs/verify/limits.verify.md
 test_nonempty_caption_document_unchanged	docs/verify/figure.verify.md
+test_normal_document_status_unchanged	docs/verify/diagnostics.verify.md
 test_note_area_height_within_limit	docs/verify/notes.verify.md
 test_note_separator_four_outputs_rendered	docs/verify/notes.verify.md
 test_note_separator_geometry	docs/verify/notes.verify.md
@@ -447,6 +450,7 @@ test_undo_stack_ai_separate	docs/verify/presenter.verify.md
 test_undo_stack_budget_evicts_oldest	docs/verify/verify.verify.md
 test_unreferenced_resource_does_not_change_pdf_bytes	docs/verify/figure.verify.md
 test_unsupported_node_diagnostic_counts_merge	docs/verify/diagnostics.verify.md
+test_unsupported_node_diagnostic_shown_in_status	docs/verify/diagnostics.verify.md
 test_unsupported_node_kinds_are_reported	docs/verify/diagnostics.verify.md
 test_verify_citation_ids_ascending_passes	docs/verify/verify.verify.md
 test_verify_citation_ids_keep_first_occurrence_order	docs/verify/verify.verify.md
