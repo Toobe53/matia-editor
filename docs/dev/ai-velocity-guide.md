@@ -245,7 +245,7 @@ export RUSTC_WRAPPER=sccache
 | 天 | 动作 | 验收 |
 |---|---|---|
 | Day 0 | 本指南 + 接管提示词生效；**当前批次不回溯** | 下一任务卡开始使用五要素 |
-| Day 1 | `line-tables-only` + sccache + nextest | 冷构建 <8 min；target <7 GB |
+| Day 1 | `line-tables-only` ✅ 已落地（R-52③；dev/test）+ sccache + nextest | 冷构建 <8 min；target <7 GB |
 | Day 2 | 加 `make fast` / `make land`；worker 默认 fast；G5 缓存 | fast <60 s；G5 无变化时 <5 s |
 | Day 3 | 持久 `target/integ` + 批量落地 | 每批全门 1 次；落地 <15 min |
 | Day 4–5 | `layout.rs` / `app.rs` 拆分（纯移动） | 样张 sha 不变；可 3 人并行改 core |
