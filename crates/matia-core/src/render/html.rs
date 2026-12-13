@@ -199,7 +199,8 @@ height:{height:.4}%\" src=\"{uri}\"/>"
     }
 }
 
-/// 一页的 `PageItem::Rule` → 绝对定位 `<div>`（R-11 渲染通道 v1）。
+/// 一页的 `PageItem::Rule` / `PageItem::RuleSegment` → 绝对定位 `<div>`
+/// （R-11 渲染通道 v1；注区分隔线复用同一条通道）。
 ///
 /// **单位口径**：`.slide` 是响应式容器（`width:min(92vw,{w}px)`），内部 `<svg>` 用
 /// `viewBox="0 0 {w} {h}"` 等比缩放。若 `left/top` 写 pt，窄屏（`92vw < {w}px`）时
@@ -207,27 +208,60 @@ height:{height:.4}%\" src=\"{uri}\"/>"
 /// 它与 viewBox 的比例映射一致，任意屏宽下都与字形同比例对齐。
 /// 页面坐标原值另存 `data-x-pt`/`data-page-y`/`data-width-pt`/`data-thickness-pt`
 /// （与 `layout::page_point` 同口径、三位小数），供诊断与测试逐字符核对。
+///
+/// 横向：`Rule` 恒为版心宽（`left = 0`、`width = content_width`）；`RuleSegment` 用
+/// 自己的 `left`/`width`（注区分隔线 = 版心左缘起、版心宽 30%），`data-width-pt`
+/// 写的是**该线自己的宽度**（不是版心宽）。
 fn push_page_rules(out: &mut String, res: &LayoutResult, page: &Page) {
     let s = &res.setup;
     let w = s.width.to_pt_f64();
     let h = s.height.to_pt_f64();
-    let content_w = s.content_width().to_pt_f64();
+    let content_w = s.content_width();
     for item in &page.items {
-        let PageItem::Rule { top, thickness } = item else {
-            continue;
-        };
-        let (x, y) = crate::layout::page_point(res, Length::ZERO, *top);
-        let line_width = thickness.to_pt_f64();
-        let left = x / w * 100.0;
-        let top_pct = y / h * 100.0;
-        let width = content_w / w * 100.0;
-        let height = line_width / h * 100.0;
-        let _ = writeln!(
-            out,
-            "<div class=\"rule\" data-x-pt=\"{x:.3}\" data-page-y=\"{y:.3}\" \
-data-width-pt=\"{content_w:.3}\" data-thickness-pt=\"{line_width:.3}\" \
-style=\"position:absolute;left:{left:.4}%;top:{top_pct:.4}%;width:{width:.4}%;\
-height:{height:.4}%;background:#000000\"></div>"
-        );
+        match item {
+            PageItem::Rule { top, thickness } => {
+                push_rule_div(out, res, w, h, Length::ZERO, content_w, *top, *thickness);
+            }
+            PageItem::RuleSegment {
+                left,
+                width,
+                top,
+                thickness,
+            } => {
+                push_rule_div(out, res, w, h, *left, *width, *top, *thickness);
+            }
+            _ => {}
+        }
     }
+}
+
+/// 写一条绝对定位的 `.rule` `<div>`（`Rule` 与 `RuleSegment` 共用的**唯一**落笔点）。
+///
+/// 单位口径见 [`push_page_rules`] 文档（百分比 + `data-*-pt` 原值）；两个变体共用本
+/// 函数 → 同一 `(left,width,top,thickness)` 在 HTML 里逐字符相同。
+#[allow(clippy::too_many_arguments)] // 页面宽高（百分比换算）+ 线的四个几何量（两条变体共用）
+fn push_rule_div(
+    out: &mut String,
+    res: &LayoutResult,
+    page_w_pt: f64,
+    page_h_pt: f64,
+    left: Length,
+    width: Length,
+    top: Length,
+    thickness: Length,
+) {
+    let (x, y) = crate::layout::page_point(res, left, top);
+    let line_width = thickness.to_pt_f64();
+    let x_pct = x / page_w_pt * 100.0;
+    let top_pct = y / page_h_pt * 100.0;
+    let width_pt = width.to_pt_f64();
+    let width_pct = width_pt / page_w_pt * 100.0;
+    let height = line_width / page_h_pt * 100.0;
+    let _ = writeln!(
+        out,
+        "<div class=\"rule\" data-x-pt=\"{x:.3}\" data-page-y=\"{y:.3}\" \
+data-width-pt=\"{width_pt:.3}\" data-thickness-pt=\"{line_width:.3}\" \
+style=\"position:absolute;left:{x_pct:.4}%;top:{top_pct:.4}%;width:{width_pct:.4}%;\
+height:{height:.4}%;background:#000000\"></div>"
+    );
 }
