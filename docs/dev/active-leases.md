@@ -25,6 +25,7 @@
 | tpng | `crates/matia-core/src/layout.rs` · `doc/mod.rs` · `render/{pdf,svg,html}.rs` | 2026-12-13T12:05+08:00 | — | T-075 图像管线 | **done**（99528fb，经 ea554a5 进 main） |
 | tnumber | `crates/matia-core/src/layout.rs` · `crates/matia-core/src/render/pdf.rs` | 2026-12-13T13:10+08:00 | — | T-072/T-073 | **done**（80e14a9，经 557a7c3 进 main） |
 | tblocktext | `crates/matia-core/src/layout.rs` | 2026-12-13T13:45+08:00 | — | R-33 | **done**（8efbf26，经 07bd902 进 main） |
+| tfigure | `crates/matia-core/src/layout.rs` | 2026-12-13T14:10+08:00 | 2026-12-13T17:00+08:00 | T-017 | **open** |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |
