@@ -87,14 +87,15 @@
 //!   `ui.conf` 的 `theme=plugin:<plugin_id>:<theme_id>`；再次启动按 id 恢复，找不到 →
 //!   回退亮色并在状态栏说明。
 //! - **命令面板**：插件命令追加在内置候选之后（可搜索）；执行它们**不静默**——
-//!   面板关闭 + 状态栏"插件运行时未接入（S-20）"，不假装成功。
-//! - **`when` 谓词**（R-28③）：菜单/工具栏条目在**构造行数据时**按
-//!   `plugin-ui-extension.md` §2.2 求值——复用 presenter 的**同一套**声明式解析器/求值器
-//!   （`plugin_cmds::when_visible`，不 eval 代码、不碰文档）；上下文由
-//!   [`MatiaApp::plugin_when_context`] 从当前 app 状态构造（光标所在块类型 / 文档里存在的
-//!   节点类型 / 当前导出格式）。可见性口径按 §4.3 **写死**：菜单项 `when=false` → **隐藏**
-//!   （不占位）；工具栏按钮 `when=false` → **灰显禁用**（占位、不可点，避免布局跳动）。
-//!   没有 `when` 字段 → 恒可见。
+//!   面板关闭 + 状态栏"插件运行时未接入（S-20）"，不假装成功。命令级 `when=false`
+//!   的插件命令**不进候选**（§4.3 隐藏口径，R-28 收口）。
+//! - **`when` 谓词**（R-28③）：菜单/工具栏条目与**命令面板的插件命令**在**构造行数据时**
+//!   按 `plugin-ui-extension.md` §2.2 求值——复用 presenter 的**同一套**声明式解析器/求值器
+//!   （`plugin_cmds::when_visible` / `PluginCommandTable::visible_commands`，不 eval 代码、
+//!   不碰文档）；上下文由 [`MatiaApp::plugin_when_context`] 从当前 app 状态构造（光标所在
+//!   块类型 / 文档里存在的节点类型 / 当前导出格式），三个落点共用这一份。可见性口径按
+//!   §4.3 **写死**：菜单项与命令面板候选 `when=false` → **隐藏**（不占位）；工具栏按钮
+//!   `when=false` → **灰显禁用**（占位、不可点，避免布局跳动）。没有 `when` 字段 → 恒可见。
 //! - **启用/禁用热更新**（第二阶段）：「插件」菜单 →「已安装插件」子菜单每个插件一行勾选；
 //!   切换立即生效（菜单/命令面板按新状态重算），若当前插件主题属于被禁用插件 → 立即回退
 //!   内置亮色并写回 `ui.conf`；禁用名单持久化成 `plugins_disabled=id1,id2`（空则不写）。
@@ -862,12 +863,37 @@ impl MatiaApp {
     ///
     /// 返回借用（`&PluginCommand`），由调用方在本帧内用掉；不 clone 命令数据。
     /// **只用启用插件**：禁用即从命令面板候选里移除（§3.4，热更新第二阶段的验收点）。
+    ///
+    /// **命令级 `when` 过滤（R-28 收口，plugin-ui-extension §4.3 括号语义）**：命令自身
+    /// `when` 求值为 `false` → **隐藏**（不进候选，面板/快捷键都不可达；与菜单项同一"隐藏"
+    /// 口径，区别于工具栏的"灰显禁用"）。求值走 presenter 的唯一入口
+    /// [`PluginCommandTable::visible_commands`]（内部复用 `when_visible`/`eval_when`）。
+    ///
+    /// **上下文与插件菜单/工具栏同一份**：统一由 [`MatiaApp::plugin_when_context`] 从当前
+    /// app 状态装配（光标所在块 kind / 文档里存在的 kind 集 / 当前导出格式），命令面板
+    /// **不新造**第二套真值来源。上下文**按需装配**：启用插件的命令表里一个 `when` 都没有
+    /// 时走零扫描路径（不遍历文档树），与菜单/工具栏的懒装配口径相同。
     fn palette_commands(&self) -> Vec<&PluginCommand> {
-        let mut commands = Vec::new();
-        for bundle in self.enabled_bundles() {
-            commands.extend(bundle.commands.commands().iter());
+        let bundles = self.enabled_bundles();
+        let has_when = bundles.iter().any(|bundle| {
+            bundle
+                .commands
+                .commands()
+                .iter()
+                .any(|command| command.when.is_some())
+        });
+        if !has_when {
+            return bundles
+                .iter()
+                .flat_map(|bundle| bundle.commands.commands().iter())
+                .collect();
         }
-        commands
+        let context = self.plugin_when_context();
+        let when_context = context.as_when_context();
+        bundles
+            .iter()
+            .flat_map(|bundle| bundle.commands.visible_commands(&when_context))
+            .collect()
     }
 
     // --------------------------------------------------- 插件菜单 / 启用禁用（T-V2 第二阶段）
@@ -893,8 +919,9 @@ impl MatiaApp {
     /// **`when` 过滤（§2.2/§4.3，R-28③）**：`when` 求值为 `false` 的菜单项**不出现**在
     /// 返回清单里——`plugin_menu_items` 因此不画它、不占位，点击也不可达（"隐藏"口径；
     /// 与工具栏的"灰显禁用"不同：§4.3 对菜单项写死的就是隐藏，让菜单里只剩当前真正
-    /// 可用的动作；命令面板列的是**命令表**条目（命令自身的 `when`，另接），不是菜单项，
-    /// 所以本批不按菜单项 `when` 去裁剪面板候选）。
+    /// 可用的动作）。命令面板列的是**命令表**条目（命令自身的 `when`）：同一个
+    /// [`MatiaApp::plugin_when_context`] 上下文，由 [`MatiaApp::palette_commands`] 按
+    /// [`PluginCommandTable::visible_commands`] 过滤（R-28 收口，隐藏口径与菜单一致）。
     /// 求值上下文**按需装配**：只有当启用插件里真有 `when` 时才扫描一次文档树
     /// （无 `when` 的插件目录/无插件场景 = 与旧版逐字节相同的零开销路径）。
     fn plugin_menu_entries_for(&self, target: HostMenu) -> Vec<PluginMenuEntry> {
@@ -5122,6 +5149,290 @@ toolbar = "ui/toolbar.json"
             "when 上下文装配耗时：{:?}/次（a10 样张 {} 节点）",
             started.elapsed() / rounds,
             app.engine().doc().tree.nodes.len()
+        );
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    // ───────────────────── R-28 收口：命令面板按命令级 `when` 过滤（§4.3 括号语义） ─────────────────────
+
+    /// 命令面板按**命令级** `when` 过滤（R-28 收口）：夹具插件 3 条命令——一条无 `when`
+    /// （负控制：恒在）、两条互补单谓词（`selection.kind == Heading` / `Paragraph`）。
+    ///
+    /// 判据是**候选内容等式**（命令 id 逐条相等，不是只数条数）：
+    /// - 初始上下文（a10 首块 = `Heading`）→ 面板只剩 `always` + `heading_only`；
+    /// - 切上下文（真实事件链：点画布 + Ctrl/Cmd+End 把插入点移到末块 `Paragraph`）→
+    ///   面板只剩 `always` + `paragraph_only`，同一份 `when` 的可见集整体翻面；
+    /// - 隐藏项**不可达**：搜它的 id 没有任何候选，执行返回 `None`（不静默成功）；
+    /// - 插件菜单与命令面板在两种上下文下都给出**同一组**可见命令 → 证明两份 UI 落点
+    ///   用的是同一个 [`MatiaApp::plugin_when_context`] 装配（不是第二套真值来源）。
+    #[test]
+    fn test_palette_filters_plugin_commands_by_when() {
+        use crate::plugins::test_fixtures::PluginFixture;
+
+        let plugin_id = "com.example.palwhen";
+        let fixture = PluginFixture::new("palette-when");
+        fixture.write(
+            "palwhen/plugin.toml",
+            r#"[plugin]
+id = "com.example.palwhen"
+name = "面板上下文插件"
+version = "1.0.0"
+plugin_spec_version = 1
+api_version = "1.0"
+runtime = "python"
+entry = "main.py"
+permissions = ["doc.read", "ui.menu"]
+
+[[commands]]
+name = "always"
+title = { "zh-Hans" = "始终可见", "en" = "Always" }
+group = "exercise"
+
+[[commands]]
+name = "heading_only"
+title = { "zh-Hans" = "标题专用", "en" = "Heading only" }
+group = "exercise"
+when = "selection.kind == \"Heading\""
+
+[[commands]]
+name = "paragraph_only"
+title = { "zh-Hans" = "段落专用", "en" = "Paragraph only" }
+group = "exercise"
+when = "selection.kind == \"Paragraph\""
+
+[ui]
+menus = "ui/menus.json"
+"#,
+        );
+        fixture.write(
+            "palwhen/ui/menus.json",
+            r#"{ "schema": "matia.ui/1", "menus": [
+  { "id": "plugin.com.example.palwhen.menu.always", "title": { "zh-Hans": "始终可见", "en": "Always" }, "command": "plugin.com.example.palwhen.always", "slot": "tools", "order": 0 },
+  { "id": "plugin.com.example.palwhen.menu.heading", "title": { "zh-Hans": "标题专用", "en": "Heading only" }, "command": "plugin.com.example.palwhen.heading_only", "slot": "tools", "order": 10, "when": "selection.kind == \"Heading\"" },
+  { "id": "plugin.com.example.palwhen.menu.paragraph", "title": { "zh-Hans": "段落专用", "en": "Paragraph only" }, "command": "plugin.com.example.palwhen.paragraph_only", "slot": "tools", "order": 20, "when": "selection.kind == \"Paragraph\"" }
+] }"#,
+        );
+        let Some((mut app, ctx, mut painter)) = open_sample_at(Some(fixture.root())) else {
+            return;
+        };
+        let conf = test_conf_path("palette-when");
+        reset_ui(&mut app, &conf);
+
+        let command = |name: &str| format!("plugin.{plugin_id}.{name}");
+        // 面板候选里的插件命令 id（内容等式用）：查询串命中本插件全部命令 id。
+        let palette_ids = |app: &MatiaApp| -> Vec<String> {
+            let plugin_commands = app.palette_commands();
+            palette::filter_commands(&command(""), app.lang, &plugin_commands)
+                .iter()
+                .map(|candidate| candidate.id().to_string())
+                .collect()
+        };
+        // 插件菜单的可见命令 id（同一上下文下应与面板候选逐条相等）。
+        let menu_commands = |app: &MatiaApp| -> Vec<String> {
+            app.plugin_menu_entries()
+                .iter()
+                .map(|entry| entry.command.clone())
+                .collect()
+        };
+
+        // ① 初始上下文（插入点在 a10 首块 = Heading）：
+        //    无 when 恒在（负控制）+ Heading 谓词真实 → 只剩这两条；Paragraph 谓词假 → 隐藏。
+        assert_eq!(
+            palette_ids(&app),
+            vec![command("always"), command("heading_only")],
+            "命令面板候选必须只含 when 求值为 true 的插件命令（§4.3 隐藏口径）"
+        );
+        assert_eq!(
+            palette_ids(&app),
+            menu_commands(&app),
+            "插件菜单与命令面板必须使用同一份 when 上下文（两种上下文都不许漂移）"
+        );
+
+        // ② 切上下文：真实画布事件链（点画布拿焦点 + Ctrl/Cmd+End 到文档末尾 = Paragraph）。
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        let pos = egui::pos2(640.0, 400.0);
+        for pressed in [true, false] {
+            run_frame(
+                &ctx,
+                &mut app,
+                &mut painter,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![key_event(egui::Key::End, egui::Modifiers::COMMAND)],
+        );
+
+        // ③ 同一份 when / 不同上下文 → 可见集整体翻面；无 when 的负控制仍在。
+        assert_eq!(
+            palette_ids(&app),
+            vec![command("always"), command("paragraph_only")],
+            "光标移到 Paragraph 后命令面板候选必须变化（heading 隐藏、paragraph 出现）"
+        );
+        assert_eq!(
+            palette_ids(&app),
+            menu_commands(&app),
+            "上下文切换后插件菜单与命令面板仍必须逐条相等（同一装配）"
+        );
+
+        // ④ 隐藏项不可达：搜已隐藏命令的 id 没有任何候选，执行返回 None 且面板不关
+        //    （面板列的候选 = 可执行集合，隐藏项不许"搜得到但点不了"）。
+        app.open_command_palette();
+        app.palette.set_query(&command("heading_only"));
+        app.palette.set_selected(0);
+        let hidden_query = command("heading_only");
+        let plugin_commands = app.palette_commands();
+        assert!(
+            palette::filter_commands(&hidden_query, app.lang, &plugin_commands).is_empty(),
+            "when=false 的插件命令不得出现在命令面板候选里（隐藏 = 不可达）"
+        );
+        assert_eq!(
+            app.execute_palette_selected(),
+            None,
+            "没有候选时执行必须返回 None（不静默执行隐藏命令）"
+        );
+        assert!(
+            app.palette.is_open(),
+            "没有可执行候选时不得关面板假装成功（不静默）"
+        );
+        app.palette.close();
+
+        // ⑤ 性能（打印、不设阈值断言避免机器噪声假红）：面板候选构造 = 启用插件命令表
+        //    过滤 + 每帧一次上下文装配（只在存在 when 时发生）。批量实测后打印。
+        let rounds = 200u32;
+        let started = std::time::Instant::now();
+        for _ in 0..rounds {
+            assert_eq!(
+                app.palette_commands().len(),
+                2,
+                "批量过滤期间候选数必须稳定"
+            );
+        }
+        println!(
+            "命令面板 when 过滤耗时：{:?}/次（a10 样张 {} 节点、2 条可见/3 条命令）",
+            started.elapsed() / rounds,
+            app.engine().doc().tree.nodes.len()
+        );
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    /// 命令面板的**内置候选不受插件 when 过滤影响**（内容等式，R-28 收口回归锁）。
+    ///
+    /// 夹具插件的命令全部 `when=false`（a10 上下文里恒假：无 Table、导出目标是 pdf），
+    /// 用来证明：① 插件命令被隐藏时**不会**连带裁掉内置候选；② 内置 230 条注册表 +
+    /// 今天已实现的 2 条保持原样（空输入 = 已实现 2 条 + file 组前 10 条，与 `palette.rs`
+    /// 钉死的序列逐条相等）；③ 隐藏的插件命令按 id / 标题都搜不到。
+    #[test]
+    fn test_palette_keeps_builtin_commands() {
+        use crate::plugins::test_fixtures::PluginFixture;
+
+        let fixture = PluginFixture::new("palette-builtin");
+        fixture.write(
+            "palhidden/plugin.toml",
+            r#"[plugin]
+id = "com.example.palhidden"
+name = "隐藏命令插件"
+version = "1.0.0"
+plugin_spec_version = 1
+api_version = "1.0"
+runtime = "python"
+entry = "main.py"
+permissions = ["doc.read"]
+
+[[commands]]
+name = "table_only"
+title = { "zh-Hans" = "隐藏插件命令", "en" = "Hidden plugin command" }
+group = "exercise"
+when = "doc.has_kind(\"Table\")"
+
+[[commands]]
+name = "html_only"
+title = { "zh-Hans" = "隐藏导出命令", "en" = "Hidden export command" }
+group = "exercise"
+when = "export.format == \"html\""
+"#,
+        );
+        let Some((mut app, _ctx, _painter)) = open_sample_at(Some(fixture.root())) else {
+            return;
+        };
+        let conf = test_conf_path("palette-builtin");
+        reset_ui(&mut app, &conf);
+
+        // ① 插件命令全部隐藏（候选里只剩内置命令）。
+        let plugin_commands = app.palette_commands();
+        assert!(
+            plugin_commands.is_empty(),
+            "when=false 的插件命令必须全部被隐藏，实得 {} 条",
+            plugin_commands.len()
+        );
+
+        let builtin_ids = |query: &str| -> Vec<String> {
+            palette::filter_commands(query, app.lang, &plugin_commands)
+                .iter()
+                .map(|candidate| candidate.id().to_string())
+                .collect()
+        };
+        // ② 空输入 = 已实现 2 条 + registry 前 10 条（与 palette.rs 的钉死序列逐条相等）。
+        assert_eq!(
+            builtin_ids(""),
+            vec![
+                "file.open",
+                "file.export.pdf",
+                "file.cmd00",
+                "file.cmd01",
+                "file.cmd02",
+                "file.cmd03",
+                "file.cmd04",
+                "file.cmd05",
+                "file.cmd06",
+                "file.cmd07",
+                "file.cmd08",
+                "file.cmd09",
+            ],
+            "插件 when 过滤不得改变内置候选序列（已实现 2 条 + file 组前 10 条）"
+        );
+        // ③ 230 条内置注册表与已实现 2 条本身不受影响。
+        assert_eq!(
+            registry().len(),
+            matia_presenter::commands::COMMAND_COUNT,
+            "内置命令表条数必须仍等于钉死的 COMMAND_COUNT"
+        );
+        assert_eq!(
+            matia_presenter::commands::COMMAND_COUNT,
+            230,
+            "内置命令总数被 ADR-0006 钉死为 230"
+        );
+        assert_eq!(
+            palette::IMPLEMENTED_COMMANDS.len(),
+            2,
+            "今天已实现的命令必须仍是 2 条（file.open / file.export.pdf）"
+        );
+        assert_eq!(
+            builtin_ids("导出"),
+            vec!["file.export.pdf"],
+            "标题过滤结果不得受插件 when 影响"
+        );
+        assert_eq!(
+            builtin_ids("file.open"),
+            vec!["file.open"],
+            "id 过滤结果不得受插件 when 影响"
+        );
+        // ④ 隐藏的插件命令按 id / 标题都搜不到（不在候选里 = 不可达）。
+        assert!(
+            builtin_ids("palhidden").is_empty(),
+            "隐藏插件命令的 id 不得出现在面板候选里"
+        );
+        assert!(
+            builtin_ids("隐藏插件命令").is_empty(),
+            "隐藏插件命令的标题不得出现在面板候选里"
         );
         let _ = std::fs::remove_file(&conf);
     }
