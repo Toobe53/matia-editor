@@ -1,6 +1,7 @@
 test_activity_bar_buttons_dispatch	docs/verify/ui.verify.md
 test_app_ime_commit_roundtrip_headless	docs/verify/edit.verify.md
 test_arrow_up_down_keep_column	docs/verify/edit.verify.md
+test_atomic_save_failure_keeps_original	docs/verify/save.verify.md
 test_backspace_deletes_char_or_selection	docs/verify/edit.verify.md
 test_block_carries_vertical_metrics	docs/verify/typeset.verify.md
 test_block_text_channel_is_source_text	docs/verify/render.verify.md
@@ -91,6 +92,8 @@ test_e2e_three_outputs_share_one_layout	docs/verify/cli.verify.md
 test_edit_frame_falls_back_on_page_change	docs/verify/edit.verify.md
 test_edit_frame_uses_partial_texture_update	docs/verify/edit.verify.md
 test_emergency_breaks_never_empty	docs/verify/render.verify.md
+test_empty_caption_fallback_label_is_unique	docs/verify/figure.verify.md
+test_empty_figure_caption_does_not_duplicate_image	docs/verify/figure.verify.md
 test_error_category_keys	docs/verify/verify.verify.md
 test_error_codes_are_stable_and_unique	docs/verify/verify.verify.md
 test_error_display_contains_code	docs/verify/verify.verify.md
@@ -213,6 +216,7 @@ test_no_image_document_unchanged	docs/verify/image.verify.md
 test_no_table_document_has_no_rules	docs/verify/table.verify.md
 test_no_title_even_page_has_no_header	docs/verify/headers.verify.md
 test_node_limit_boundary	docs/verify/limits.verify.md
+test_nonempty_caption_document_unchanged	docs/verify/figure.verify.md
 test_note_area_height_within_limit	docs/verify/notes.verify.md
 test_note_separator_four_outputs_rendered	docs/verify/notes.verify.md
 test_note_separator_geometry	docs/verify/notes.verify.md
@@ -362,6 +366,11 @@ test_rule_items_do_not_change_text_layer	docs/verify/render.verify.md
 test_rule_outside_content_box_does_not_panic	docs/verify/render.verify.md
 test_run_split_mixed	docs/verify/font.verify.md
 test_sample_layout_identical_to_pre_change	docs/verify/typeset.verify.md
+test_save_clears_dirty_and_reopens_identical	docs/verify/save.verify.md
+test_save_failure_keeps_dirty_and_original	docs/verify/save.verify.md
+test_save_roundtrip_a10	docs/verify/save.verify.md
+test_save_roundtrip_with_resources	docs/verify/save.verify.md
+test_saved_container_readable	docs/verify/save.verify.md
 test_selection_rects_cover_exactly	docs/verify/edit.verify.md
 test_selection_rects_spans_two_pages	docs/verify/edit.verify.md
 test_selection_spans_two_pages	docs/verify/edit.verify.md
@@ -374,6 +383,7 @@ test_slide_one_block_per_page	docs/verify/line.verify.md
 test_slide_preset_sizes	docs/verify/line.verify.md
 test_split_at_two_lines_is_allowed_control	docs/verify/page.verify.md
 test_stack_blocks_forwards_to_stack_items	docs/verify/typeset.verify.md
+test_supported_document_has_no_unsupported_diagnostic	docs/verify/diagnostics.verify.md
 test_table_caption_above_table	docs/verify/table.verify.md
 test_table_caption_exported_in_four_outputs	docs/verify/render.verify.md
 test_table_caption_not_duplicated	docs/verify/table.verify.md
@@ -432,6 +442,8 @@ test_undo_patch_roundtrip_is_exact	docs/verify/verify.verify.md
 test_undo_stack_ai_separate	docs/verify/presenter.verify.md
 test_undo_stack_budget_evicts_oldest	docs/verify/verify.verify.md
 test_unreferenced_resource_does_not_change_pdf_bytes	docs/verify/figure.verify.md
+test_unsupported_node_diagnostic_counts_merge	docs/verify/diagnostics.verify.md
+test_unsupported_node_kinds_are_reported	docs/verify/diagnostics.verify.md
 test_verify_citation_ids_ascending_passes	docs/verify/verify.verify.md
 test_verify_citation_ids_keep_first_occurrence_order	docs/verify/verify.verify.md
 test_verify_rule_heading_style	docs/verify/verify.verify.md

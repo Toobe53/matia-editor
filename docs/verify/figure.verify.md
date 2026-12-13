@@ -18,3 +18,8 @@
 ## 图目录（FigureList，`9d31f9a`）
 - [ ] 图目录条目 == Figure/题注，逐条 `(label, caption, page_label)` 内容等式；块文本逐条相等；负控制：删一条题注 → 条目少一条（test_figure_list_matches_figures_and_pages）
 - [ ] 图目录页码与 `PageItem::Image` 所在页一致；两 pass 收敛（1..=5 轮、converged）；无 Figure 文档不产块（test_figure_list_entries_match_figures_and_pages）
+
+## 空题注 bug 修复（R-45①，`f404f6c`）
+- [ ] 空 FigureCaption 不得让同一张图排两次：最小复现文档 `PageItem::Image` 恰好 1 条、题注几何正确、块 id 无重复（test_empty_figure_caption_does_not_duplicate_image）
+- [ ] 兜底题注块 id 与正文块 id 不撞车：正文 id 连续 0..text_total-1、兜底 id==text_total、标签 `图 章-序`（test_empty_caption_fallback_label_is_unique）
+- [ ] 负控制：非空题注文档图片数/rect/文本/题注 id 与改前逐字段相同（test_nonempty_caption_document_unchanged）

@@ -209,6 +209,11 @@ grep -rn 'test_contract_block_height_and_page_fields' crates/        # → 0 命
 | **T-088**（R-43②） | 含图文档落页增量（Figure 组页级增量、图目录安全阀、增量==全量） | `layout/stack.rs`（W-EX）· `edit/layout_cache.rs`（W-EX）· 新 `tests/figure_incremental.rs` | R-43 | 4 | 增量==全量；`rebuilt_pages<总数`；B1 不退化 | — | **已完成（`5685e4a`，经 `5685e4a` 进 main）** |
 | **T-089**（R-41 后续） | 表题/图目录四端导出 e2e（只新增测试） | 新 `tests/caption_list_export.rs` | R-41 | 3 | 四端内容等式 + 负控制 | — | **已完成（`619a304`，经 `8cfaf3c` 进 main）** |
 | **T-090**（R-38 残留） | `read_entries` 聚合解码上限 512MiB（解压前预检+解码后复核）+ 边界测试 | `container.rs` · 新 `tests/read_entries_limits.rs` | R-38 | 4 | 超限 None/边界 Ok/单条语义不变 | — | **已完成（`7f44beb`，经 `ae08a42` 进 main）** |
+| **T-091**（V-5） | 保存闭环：`.mta` 写回（容器编码+原子写盘）+ CLI save + 桌面 file.save/脏状态 | `container.rs`（W-EX）· `mtafile.rs`（新）· `cli/main.rs`（W-EX）· `desktop/{app,engine,mtafile}.rs` · 新 `save_roundtrip.rs`/`e2e_save.rs` | V-5 | 10 | `cargo test -p matia-core --test save_roundtrip` + CLI e2e + 桌面 headless；原子失败原文件不变 | — | **已完成（`449e237`，经 `01c674a` 进 main）** |
+| **T-092**（R-45①/V-6） | 空题注重复排图修复 + 不支持节点诊断（core 侧） | `layout.rs`（W-EX）· `layout/build.rs` · 新 `figure_caption_empty.rs`/`unsupported_nodes.rs` | R-45/R-48 | 6 | 最小复现 images==1；逐 kind 诊断内容等式；样张不变 | — | **已完成（`f404f6c`，经 `1c0ef05` 进 main）** |
+| **T-093**（R-49） | CI 信任链：字体 preflight/LFS + G8 真实 bench + fuzz 真目标 | `tools/font-preflight.sh`（+负控制）· `.github/workflows/*` · `fuzz/` · `tools/fuzz-smoke.sh` | R-49 | 5 | preflight+负控制绿；G8 实测数字；fuzz 目标可编译 | — | **已完成（`a96ab1d` 等 5 提交，经 `4945a46` 进 main）**；真实 runner 首跑待验 |
+| **T-094**（流程） | 门禁三档落地：`make fast`/`make land`、worker 默认 fast、AGENTS 必读三行、指南入库 | `Makefile` · `scripts/worker.sh` · `AGENTS.md` · `docs/dev/ai-velocity-guide.md` | — | 1 | `make fast` <60s；收据带 tier | — | **已完成（`4cb2fb1` 进 main）** |
+
 
 
 

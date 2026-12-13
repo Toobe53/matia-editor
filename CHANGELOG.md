@@ -5,6 +5,30 @@
 ## [Unreleased]
 
 ### Added
+- **V-5 保存闭环（P0，2026-12-13）**：`.mta` 写回打通——core 容器编码器（STORE，确定性；读兼容性不变）+
+  `mtafile::save_book`（canonical 重序列化、manifest/资源/未知条目逐字节透传）+ **原子写盘**
+  （同目录临时文件→fsync→rename→父目录 fsync；失败原文件不变、无 tmp 残留）；CLI `matia save`；
+  桌面 `Ctrl/Cmd+S` 保存/另存 + 脏状态（标题星号/状态栏）+ 保存失败保留脏状态。
+  证据：`save_roundtrip.rs` 4 条（a10 往返 canonical/manifest 逐字节、资源透传、原子失败、CRC 可读）+
+  CLI `e2e_save.rs` 4 条 + 桌面 2 条（编辑→保存→重开一致、失败不破坏原文件）。**v1 编辑闭环成立**。
+  已知残留：自动保存/崩溃恢复、命令面板 file.save、原生 save-as 对话框、content.json 与 canonical 一致性、
+  保存时双份内存（R-50）；core 首次出现生产 IO 与"lib 只做计算"口径偏差待 ADR。
+- **修空 FigureCaption 重复排图真 bug + V-6 不支持节点诊断（2026-12-13）**：空题注不再造成文本 id 空洞
+  （`text_id` 只在题注块真实产出时前进），同一张图不再被排两次；新增
+  `LayoutDiagnostic::UnsupportedNode{kind,count}`（MT-2005）——布局丢弃的节点类型逐 kind 计数上报
+  （同类合并、首次出现排序），禁静默丢弃。证据：`figure_caption_empty.rs` 3 条（最小复现 images==1/
+  id 唯一/负控制）+ `unsupported_nodes.rs` 3 条（逐 kind 内容等式/合并/负控制）；默认样张字节不变。
+  已知残留：桌面缓存默认路径的展示（R-48）、CLI 文案已能打印 MT-2005。
+- **CI 信任链加固（R-49，2026-12-13）**：字体 LFS/preflight（`tools/font-preflight.sh` + 六步负控制；
+  存在/大小/SFNT/sha256 对账）、workflow 加 `lfs: true` 或 preflight 失败即红、G8 从手写数字改为真实
+  `tools/gate-perf.sh`（阈值只来自 budget.rs/D-20，本地实测 4/7ms 通过、并发时实测 99/148 必红）、
+  fuzz 真目标 `mta_parse`/`font_parse`（独立 cargo-fuzz 工程，不入 workspace）+ `tools/fuzz-smoke.sh`
+  （缺 nightly 打 SKIP 不假绿，带 `--self-test`）。**未本地验证**：真实 GitHub runner LFS/G8、nightly fuzz
+  （R-51）。
+- **开发流程升级（ai-velocity-guide，2026-12-13）**：门禁三档 `make fast`(<60s)/`make land`(<5min)/
+  `make gates`(全 22 步，每批一次)；`worker.sh gate` 默认 tier=fast（`--land/--full` 可选，收据带 tier）；
+  AGENTS.md 顶部加必读三行；CHANGELOG/verify/manifest/报告由 integrator 单写者每批改一次；
+  外部审查报告收录 `progress/外部审查-2026-12-13/`。
 - **R-43② 含图文档落页增量（2026-12-13）**：`stack::materialize_incremental` 为 Figure 组实现页级增量
   落页（图组原子：图 rect+题注行；图目录标签走"图是否换页/题注是否变"安全阀），含图文档改 1 字从
   "整篇落页"变为"只重画脏页"（release 2.75ms→120µs，约 23×；debug 63.7→1.6ms），且增量结果 ==
