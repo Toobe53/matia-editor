@@ -2,6 +2,7 @@ test_activity_bar_buttons_dispatch	docs/verify/ui.verify.md
 test_app_ime_commit_roundtrip_headless	docs/verify/edit.verify.md
 test_arrow_up_down_keep_column	docs/verify/edit.verify.md
 test_atomic_save_failure_keeps_original	docs/verify/save.verify.md
+test_autosave_after_edit_interval	docs/verify/save.verify.md
 test_backspace_deletes_char_or_selection	docs/verify/edit.verify.md
 test_block_carries_vertical_metrics	docs/verify/typeset.verify.md
 test_block_text_channel_is_source_text	docs/verify/render.verify.md
@@ -53,6 +54,7 @@ test_contract_page_point	docs/verify/doc.verify.md
 test_contract_page_setup_fields	docs/verify/doc.verify.md
 test_control_whitespace_free_layout_unchanged	docs/verify/line.verify.md
 test_copy_selection_writes_clipboard	docs/verify/edit.verify.md
+test_crash_recovery_restores_unsaved_changes	docs/verify/save.verify.md
 test_crossref_has_no_dangling_targets	docs/verify/verify.verify.md
 test_crossref_text_tracks_renumbering	docs/verify/verify.verify.md
 test_cut_removes_and_copies	docs/verify/edit.verify.md
@@ -240,6 +242,7 @@ test_page_number_label_matches_page	docs/verify/page.verify.md
 test_page_occupancy_fits_measure	docs/verify/typeset.verify.md
 test_page_point_follows_contract	docs/verify/line.verify.md
 test_paginate_deterministic	docs/verify/page.verify.md
+test_palette_executes_file_save	docs/verify/save.verify.md
 test_palette_filters_plugin_commands_by_when	docs/verify/plugin.verify.md
 test_palette_keeps_builtin_commands	docs/verify/plugin.verify.md
 test_partial_repaint_equals_full_repaint	docs/verify/edit.verify.md
@@ -368,6 +371,7 @@ test_run_split_mixed	docs/verify/font.verify.md
 test_sample_layout_identical_to_pre_change	docs/verify/typeset.verify.md
 test_save_clears_dirty_and_reopens_identical	docs/verify/save.verify.md
 test_save_failure_keeps_dirty_and_original	docs/verify/save.verify.md
+test_save_removes_stale_content_json_or_keeps_consistent	docs/verify/save.verify.md
 test_save_roundtrip_a10	docs/verify/save.verify.md
 test_save_roundtrip_with_resources	docs/verify/save.verify.md
 test_saved_container_readable	docs/verify/save.verify.md

@@ -213,6 +213,10 @@ grep -rn 'test_contract_block_height_and_page_fields' crates/        # → 0 命
 | **T-092**（R-45①/V-6） | 空题注重复排图修复 + 不支持节点诊断（core 侧） | `layout.rs`（W-EX）· `layout/build.rs` · 新 `figure_caption_empty.rs`/`unsupported_nodes.rs` | R-45/R-48 | 6 | 最小复现 images==1；逐 kind 诊断内容等式；样张不变 | — | **已完成（`f404f6c`，经 `1c0ef05` 进 main）** |
 | **T-093**（R-49） | CI 信任链：字体 preflight/LFS + G8 真实 bench + fuzz 真目标 | `tools/font-preflight.sh`（+负控制）· `.github/workflows/*` · `fuzz/` · `tools/fuzz-smoke.sh` | R-49 | 5 | preflight+负控制绿；G8 实测数字；fuzz 目标可编译 | — | **已完成（`a96ab1d` 等 5 提交，经 `4945a46` 进 main）**；真实 runner 首跑待验 |
 | **T-094**（流程） | 门禁三档落地：`make fast`/`make land`、worker 默认 fast、AGENTS 必读三行、指南入库 | `Makefile` · `scripts/worker.sh` · `AGENTS.md` · `docs/dev/ai-velocity-guide.md` | — | 1 | `make fast` <60s；收据带 tier | — | **已完成（`4cb2fb1` 进 main）** |
+| **T-095**（R-50 收尾） | 自动保存 30s + 崩溃恢复 journal + 命令面板 file.save + content.json 一致性 | `desktop/{app,engine}.rs` · `palette.rs`（批准例外）· `core/mtafile.rs` | R-50 | 4 | desktop 3 条 + core 1 条；29s/30s 注入时钟；journal canonical 逐字节 | — | **已完成（`8dd303f`，经 `e46a00a` 进 main）** |
+| **T-096**（R-52①） | layout.rs → layout/ 目录模块（纯移动，零行为变化） | `layout.rs` → `layout/{mod,blocks,items,slides,coords}.rs` · `tools/api-surface.txt`（批准例外） | R-52 | 1 | 三形状 sha 不变；98.8% 逐行相同；pub 路径不变 | — | **第一步完成（`f37dabe`，经 `56d8beb` 进 main）**；mod.rs 余 3376 行待拆（R-53） |
+| **T-097**（R-52②+流程） | G5 清单门缓存 + 六步负控制 + gates 23 步 + 独立 verifier 首次执行 | `tools/check-verify-list.sh` · 新 `g5-cache-negative.sh` · `Makefile` | R-52 | 2 | warm<5s；负控制六步；verifier 独立 PASS | — | **已完成（`fb09438` + `aeb6359` 进 main）** |
+
 
 
 

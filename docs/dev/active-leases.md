@@ -39,9 +39,9 @@
 | treadlimit | `crates/matia-core/src/container.rs` | 2026-12-13T22:50+08:00 | — | 聚合上限 | **done**（7f44beb，经 ae08a42 进 main） |
 | tsave | `container.rs` · `cli/main.rs` · `desktop/{app,engine,mtafile}.rs` | 2026-12-13T23:40+08:00 | — | V-5 保存闭环 | **done**（449e237，经 01c674a 进 main） |
 | tbugcap | `crates/matia-core/src/layout.rs` | 2026-12-13T23:40+08:00 | — | R-45①/V-6 | **done**（f404f6c，经 1c0ef05 进 main） |
-| tsaverest | `crates/matia-desktop/src/{app,engine}.rs` | 2026-12-14T00:40+08:00 | 2026-12-14T03:00+08:00 | R-50 | **open** |
-| tsplit | `crates/matia-core/src/layout.rs` → `layout/`（纯移动） | 2026-12-14T00:40+08:00 | 2026-12-14T03:00+08:00 | R-52① | **open** |
-| tg5cache | `tools/check-verify-list.sh` | 2026-12-14T00:40+08:00 | 2026-12-14T02:30+08:00 | R-52② | **open** |
+| tsaverest | `desktop/{app,engine}.rs` + 批准例外 `palette.rs`（3 处）、`core/mtafile.rs`、`tools/api-surface.txt`(+7) | 2026-12-14T00:40+08:00 | — | R-50 | **done**（8dd303f，经 e46a00a 进 main；例外经 integrator 批准） |
+| tsplit | `layout.rs` → `layout/`（纯移动）+ 批准例外 `tools/api-surface.txt`（路径迁移 55 行） | 2026-12-14T00:40+08:00 | — | R-52① | **done**（f37dabe，经 56d8beb 进 main；MATIA_ALLOW_MIXED 批准） |
+| tg5cache | `tools/check-verify-list.sh` + 新 `tools/fixtures/g5-cache-negative.sh` | 2026-12-14T00:40+08:00 | — | R-52② | **done**（fb09438，经 7cef50e 进 main） |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |

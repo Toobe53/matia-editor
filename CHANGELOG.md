@@ -5,6 +5,28 @@
 ## [Unreleased]
 
 ### Added
+- **R-50 保存收尾（2026-12-14）**：自动保存（30s 注入时钟可测；仅脏时写、失败保留脏）、崩溃恢复
+  （journal = 完整 `.mta` 容器、原子写；编辑后落盘，正常保存清理；重开检测可恢复、恢复失败/损坏不破坏
+  原文件）、命令面板 `file.save`/`file.save_as` 接线（palette 最小 3 处 + app 执行链，内存文档引导另存）、
+  `content.json` 一致性（过期删除 + SaveReport 诊断，不静默保留）。证据：desktop 3 条 + core mtafile 1 条
+  （29s 不触发/30s 触发、journal canonical 逐字节、面板清脏、content.json 保留/删除内容等式）。
+  已知残留：journal 无 debounce（每次编辑同步 fsync）、`file.save_as` 缺 i18n 键、GUI 手工验收未做、
+  内存文档不写 journal（R-50 残项）。
+- **layout.rs 拆 `layout/` 目录模块（纯移动，R-52① 第一步，2026-12-14）**：3892 行 `layout.rs` →
+  `layout/{mod,blocks,items,slides,coords}.rs`（**零行为变化**：非空行 98.8% 逐行相同、55 行纯公开面
+  路径迁移；`pub use` 门面保持原路径全部可用）；**样张三形态 sha 逐字节不变**（PDF/SVG/HTML）。
+  证据：core lib 154 passed、props_channel/figure/note_separator/layout_options 全绿、`sample.sh` 三 sha
+  与基线相等、R8 新增 0 / 陈旧 1（既有 page_empty）。剩余：mod.rs 仍 3376 行，下一步拆
+  `layout/{paragraphs,furniture,flow}.rs` 后才能把 W-EX 粒度切到子模块（R-53）。
+- **G5 清单门缓存（R-52②，2026-12-14）**：`tools/check-verify-list.sh` 加缓存（键含 docs/verify +
+  verify-manifest.lock + Cargo.lock/toolchain/全部 Cargo.toml/.cargo + **全部测试源码内容**；
+  命中跳过 `cargo test --list`、损坏回退重算、`MATIA_G5_NO_CACHE=1` 禁用）。实测：cold（fresh target）
+  72s → **warm 0.25–0.28s**；`tools/fixtures/g5-cache-negative.sh` 六步负控制（注入假名必红点名、
+  坏缓存不假绿、源码变化必失效、禁用不读不写）；已接 `make gates` 第 23 步。
+- **流程：独立 verifier 首次执行（2026-12-14）**：批次 23 由只读 verifier 独立验收（不实现者自己判绿）：
+  `make land` 147.46s 全绿（92 test binary / 938 passed）、三项候选逐条 PASS（含 29s/30s 时钟、纯移动
+  98.8% 逐行、G5 独立造假必红），并标注租约登记欠账（palette.rs/mtafile.rs/api-surface 例外）与
+  kill-9 为 `drop(app)` 模拟。全门 23 步一次 exit 0。
 - **V-5 保存闭环（P0，2026-12-13）**：`.mta` 写回打通——core 容器编码器（STORE，确定性；读兼容性不变）+
   `mtafile::save_book`（canonical 重序列化、manifest/资源/未知条目逐字节透传）+ **原子写盘**
   （同目录临时文件→fsync→rename→父目录 fsync；失败原文件不变、无 tmp 残留）；CLI `matia save`；
