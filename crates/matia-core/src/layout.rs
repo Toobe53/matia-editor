@@ -2172,8 +2172,35 @@ pub(crate) fn flows_styled(
     setup: &PageSetup,
     font: &FontRef<'_>,
 ) -> (Vec<build::Flow>, Vec<BlockStyle>, Vec<String>) {
+    let (flows, styles, notes, _diagnostics) = flows_styled_with_resources(tree, setup, font, None);
+    (flows, styles, notes)
+}
+
+/// [`flows_styled`] 的**资源表版**（R-41③ 的编辑层增量缓存入口）。
+///
+/// 与 [`layout_with_resources`] / [`layout_with_options`] 是**同一条**建流链（同一
+/// [`flows_styled_with_numbering`]）：`resources = None` 时与 [`flows_styled`] 逐项相同，
+/// `Some(表)` 时才可能产 [`build::Flow::Figure`]。额外把**最终那份流**的布局诊断
+/// （编号/交叉引用 + 图资源）一起交出——缓存要在不重排的前提下给出与
+/// [`layout_with_options`] 相同的诊断。
+///
+/// 为什么不把 `resources` 直接加进 [`flows_styled`] 的签名：后者是既有 pub(crate) 面，
+/// 带资源的调用点只有编辑层缓存一处；加参数会让所有既有调用点被迫改，违背"纯增量包装"。
+pub(crate) fn flows_styled_with_resources(
+    tree: &Tree,
+    setup: &PageSetup,
+    font: &FontRef<'_>,
+    resources: Option<&BTreeMap<String, DecodedImage>>,
+) -> (
+    Vec<build::Flow>,
+    Vec<BlockStyle>,
+    Vec<String>,
+    Vec<LayoutDiagnostic>,
+) {
     let num = numbering(tree);
-    flows_styled_with_numbering(tree, setup, font, Some(&num), None).0
+    let ((flows, styles, notes), _report, diagnostics) =
+        flows_styled_with_numbering(tree, setup, font, Some(&num), resources);
+    (flows, styles, notes, diagnostics)
 }
 
 /// 文档里的脚注输入（T-016）：注文文本 + 每个正文块里的引用。
@@ -2952,6 +2979,22 @@ fn attach_furniture(
             _ => None,
         })
         .collect();
+    attach_furniture_with_toc_ids(res, &toc_ids, font, setup, opts);
+}
+
+/// [`attach_furniture`] 的实体（R-41③ 的编辑层增量缓存入口）：目录页判据由调用方给
+/// **TOC 生成块的 `BlockId` 集合**，而不是整份建流。
+///
+/// 为什么拆出这个入口：缓存为了判目录页去持有 `flows` 不划算（`flows` 含全文文本，
+/// 等于第二份文档）；TOC 块的 id 在缓存里从建流的 `Flow::Toc` 取一次存成小表即可。
+/// 行为与 [`attach_furniture`] 逐字段相同（同一段实现，前者只是算 `toc_ids` 的包装）。
+pub(crate) fn attach_furniture_with_toc_ids(
+    res: &mut LayoutResult,
+    toc_ids: &HashSet<BlockId>,
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+    opts: &FurnitureOpts<'_>,
+) {
     let margin_offset = furniture_margin_offset(setup.margin);
     let metrics = furniture_metrics(font, setup);
     // 页眉文本在**同一章内逐页重复**（奇数页）：按 (文本, 对齐) 缓存行盒模板，每个不同
