@@ -1474,6 +1474,8 @@ fn materialize(
     }
     MaterializedPages {
         glyph_count,
+        // 搬移版是全量落页：每一页都是本次新落的（R-43② 的增量收益口径见结构体字段）。
+        rebuilt_pages: pages.len(),
         pages,
         page_starts,
         page_glyphs,
@@ -1744,6 +1746,15 @@ pub(crate) struct MaterializedPages {
     pub(crate) page_starts: Vec<usize>,
     /// `pages[i]` 的字形数
     pub(crate) page_glyphs: Vec<usize>,
+    /// R-43②：本次**真正重新落页**的页数（增量落页的收益口径）。
+    ///
+    /// - 全量落页（[`materialize`] / [`materialize_shared`]）：`== pages.len()`；
+    /// - 增量落页（[`materialize_incremental`]）：只算重画区间里的页，**复用**的
+    ///   前缀/后缀旧页不计（它们是从上一轮结果整段搬过来的，没有重新搬行/搬图）。
+    ///
+    /// 缓存层把它作为 [`crate::edit::layout_cache::ReflowStats::rebuilt_pages`] 报出，
+    /// 于是"改 1 字只重画 1 页、含图页复用"是**可观测的收据**而不是注释里的承诺。
+    pub(crate) rebuilt_pages: usize,
 }
 
 /// 把 `items` 里的行**按引用**摊平（本轮只有行盒；非行盒与 `materialize` 同口径跳过）。
@@ -2042,11 +2053,15 @@ fn materialize_copied(
         pages.push(current);
     }
     let glyph_count = per_page_glyphs.iter().copied().sum();
+    // `materialize_copied` 产出的每一页都是**本次新落**的：全量入口的 range 覆盖整份计划，
+    // 增量入口的 range 只覆盖重画区间（复用页由调用方拼接，不经过本函数）。
+    let rebuilt_pages = pages.len();
     MaterializedPages {
         pages,
         glyph_count,
         page_starts: starts,
         page_glyphs: per_page_glyphs,
+        rebuilt_pages,
     }
 }
 
@@ -2103,6 +2118,11 @@ pub(crate) fn materialize_shared(
 
 /// **增量落页**（T-E7 的核心）：只重画"脏块所在页 .. 收敛页"，其余页整段搬旧结果。
 ///
+/// R-43② 起**含图文档也走这里**（旧实现对 [`BuiltItem::Figure`] 一律回退全量）：图组
+/// （图 rect + 题注行）是计划里**连续且同页**的原子单位，而重画区间的两端都是页边界
+/// （见 [`figure_groups_inside_range`] 的前置校验），所以"整页重画 → 图组整组重落、
+/// 页复用 → 图组连同旧 `PageItem::Image` 一起复用"与全量落页逐字段相同。
+///
 /// # 参数
 ///
 /// - `first_changed_plan`：新计划里**第一条可能与旧计划不同**的条目下标（= 第一个脏块的
@@ -2133,20 +2153,15 @@ pub(crate) fn materialize_incremental(
     if !notes.notes.is_empty() {
         return None;
     }
-    // T-017：图在落页阶段要写回 `PageItem::Image`。缓存层今天不接线资源
-    // （`flows_styled` 传 `None`，图节点不进流），真走到这里说明判据漏了——
-    // 回退**全量**落页，不静默丢图。
-    if items
-        .iter()
-        .any(|item| matches!(item, BuiltItem::Figure(_)))
-    {
-        return None;
-    }
+    // R-43②：图在落页阶段要写回 `PageItem::Image`（与全量落页同一个查表，
+    // 见 `materialize_copied` 的 `figures` 参数）——缓存层 R-41③ 起已接线资源表，
+    // 图盒就在 `items` 里，不再回退全量。
     let MaterializedPages {
         pages: mut old_pages,
         page_starts: mut old_starts,
         page_glyphs: mut old_glyphs,
         glyph_count: _,
+        rebuilt_pages: _,
     } = old;
     if old_pages.is_empty()
         || old_pages.len() != old_starts.len()
@@ -2205,6 +2220,12 @@ pub(crate) fn materialize_incremental(
     if rebuild_from >= rebuild_to {
         return None;
     }
+    // R-43②：图组原子性前置校验——重画区间不得把任何图组切开。区间两端都是页边界，
+    // 图组又永远整体落在同一页，所以正常情况恒成立；但"正常情况"不是正确性证明，
+    // 逐组核对失败就回退全量（正确性优先，不做近似）。
+    if !figure_groups_inside_range(items, plan, rebuild_from..rebuild_to) {
+        return None;
+    }
     // 行号 == 计划下标（一行一条计划），所以"从计划下标 k 开始"= 跳过前 k 行。
     let mut lines = flat_line_refs(items)
         .into_iter()
@@ -2212,6 +2233,9 @@ pub(crate) fn materialize_incremental(
         .cloned();
     let headers = table_headers(items);
     let texts = block_texts(items);
+    // R-43②：图 → `PageItem::Image` 的落页查表（与 `materialize_shared` 同一个
+    // `figure_entries`）；重画区间内每遇到图组首片段就写回图。
+    let figures = figure_entries(items);
     let rebuilt = materialize_copied(
         || lines.next(),
         plan,
@@ -2219,12 +2243,13 @@ pub(crate) fn materialize_incremental(
         grid,
         &headers,
         &texts,
-        // 图文档在本函数开头已回退全量；这里给空表（不可达，防御性签名）。
-        &[],
+        &figures,
     );
     if rebuilt.pages.is_empty() {
         return None;
     }
+    // R-43②：重画区间内新落的页数（含图页；复用页由下面的拼接补上，不计入）。
+    let rebuilt_pages = rebuilt.pages.len();
     // 拼接：旧前缀页 + 重画页 + 旧后缀页（页边界已对齐）。
     let suffix_pages = match reuse_page {
         Some(reuse) => old_pages.split_off(reuse),
@@ -2266,7 +2291,128 @@ pub(crate) fn materialize_incremental(
         pages,
         page_starts: starts,
         page_glyphs: glyphs,
+        rebuilt_pages,
     })
+}
+
+/// R-43②：图组**原子性**校验——重建区间 `[range.start, range.end)` 不能把任何一个
+/// 图组（图 + 它的题注行）切开。
+///
+/// # 为什么需要它
+///
+/// 增量落页只重画"页边界 → 页边界"这一段计划，而图组由 [`plan_figure`] 保证：
+/// 题注行在计划里**连续**、`fragment` 恒 0、整组放不下就整组下移——即整组落在同一页。
+/// 于是重画区间若从页边界开始、到页边界结束，就只可能"整组在区间内"或"整组在区间外"。
+/// 但这是**构造性论证**；本函数把它变成逐组核对的**前置条件**：发现切开（或同一图组的
+/// 计划条目不相邻 = 计划自相矛盾）就返回 `false`，调用方回退全量落页。
+///
+/// 返回 `false` 的两种情形（都只在缓存记账自相矛盾时出现，正常路径不可达）：
+/// 1. 某个图组的计划条目被区间边界切开（图的 rect 会落在重画区外 → 静默丢图/错位）；
+/// 2. 同一题注块 id 的计划条目不连续（无法从区间归属证明组完整）。
+fn figure_groups_inside_range(
+    items: &[BuiltItem],
+    plan: &[Placement],
+    range: core::ops::Range<usize>,
+) -> bool {
+    let figure_ids: Vec<BlockId> = items
+        .iter()
+        .filter_map(|item| match item {
+            BuiltItem::Figure(fig) => Some(fig.caption.id),
+            _ => None,
+        })
+        .collect();
+    if figure_ids.is_empty() {
+        return true; // 无图文档：零开销、行为与 R-43② 之前相同
+    }
+    // 每个图组在计划里的 `[首条, 末条]` 下标（`None` = 该组不在计划里：自相矛盾）。
+    let mut spans: Vec<Option<(usize, usize)>> = vec![None; figure_ids.len()];
+    for (index, placement) in plan.iter().enumerate() {
+        let Some(group) = figure_ids.iter().position(|id| *id == placement.id) else {
+            continue;
+        };
+        match &mut spans[group] {
+            None => spans[group] = Some((index, index)),
+            Some((_, last)) => {
+                if index != last.saturating_add(1) {
+                    return false; // 同一图组的计划条目被别的块隔开：不能证明安全
+                }
+                *last = index;
+            }
+        }
+    }
+    for span in spans {
+        let Some((first, last)) = span else {
+            return false; // 有图盒却一条计划都没有：记账不自洽
+        };
+        let starts_inside = first >= range.start;
+        let ends_inside = last < range.end;
+        let fully_inside = starts_inside && ends_inside;
+        let fully_outside = last < range.start || first >= range.end;
+        if !fully_inside && !fully_outside {
+            return false; // 被重建区间切开 → 回退全量
+        }
+    }
+    true
+}
+
+/// R-43②：**图目录（`FigureList`）增量安全判据**——图题注块落在的**页**在旧/新计划里
+/// 是否变了。
+///
+/// # 为什么图目录文档需要这条判据
+///
+/// 图目录每条的页码标签 = 该图题注块所在页（`layout.rs::flows_styled_once` 的两 pass
+/// 不动点反查）。缓存增量只重排脏块、**不重建**图目录生成块，所以：
+/// - 图题注块落页没变 → 页码标签没变 → 图目录块可以原样复用（增量安全）；
+/// - 图题注块换页了 → 标签过期 → 必须升级全量（重跑两 pass 不动点）。
+///
+/// 这是"页局部可证"的精确判据：它替代了"含 `FigureList` 就一律全量"的粗粒度保守
+/// 回退（那会让 b1 全书这类**带图目录**文档的每次击键都全量重排，`rebuilt_blocks`
+/// 从 1 退化到 823——`tests/incremental_relayout.rs` 的预算判据钉着这个数字）。
+///
+/// # 返回
+///
+/// `true` = 有图题注块换页（或在新计划里找不到它的题注行 = 记账不自洽）→ 调用方
+/// 升级全量。无图文档恒 `false`（零额外行为）。
+pub(crate) fn figure_pages_changed(
+    items: &[BuiltItem],
+    old_plan: &[Placement],
+    new_plan: &[Placement],
+    old_page_starts: &[usize],
+) -> bool {
+    let caption_ids: Vec<BlockId> = items
+        .iter()
+        .filter_map(|item| match item {
+            BuiltItem::Figure(fig) => Some(fig.caption.id),
+            _ => None,
+        })
+        .collect();
+    if caption_ids.is_empty() {
+        return false; // 无图文档：与 R-43② 之前的行为逐字段相同
+    }
+    debug_assert!(
+        !old_page_starts.is_empty(),
+        "旧结果至少有页（缓存首次全量保证）"
+    );
+    for caption in caption_ids {
+        let old_index = old_plan.iter().position(|p| p.id == caption);
+        let new_index = new_plan.iter().position(|p| p.id == caption);
+        let (Some(old_index), Some(new_index)) = (old_index, new_index) else {
+            return true; // 题注行在某一侧计划里消失了：不能证明标签仍正确
+        };
+        // 旧页：页起点表里最后一个 ≤ 该计划下标的页。
+        let old_page = old_page_starts
+            .partition_point(|&start| start <= old_index)
+            .saturating_sub(1);
+        // 新页：计划里该条目之前出现过几个换页标记 = 页下标（页 0 没有换页标记）。
+        let new_page = new_plan[..new_index]
+            .iter()
+            .filter(|placement| placement.page_break)
+            .count();
+        if old_page != new_page {
+            return true;
+        }
+    }
+    false
 }
 
 /// `starts`（严格递增、首项 0）里包含 `index` 的页下标。

@@ -82,6 +82,11 @@ type Checkpoint = PlanCheckpoint;
 pub struct ReflowStats {
     /// 实际重跑 pass 1 的块数（验收要看它 == 1）
     pub rebuilt_blocks: usize,
+    /// R-43②：实际**重新落页**的页数（增量落页的收益口径）。
+    ///
+    /// 全量重建 / 落页回退全量时 `== result().pages.len()`；增量落页时只算重画区间
+    /// 里的页——复用旧结果的前缀/后缀页不计（含图页复用因此可观测）。
+    pub rebuilt_pages: usize,
     /// 收敛位置：从哪一块（`items` 下标）起分页状态与上次相同；
     /// `== 块数` 表示一路重算到文末（无收敛），`0` 表示本次是全量重建
     pub converged_at: usize,
@@ -99,6 +104,8 @@ pub struct Reflow {
     pub res: LayoutResult,
     /// 实际重跑 pass 1 的块数
     pub rebuilt_blocks: usize,
+    /// R-43②：实际重新落页的页数（语义见 [`ReflowStats::rebuilt_pages`]）
+    pub rebuilt_pages: usize,
     /// 收敛位置（语义见 [`ReflowStats::converged_at`]）
     pub converged_at: usize,
     /// 是否被迫全量
@@ -502,6 +509,7 @@ impl LayoutCache {
         Ok(Reflow {
             res: self.res.clone(),
             rebuilt_blocks: stats.rebuilt_blocks,
+            rebuilt_pages: stats.rebuilt_pages,
             converged_at: stats.converged_at,
             escalated: stats.escalated,
         })
@@ -562,6 +570,12 @@ impl LayoutCache {
             .nodes
             .iter()
             .any(|n| n.kind == "TOC" || n.kind == "PageNumber");
+        // R-43②：图目录（`FigureList`）的页码标签 = 该图题注块所在页（两 pass 不动点）。
+        // 它比 TOC 窄：只有"图题注块换页"或"题注文本变"才会让标签/条目标题过期。
+        // 精确判据在计划拼好之后用 [`stack::figure_pages_changed`] 检查（见下），
+        // 所以这里**不**把它并进 `has_generated_nodes`（否则带图目录的整本书每次击键
+        // 都退化成全量，B1 预算判据会红）。
+        let has_figure_list = tree.nodes.iter().any(|n| n.kind == "FigureList");
         // T-016（批准过的缓存偏离，与 T-019 同款）：含脚注的文档**不做增量**。
         // 注区高由"本页引用到哪些注"决定，而增量重排只保证脏块所在页正确；且每页
         // 重编号依赖整页引用集合，跨页撤回会改变前一页的注区。首次全量仍走同一
@@ -632,6 +646,9 @@ impl LayoutCache {
         }
         // ---- 增量：只重跑脏块的 pass 1 ----
         let mut rebuilt = 0usize;
+        // R-43②：脏块里有没有**图题注块**（题注文本变了 → 图目录的条目标题过期，
+        // 增量不重建图目录生成块，必须升级全量）。
+        let mut rebuilt_figure_caption = false;
         let mut dirty_slots: Vec<usize> = Vec::with_capacity(resolved.len());
         for &block in &resolved {
             let Some(block_index) = usize::try_from(block).ok() else {
@@ -645,6 +662,10 @@ impl LayoutCache {
             };
             let old_metrics = match self.items.get(slot) {
                 Some(BuiltItem::Lines(built)) => built.metrics,
+                // R-43②：图盒的题注也是文本块（`paragraphs_styled` 口径），题注文本编辑
+                // 只重建题注行盒；图几何（像素/尺寸/间距）与 `caption_top_offset` 原样保留，
+                // 所以"图 + 题注"的原子组关系在增量重建里不会被破坏。
+                Some(BuiltItem::Figure(fig)) => fig.caption.metrics,
                 _ => return self.rebuild_full(tree, font, options),
             };
             let shaper: Option<&dyn Shaper> = self.shaper.as_ref().map(|s| s as &dyn Shaper);
@@ -665,7 +686,15 @@ impl LayoutCache {
             built.space_before = style.space_before;
             built.space_after = style.space_after;
             if let Some(item) = self.items.get_mut(slot) {
-                *item = BuiltItem::Lines(built);
+                match item {
+                    BuiltItem::Lines(lines) => *lines = built,
+                    // R-43②：题注槽位是图盒 → 只换题注行盒，图数据原样保留。
+                    BuiltItem::Figure(fig) => {
+                        fig.caption = built;
+                        rebuilt_figure_caption = true;
+                    }
+                    _ => return self.rebuild_full(tree, font, options),
+                }
             }
             rebuilt += 1;
             dirty_slots.push(slot);
@@ -678,6 +707,7 @@ impl LayoutCache {
             // 脏集非空但一个可重排的块都没有（理论上不可达）——按无变化处理。
             return Ok(ReflowStats {
                 rebuilt_blocks: rebuilt,
+                rebuilt_pages: 0, // 一个可重排的块都没有 → 一页都没重画
                 converged_at: self.items.len(),
                 escalated: false,
             });
@@ -752,12 +782,30 @@ impl LayoutCache {
             self.items.len() + 1,
             "检查点条数必须 = 块数 + 1"
         );
+        // ---- R-43② 图目录安全阀：图题注块换页/题注文本变了 → 页码标签或条目标题过期 ----
+        // 精细判据（只对带 `FigureList` 的文档生效，无图/无图目录文档零额外行为）：
+        // 1. 脏块里有图题注块（标题文本可能变）；
+        // 2. 任一图题注块在旧/新计划里落在**不同的页**（页码标签会变）。
+        // 命中任一 → 升级全量（重跑两 pass 不动点，图目录标签逐字段正确）。
+        if has_figure_list
+            && (rebuilt_figure_caption
+                || stack::figure_pages_changed(
+                    &self.items,
+                    &self.plan,
+                    &new_plan,
+                    &self.page_starts,
+                ))
+        {
+            return self.rebuild_full(tree, font, options);
+        }
         // ---- pass 2：增量落页（失败一律回退全量落页）----
         let old_pages = MaterializedPages {
             pages: std::mem::take(&mut self.res.pages),
             glyph_count: self.res.glyph_count,
             page_starts: std::mem::take(&mut self.page_starts),
             page_glyphs: std::mem::take(&mut self.page_glyphs),
+            // 旧产物的"重画页数"不再有意义：增量路径会重写它，全量回退会重新统计。
+            rebuilt_pages: 0,
         };
         let (suffix_new, suffix_old) = match splice {
             Some((new_start, old_start)) => (Some(new_start), Some(old_start)),
@@ -798,6 +846,7 @@ impl LayoutCache {
         self.apply_furniture(font);
         Ok(ReflowStats {
             rebuilt_blocks: rebuilt,
+            rebuilt_pages: materialized.rebuilt_pages,
             converged_at,
             escalated: false,
         })
@@ -827,6 +876,8 @@ impl LayoutCache {
         self.rebuild_pass2(font)?;
         Ok(ReflowStats {
             rebuilt_blocks: self.items.len(),
+            // 全量重建 = 每一页都重新落页（`rebuild_pass2` 走 `materialize_shared`）。
+            rebuilt_pages: self.res.pages.len(),
             converged_at: 0,
             escalated: true,
         })
@@ -842,7 +893,7 @@ impl LayoutCache {
     /// 同一条链），图/题注进 `items`、图资源诊断一并收下、TOC 生成块 id 存表供页眉页脚
     /// 判目录页。
     ///
-    /// 生成块（表格 / `TOC` / `PageNumber`）在本缓存里是**静态**的：它们不出现在
+    /// 生成块（表格 / `TOC` / `PageNumber` / `FigureList`）在本缓存里是**静态**的：它们不出现在
     /// `paragraphs`（脏检测以文本块为单位）、也不进 `item_of_block`（生成块 BlockId
     /// ≥ 文本块数，与文本 id 空间不相交）。编辑表格文本会因"节点不属于任何文本块"
     /// 被 `DirtySet::from_changed_nodes` 升级全量；含 `TOC`/`PageNumber` 的文档则由
@@ -890,15 +941,35 @@ impl LayoutCache {
         self.item_block = Vec::with_capacity(self.items.len());
         self.item_of_block = vec![None; self.paragraphs.len()];
         for (slot, item) in self.items.iter().enumerate() {
-            if let BuiltItem::Lines(block) = item {
-                self.item_block.push(block.id.0);
-                // 只有**文本块**有"块下标 → items 下标"映射；生成块（表格 / TOC /
-                // PageNumber）的 id 在文本 id 空间之外（≥ `paragraphs.len()`，
-                // 见 `layout.rs::flows_styled_once` 的 BlockId 契约），不参与脏块映射。
-                let is_text_block =
-                    block.table.is_none() && (block.id.0 as usize) < self.paragraphs.len();
-                if is_text_block {
-                    if let Some(slot_ref) = self.item_of_block.get_mut(block.id.0 as usize) {
+            // `items[i]` 的块 id（`item_block` 的不变量：长度 == `items.len()`）。
+            let block_id = match item {
+                BuiltItem::Lines(block) => Some(block.id),
+                // R-43②：图盒的文本块 id 是**题注块 id**（图本身不产行，题注走
+                // `Page::blocks`）——题注文本编辑据此定位到图盒槽位。
+                BuiltItem::Figure(fig) => Some(fig.caption.id),
+                BuiltItem::Fixed(b) => Some(b.id),
+                BuiltItem::Table(t) => Some(t.id),
+                BuiltItem::Float(f) => Some(f.id),
+            };
+            if let Some(id) = block_id {
+                self.item_block.push(id.0);
+            }
+            // 只有**文本块**有"块下标 → items 下标"映射；生成块（表格 / TOC /
+            // PageNumber / FigureList）的 id 在文本 id 空间之外（≥ `paragraphs.len()`，
+            // 见 `layout.rs::flows_styled_once` 的 BlockId 契约），不参与脏块映射。
+            //
+            // 文本块的"文本 id"口径：
+            // - 行盒：`block.table.is_none()` 才是文本块（表格块的 id 是生成块 id 空间）；
+            // - 图盒（R-43②）：题注行盒的 id 就是题注文本块的 id，图盒本身没有别的
+            //   文本 id——题注在 `paragraphs_styled` 里的下标 == `caption.id.0`。
+            let text_id = match item {
+                BuiltItem::Lines(block) if block.table.is_none() => Some(block.id.0),
+                BuiltItem::Figure(fig) => Some(fig.caption.id.0),
+                _ => None,
+            };
+            if let Some(text_id) = text_id {
+                if (text_id as usize) < self.paragraphs.len() {
+                    if let Some(slot_ref) = self.item_of_block.get_mut(text_id as usize) {
                         *slot_ref = Some(slot);
                     }
                 }

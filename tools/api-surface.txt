@@ -184,6 +184,7 @@ matia-core/layout/build.rs	split_point	非契约
 matia-core/layout/build.rs	total_lines	非契约
 matia-core/layout/stack.rs	stack_blocks	非契约
 matia-core/layout/stack.rs	stack_items	非契约
+matia-core/layout/stack.rs	figure_pages_changed	非契约
 matia-core/layout/stack.rs	materialize_incremental	非契约
 matia-core/layout/stack.rs	materialize_shared	非契约
 matia-core/layout/stack.rs	plan_placements	非契约
