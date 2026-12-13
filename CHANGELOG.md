@@ -5,6 +5,24 @@
 ## [Unreleased]
 
 ### Added
+- **v1 最终验收报告（2026-12-14）**：新增 `docs/v1-final-acceptance.md`——一句话结论
+  （**v1 当前不可交付：8✅+1⚠️**，差 3 项决策 + 真机 10 条人工验收 + 发布打包收尾）、9 条硬标准逐项
+  判定（证据到 commit/测试名/命令）、验收材料实测（verify 40/40、文本层 100%、D-20 3/5ms）、
+  15 条已知限制、3 项未决决策的推荐值/影响/回滚、复现与核数命令、版本快照。verifier28 抽查
+  5 个数字全部复现（含实跑 verify.sh 40/40、make land 4m44s/1m57s），2 处措辞与打包章节已修正
+  （`e62daa6`）。
+- **打包收尾（R-57 ②③，2026-12-14）**：`scripts/build-macos-app.sh` 支持 `.mta` 文件关联
+  （CFBundleDocumentTypes=Matia Document/.mta/Editor/Owner）、占位图标（python3→sips→iconutil 生成
+  AppIcon.icns 127KB）、`--universal` 通用二进制（aarch64+x86_64 lipo，失败明确降级并打印原因）；
+  真构建：`.app` 59MB、`lipo -archs=x86_64 arm64`、包内 smoke PASS、**Rosetta x86_64 slice 也
+  smoke PASS**、LaunchServices `open -W -n` exit 0；`--check-only` 增plist 关联/图标工具/universal
+  可行性体检。已知：未签名/未公证、Apple Event 未接（Finder 双击 .mta 不保证自动打开）、图标为占位。
+- **开发工具链 onboarding（R-52 收尾，2026-12-14）**：新增 `tools/devtools-check.sh`
+  （--check 体检 sccache/nextest/cargo/磁盘/profile/target、--require 缺失即红、--apply-env 打印
+  `export RUSTC_WRAPPER=sccache`）+ 六步负控制 `tools/fixtures/devtools-check-negative.sh`
+  （a–e/b2/e2：缺 sccache 必红点名、shim 自证红绿由检测决定、不写仓库、apply-env eval 安全）
+  + `docs/dev/devtools.md`（已落地/未落地、安装命令、收益引用、风险与回滚）。本机未装
+  sccache/nextest（已安装分支用 shim 自证）；未接 `make gates`（CI/nightly 接线待后续）。
 - **R-57① 状态栏页码修复（2026-12-14）**：`engine.status_text(page)` 改用 app 当前页（唯一真值）并夹取
   到 [1, max(1,pages)]，翻页（PageUp/Down/◀▶/滚轮/大纲跳转，均经 `goto_page`）后状态栏"页码 x/y"
   与 app 前缀"第 x/y 页"同帧一致；空文档仍"页码 1/0"。证据：engine 2 条 + app 1 条测试

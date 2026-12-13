@@ -228,6 +228,10 @@ grep -rn 'test_contract_block_height_and_page_fields' crates/        # → 0 命
 | **T-107**（R-57①） | 状态栏页码随翻页更新（app 当前页为唯一真值 + 夹取） | `desktop/{app,engine}.rs` | R-57① | 3 | 翻页只改页码段/边界/app 级；desktop 100 passed | — | **已完成（`5adcd1b`，经 `eff8280` 进 main）** |
 | **T-108**（R-56①） | SUPPORTED_FEATURES 登记 8 项 + 负控制实例更新 | `core/doc/mod.rs` · `tests/table_split.rs`（有据） | R-56① | 2 | 白名单逐项相等/未登记逐项拒；验收书同步 8 项（40/40） | — | **已完成（`62716f2`/`def60af`，经 `62cde72` 进 main）** |
 | **T-109**（R-56②） | CLI 多格式导出（--format pdf,svg,html + 错误/部分失败语义） | `cli/main.rs` · 新 `tests/e2e_formats.rs` | R-56② | 8 | 三格式产物 == 独立复算；实测 840284/22471571/22480605 B | — | **已完成（`2be9e10`，经 `e5d0c93` 进 main）** |
+| **T-110**（最终验收） | v1 最终验收报告（9 条标准/验收材料/限制/未决决策/复现命令） | `docs/v1-final-acceptance.md`（新） | — | 1 | 报告数字自跑核对；verifier 抽查复现 | — | **已完成（`ac116d4`，经 `371cbad` 进 main；`e62daa6` 收口措辞/打包事实）** |
+| **T-111**（R-57②③） | 打包收尾：.mta 关联 + 占位图标 + `--universal` | `scripts/build-macos-app.sh` · `docs/dev/manual-acceptance.md` | R-57 | 2 | universal 59MB 双架构 + 双 smoke；关联/图标字段齐 | — | **已完成（`63687c4`/`f3425b7`，经 `d5bfa5a` 进 main）** |
+| **T-112**（R-52 收尾） | 开发工具链 onboarding 脚本 + 负控制 + 文档 | `tools/devtools-check.sh` · 负控制夹具 · `docs/dev/devtools.md` | R-52 | 3 | --check/--require/--apply-env + 六步负控制 | — | **已完成（`3bed805`，经 `d258ef1` 进 main）**；未接 CI/gates |
+
 
 
 
