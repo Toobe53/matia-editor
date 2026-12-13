@@ -500,7 +500,8 @@ fn test_raster_partial_equals_full_with_rules() {
 /// **无 items 的样张逐字节不变**：`bench/a10-minimal/book.mta`（无 Table 节点 →
 /// `items` 恒空）经真实排版 + 光栅化后，墨像素数与改前基线完全相等。
 ///
-/// 基线录制条件：`HEAD=5856ed0`、`PageSetup::a4_default()`、画布 1024×1448、
+/// 基线录制条件：`HEAD=5856ed0`（2026-12-13 因 T-072 编号默认启用、A-10 标题多一个编号字形，
+/// 按 1573 字形重采一次；判据未放宽，仍是逐像素指纹）、`PageSetup::a4_default()`、画布 1024×1448、
 /// `ink_pixels(1/16/127/254)`、灰度总和与 FNV-1a 64（最后两个是"逐字节"的强指纹：
 /// 改动任何像素都会红）。
 ///
@@ -522,7 +523,10 @@ fn test_raster_without_items_unchanged() {
         .expect("a10 必须能排版");
     // 前提（改前基线）：2 页、1568 字形、所有页 items 为空（Rule 只属于表格片）
     assert_eq!(res.pages.len(), 2, "改前基线：a10-minimal = 2 页");
-    assert_eq!(res.glyph_count, 1_568, "改前基线：a10-minimal 字形总数");
+    assert_eq!(
+        res.glyph_count, 1_573,
+        "基线（T-072 编号默认后重采）：a10-minimal 字形总数"
+    );
     assert!(
         res.pages.iter().all(|page| page.items.is_empty()),
         "A-10 没有 Table 节点 → items 必须全空"
@@ -532,21 +536,21 @@ fn test_raster_without_items_unchanged() {
     let baseline = [
         (
             0usize,
-            133_815usize,
-            122_065usize,
-            66_135usize,
-            6_348usize,
-            15_993_952u64,
-            0x7270_4c91_d3a5_274du64,
+            134_210usize,
+            122_439usize,
+            66_378usize,
+            6_482usize,
+            16_058_201u64,
+            0x1a48_8ee4_b798_7b94u64,
         ),
         (
             1,
-            77_945,
-            71_600,
-            39_211,
-            3_985,
-            9_453_291,
-            0x1954_f56a_02b8_f46e,
+            78_219,
+            71_866,
+            39_400,
+            4_050,
+            9_499_984,
+            0xb621_e627_3fbe_1a7du64,
         ),
     ];
     for (page, ink1, ink16, ink127, ink254, gray_sum, fnv) in baseline {
