@@ -18,12 +18,13 @@ pub(crate) mod build;
 pub(crate) mod stack;
 pub(crate) mod table;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::doc::resources::DecodedImage;
 use crate::doc::{NodeProps, Tree};
 use crate::geom::Length;
-use crate::page::Grid;
+use crate::page::{float_area_ok, Grid};
 use crate::shape::features::ShapeFeatures;
 use crate::shape::script::Script;
 use skrifa::{FontRef, GlyphId};
@@ -493,12 +494,12 @@ pub struct Page {
     /// **非行内容通道**（P3，`engine-capability-spec.md` §6.3）：表切片 / 分隔线 / 图 / 公式。
     ///
     /// **字段只增，旧语义不变**：序列化与三个渲染器（PDF/HTML/SVG）读
-    /// [`Page::blocks`]，`items` 是给表格/浮动体的通道。**无表格文档的 `items` 恒为空**
+    /// [`Page::blocks`]，`items` 是给表格/浮动体的通道。**无表格/无图文档的 `items` 恒为空**
     /// （因此产物与改前**逐字节相同**，I2 黄金判据见 `tests/two_pass_identity.rs` 与
     /// `bash scripts/sample.sh` 的三份 sha256）；含表格文档从 T-020 起在表格片段处产
-    /// [`PageItem::Rule`]（三线表框线，D-20 第 15 条）。T-075 增加了 [`PageItem::Image`]
-    /// 变体与三格式渲染，但**排版侧还没有图的构造点**（图节点进排版是下一批的任务），
-    /// 所以今天 `items` 的生产构造点仍只有 Rule 一处；样张（无图）的 `items` 恒为空。
+    /// [`PageItem::Rule`]（三线表框线，D-20 第 15 条）；含图文档从 T-017 起经
+    /// [`layout_with_resources`] 在图的页内矩形处产 [`PageItem::Image`]（96dpi 定宽 +
+    /// 题注同页）。默认入口 [`layout`] **不接资源表**，所以样张（无图）的 `items` 恒为空。
     ///
     /// 一旦某个构造点开始产非空 `items`，渲染器必须同批消费它（spec §6.3 的
     /// MT-4001 门禁判据：静默丢表/图比报错更坏）。
@@ -527,10 +528,10 @@ pub struct LayoutResult {
 /// 落进页的**非行内容**（P3 通道，`engine-capability-spec.md` §6.3）。
 ///
 /// 坐标系与 [`Block::top`] 完全相同：页内绝对 y、原点 = 版心左上、y 向下（ADR-0002 定点）。
-/// 今天排版侧唯一的构造点是 T-020 的表格三线表框线（[`PageItem::Rule`]，由
-/// `layout/stack.rs` 落页时按 `Placement::rules` 产出）；`Text`/`TableSlice` 仍未构造。
-/// [`PageItem::Image`]（T-075）已具备完整的解码与三格式渲染通道，但**图节点接入排版**
-/// 是下一批的工作——它由文档/调用方构造后放进来，三个内置导出器已经能真正画出来。
+/// 排版侧今天的构造点有两处：T-020 的表格三线表框线（[`PageItem::Rule`]，由
+/// `layout/stack.rs` 落页时按 `Placement::rules` 产出）与 T-017 的图
+/// （[`PageItem::Image`]，由 [`layout_with_resources`] 的图盒落页时产出）。
+/// `Text`/`TableSlice` 仍未构造。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageItem {
     /// 行盒（正文）。今天正文走 [`Page::blocks`]；本变体是"行也走 items"的将来通道，
@@ -831,9 +832,10 @@ impl RetreatBudget {
 
 /// pass 1 的盒子：行盒 / 定高盒 / 表盒 / 浮动体（spec §6.1 的和类型）。
 ///
-/// **今天唯一的构造路径是 [`BuiltItem::Lines`]**：`build_blocks` 的每一项都是行盒，
-/// 与改前逐字段相同（`layout/build.rs::build_flows` 的 Text 分支）。
-/// 其余变体的构造点由 T-014 / T-015 / T-017 接线——那是"行为"任务，不在本轮。
+/// **构造路径**：文本/表格/目录流量都是行盒（[`BuiltItem::Lines`]），与改前逐字段相同
+/// （`layout/build.rs::build_flows` 的 Text/Table/Toc 分支）；T-017 起 `Flow::Figure`
+/// 构造 [`BuiltItem::Figure`]（图 + 题注的原子组）。`Fixed`/`Table`/`Float` 变体的
+/// 构造点仍属 T-014 / T-015 的后续接线。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BuiltItem {
     /// 行盒（今天唯一的形态）
@@ -851,6 +853,12 @@ pub(crate) enum BuiltItem {
     Table(TableBox),
     /// 浮动体（**不进正文流**，由 pass 2 放到页边）
     Float(FloatBox),
+    /// 图盒（T-017）：一张图 + 它的题注。**原子单位**——图与题注同页、不拆开。
+    ///
+    /// 图不产行（走 `PageItem::Image`），题注是行盒（走 `Page::blocks`，三渲染器
+    /// 零改动就能画题注/进文本层）；两者作为**一个盒子**交给 pass 2，是为了让
+    /// "整组放不下 → 一起下移到下一页"变成放置循环里的一次判据，而不是两次。
+    Figure(FigureBox),
 }
 
 /// 定高盒（spec §6.1）：**不产行**，只占 `height`（Rule / PageBreak / 图 / 公式占位）。
@@ -899,6 +907,50 @@ pub(crate) struct FloatBox {
     pub(crate) payload: FixedPayload,
     /// 锚定块（浮动体跟随的正文块）
     pub(crate) anchor: BlockId,
+}
+
+/// 一张图在排版里的几何 + 像素（T-017）：像素尺寸、已解码 RGBA、页内绘制矩形。
+///
+/// 与公开的 [`PageImage`] 是**同构**的（后者是落页后的形态）；这里少一个 `top`
+/// （顶由 pass 2 的放置决定），多一份"版心内水平居中"的 `left`（pass 1 按
+/// `content_width` 算好，pass 2 只穿）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FigureImage {
+    /// 像素宽（1..=4096）
+    pub(crate) px_w: u32,
+    /// 像素高（1..=4096）
+    pub(crate) px_h: u32,
+    /// RGBA8 像素（`len() == px_w * px_h * 4`），跨页共享
+    pub(crate) pixels: Arc<[u8]>,
+    /// 页内绘制矩形左缘（版心坐标；水平居中）
+    pub(crate) left: Length,
+    /// 页内绘制宽（96dpi 定宽、超版心等比缩后的值）
+    pub(crate) width: Length,
+    /// 页内绘制高（与宽同比例的整数结果）
+    pub(crate) height: Length,
+}
+
+/// 图盒（T-017）：图（不产行）+ 题注（行盒）+ 两者的固定间距。
+///
+/// 放置契约（`docs/dev/content-format-rules.md` §2 / D-20 第 14 条）：
+/// - 图顶 = 组顶；题注块顶 = 图顶 + `image.height + gap`（题注在图**下方**）；
+/// - `gap = 0.5 × 正文字号`（0.5 行间距）；
+/// - 图 + 题注整组是一个**不可拆**单位：放不下就整体下移到下一页。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FigureBox {
+    /// 图盒的稳定 id（用于诊断/调试；`PageItem::Image` 本身不带 id）
+    pub(crate) id: BlockId,
+    /// 图的几何 + 像素
+    pub(crate) image: FigureImage,
+    /// 题注行盒（9pt / 1.3×；`BlockId` 沿用题注节点的文本 id 空间）
+    pub(crate) caption: crate::layout::build::BuiltBlock,
+    /// 图与题注的间距（0.5 × 正文字号）
+    pub(crate) gap: Length,
+    /// 图顶 → 题注块顶的偏移（= `image.height + gap`）。
+    ///
+    /// pass 2 用它从"题注首行的 `Placement::top`"反算图顶（落页阶段的
+    /// `PageItem::Image` 坐标）；单独存一份是为了让落页阶段不必重做加法口径。
+    pub(crate) caption_top_offset: Length,
 }
 
 /// 表格的一行（spec §6.1）：行高 = max(该行单元格高)。
@@ -1158,6 +1210,19 @@ fn is_layout_candidate(kind: &str) -> bool {
 /// 图/表题注的字号（9 pt，D-20 第 14 条；`content-format-rules.md` §2）。
 const CAPTION_SIZE_MILLI: i32 = 9_000;
 
+/// 图的像素密度（96 dpi，T-017）：`1 px = 25400/96` 毫点。
+///
+/// 像素 → 排版的**唯一**换算系数；与 `MILLI_PER_INCH` 一起做整数运算
+/// （`layout/` 禁 f32/f64，ADR-0002）。
+pub(crate) const FIGURE_PX_PER_INCH: i64 = 96;
+/// 1 英寸的毫点数（72 pt × 1000）。
+pub(crate) const MILLI_PER_INCH: i64 = 25_400;
+/// 浮动体面积上限（千分比，70% 版心；`content-format-rules.md` §2 / TD-01c）。
+///
+/// 判据实现是 [`crate::page::float_area_ok`]（`<=` 上限放行）。T-017 v1 的
+/// "浮动体"按**图高**计（题注高不叠加），任务书测试判据是"图高恰好 70% 过"。
+pub(crate) const FLOAT_AREA_PER_MILLE: i32 = 700;
+
 /// 图/表题注的行距千分比（1.3 × 字号，沿用注文档位；`content-format-rules.md` §1）。
 const CAPTION_LINE_HEIGHT_PERMILLE: i32 = 1_300;
 
@@ -1183,6 +1248,44 @@ pub enum LayoutDiagnostic {
         /// 目标 id
         target: String,
     },
+    /// `Figure` 节点找不到资源（T-017）：**不产图、不 panic**。
+    ///
+    /// 题注仍按普通文本块照排（内容不丢）；调用方从诊断里拿到缺失的资源名，
+    /// 决定提示/补资源——**不静默把图当不存在**。
+    FigureMissingResource {
+        /// `Figure` 节点在 `tree.nodes` 里的下标
+        node: usize,
+        /// 缺失的资源名（`Figure` 节点 `text` 去首尾空白后的原样内容）
+        resource: String,
+    },
+    /// 图超过浮动体面积上限（T-017，`MT-2003`：图高 > 70% 版心）：**拒放**。
+    ///
+    /// 拒放 = 不产 `PageItem::Image`（题注照排），并给出实际图高与上限的**内容等式**
+    /// 判据（调用方可直接显示/断言，不靠猜）。不静默降级成"没有这张图"。
+    FigureTooLarge {
+        /// `Figure` 节点在 `tree.nodes` 里的下标
+        node: usize,
+        /// 实际计算出的图高（1/1000 pt）
+        image_height: Length,
+        /// 上限（`float_area_ok(content_height, [image_height], 700)` 的边界值）
+        limit: Length,
+    },
+}
+
+impl LayoutDiagnostic {
+    /// 稳定错误码（`MT-xxxx`）——诊断与错误对账的唯一编号，不随文案变化。
+    ///
+    /// - 悬空/重复引用 → `MT-2001`（`numbering-crossref-spec.md` §3：MT-2001 级警告）；
+    /// - 缺图资源 → `MT-4001`（与 `doc::resources` 的解码失败同一类"图像装不下"）；
+    /// - 图超大 → `MT-2003`（`Code::LayoutBlockOverflow`，`content-format-rules.md` §2）。
+    pub fn code(&self) -> &'static str {
+        match self {
+            LayoutDiagnostic::DanglingCrossRef { .. }
+            | LayoutDiagnostic::DuplicateCrossRefTarget { .. } => "MT-2001",
+            LayoutDiagnostic::FigureMissingResource { .. } => "MT-4001",
+            LayoutDiagnostic::FigureTooLarge { .. } => "MT-2003",
+        }
+    }
 }
 
 /// 派生编号表（T-071）：标题编号 + 图/表编号 + 交叉引用标签。
@@ -1430,8 +1533,9 @@ fn caption_owner(tree: &Tree, index: usize) -> Option<usize> {
     }
 }
 
-/// 题注块的生效样式：9 pt / 1.3 倍行距（D-20 第 14 条）。无段距：题注与图/表的
-/// 0.5 行间距属 T-017 的浮动体放置，不在本任务范围。
+/// 题注块的生效样式：9 pt / 1.3 倍行距（D-20 第 14 条）。无段距——题注与图的
+/// **0.5 行间距**由 T-017 的图盒放置（[`FigureBox::gap`]）表达，不混进段距通道
+/// （表题同理留在 T-015 的后续；本任务只接线图题）。
 fn caption_style() -> BlockStyle {
     BlockStyle {
         kind: BlockKind::Paragraph,
@@ -1440,6 +1544,23 @@ fn caption_style() -> BlockStyle {
         space_before: Length::ZERO,
         space_after: Length::ZERO,
     }
+}
+
+/// 图的页内尺寸（T-017）：96 dpi 定宽（`px_w × 25400/96` 毫点），
+/// 超版心宽时**等比缩**到版心宽；高按同一比例取整（全整数，ADR-0002）。
+///
+/// 例：2×2 px → 529×529 毫点（0.529 pt 见方）；4096×2048 px 在 A4 上先缩到
+/// 版心宽，再按 2048/4096 取高。返回的宽/高都至少 1 毫点（0 尺寸的图没有排版意义）。
+fn figure_image_size(img: &DecodedImage, setup: &PageSetup) -> (Length, Length) {
+    let px_w = i64::from(img.width_px.max(1));
+    let px_h = i64::from(img.height_px.max(1));
+    let natural_w = px_w.saturating_mul(MILLI_PER_INCH) / FIGURE_PX_PER_INCH;
+    let content_w = i64::from(setup.content_width().milli());
+    // 超版心 → 等比缩到版心宽；否则用 96dpi 自然宽。
+    let width = natural_w.min(content_w.max(1)).max(1);
+    let height = (px_h.saturating_mul(width) / px_w).clamp(1, i64::from(i32::MAX));
+    let clamp = |v: i64| Length::from_milli(v as i32);
+    (clamp(width), clamp(height))
 }
 
 /// 编号版"块文本"序列（T-071）：[`paragraphs_indexed`] 的编号投影。
@@ -1606,6 +1727,11 @@ struct GeneratedBlocks {
     heading_ids: Vec<BlockId>,
     /// `PageNumber` 生成块 id（文档顺序）
     page_ids: Vec<BlockId>,
+    /// 建流阶段产生的诊断（T-017 图资源相关；编号/引用的诊断在 [`Numbering`] 里）。
+    ///
+    /// 与 [`GeneratedLabels`] 一样随每一轮建流重算：两 pass 不动点只关心"最终那份流"，
+    /// 诊断也必须来自最终那份（否则同一张缺图会被报 2~5 次）。
+    diagnostics: Vec<LayoutDiagnostic>,
 }
 
 /// 执行布局。
@@ -1663,7 +1789,7 @@ pub fn layout_with_toc_report(
     // 文本会分叉：`page.verify.md` 的"TOC 与标题同源"判据要求条目以编号开头）。
     let num = numbering(tree);
     let ((flows, styles, notes), report, _diagnostics) =
-        flows_styled_with_numbering(tree, setup, font, Some(&num));
+        flows_styled_with_numbering(tree, setup, font, Some(&num), None);
     match layout_flows(&flows, &styles, &notes, font, setup) {
         Ok(res) => (res, report),
         Err(_) => (empty_result(setup), report),
@@ -1704,11 +1830,46 @@ pub fn layout_with_diagnostics(
     }
     let num = numbering(tree);
     let ((flows, styles, notes), _report, diagnostics) =
-        flows_styled_with_numbering(tree, setup, font, Some(&num));
+        flows_styled_with_numbering(tree, setup, font, Some(&num), None);
     match layout_flows(&flows, &styles, &notes, font, setup) {
         Ok(res) => (res, diagnostics),
         Err(_) => (empty_result(setup), diagnostics),
     }
+}
+
+/// 带**图像资源表**的排版入口（T-017）：`Figure` 节点的 `node.text` = 资源名。
+///
+/// 与 [`layout`] 是**同一条** pass 1/2 链（含编号、两 pass 不动点），差别只在
+/// "`Figure` 节点进不进排版"：
+///
+/// - 资源表里**有**该名字 → 按 96 dpi 定宽（`px_w × 25400/96` 毫点；超版心等比缩到
+///   版心宽）产 [`PageItem::Image`]（页内绝对 rect、水平居中），题注排在图下方
+///   ——9 pt、间距 `0.5 × 正文字号`、**图 + 题注同一页**；整组放不下时整体下移；
+/// - **缺**该名字 → 记 [`LayoutDiagnostic::FigureMissingResource`]（不 panic、不静默）；
+///   题注按普通文本块照排；
+/// - 图高 > 70% 版心 → 记 [`LayoutDiagnostic::FigureTooLarge`]（`MT-2003`）并拒放图。
+///
+/// 默认入口 [`layout`] 传空资源表（签名不变、无图文档零行为变化）；资源字节的
+/// 容器侧通道是 [`crate::container::read_entry`]（`resources/**` 条目），
+/// CLI/desktop 的"读容器 → 建资源表 → 调本入口"接线留后续。
+///
+/// # Errors
+///
+/// - `PageSetup` 非法 → 与 `validate()` 同码（`MT-2002`/`MT-5001`）；
+/// - 图 + 题注整组**高于一整页**（图本身已受 70% 上限约束，通常只可能由超长题注造成）
+///   → `MT-2003`（`Code::LayoutBlockOverflow`）：宁可拒绝也不静默把内容排出版心。
+pub fn layout_with_resources(
+    tree: &Tree,
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+    resources: &BTreeMap<String, DecodedImage>,
+) -> crate::error::Result<(LayoutResult, Vec<LayoutDiagnostic>)> {
+    setup.validate()?;
+    let num = numbering(tree);
+    let ((flows, styles, notes), _report, diagnostics) =
+        flows_styled_with_numbering(tree, setup, font, Some(&num), Some(resources));
+    let result = layout_flows(&flows, &styles, &notes, font, setup)?;
+    Ok((result, diagnostics))
 }
 
 /// 语义树 → pass 1 的输入流（文本 + 表格 + 目录/页码生成块，按**文档顺序**）。
@@ -1726,7 +1887,7 @@ pub(crate) fn flows_styled(
     font: &FontRef<'_>,
 ) -> (Vec<build::Flow>, Vec<BlockStyle>, Vec<String>) {
     let num = numbering(tree);
-    flows_styled_with_numbering(tree, setup, font, Some(&num)).0
+    flows_styled_with_numbering(tree, setup, font, Some(&num), None).0
 }
 
 /// 文档里的脚注输入（T-016）：注文文本 + 每个正文块里的引用。
@@ -1894,13 +2055,17 @@ pub(crate) type StyledFlows = (Vec<build::Flow>, Vec<BlockStyle>, Vec<String>);
 ///
 /// `None` 只保留给"解析失败退回未编号"的防御分支（今天的生产调用点都传 `Some`；
 /// 传 `None` 时结果与 T-071 之前的改前行为逐项相同，便于测试做对照）。
+///
+/// `resources`：图资源表（T-017）。`None` = 不接线图（默认入口 `layout()` 的路径），
+/// 结果与 T-017 之前逐字段相同；`Some` 时才可能产 [`build::Flow::Figure`]。
 fn flows_styled_with_numbering(
     tree: &Tree,
     setup: &PageSetup,
     font: &FontRef<'_>,
     numbering: Option<&Numbering>,
+    resources: Option<&BTreeMap<String, DecodedImage>>,
 ) -> (StyledFlows, TocReport, Vec<LayoutDiagnostic>) {
-    let diagnostics: Vec<LayoutDiagnostic> = numbering
+    let numbering_diagnostics: Vec<LayoutDiagnostic> = numbering
         .map(|num| num.diagnostics.clone())
         .unwrap_or_default();
     let needs_fixpoint = tree
@@ -1908,8 +2073,15 @@ fn flows_styled_with_numbering(
         .iter()
         .any(|n| n.kind == "TOC" || n.kind == "PageNumber");
     if !needs_fixpoint {
-        let (flows, styles, notes, _) =
-            flows_styled_once(tree, setup, font, &GeneratedLabels::default(), numbering);
+        let (flows, styles, notes, info) = flows_styled_once(
+            tree,
+            setup,
+            font,
+            &GeneratedLabels::default(),
+            numbering,
+            resources,
+        );
+        let diagnostics = merged_diagnostics(&numbering_diagnostics, &info);
         return (
             (flows, styles, notes),
             TocReport {
@@ -1925,9 +2097,13 @@ fn flows_styled_with_numbering(
         .count();
     let page_count = tree.nodes.iter().filter(|n| n.kind == "PageNumber").count();
     let mut labels = GeneratedLabels::initial(heading_count, page_count);
-    let mut last: Option<(StyledFlows, usize)> = None;
+    let mut last: Option<(StyledFlows, usize, Vec<LayoutDiagnostic>)> = None;
     for round in 1..=TOC_MAX_ROUNDS {
-        let (flows, styles, notes, info) = flows_styled_once(tree, setup, font, &labels, numbering);
+        let (flows, styles, notes, info) =
+            flows_styled_once(tree, setup, font, &labels, numbering, resources);
+        // 诊断属于**最终那一份流**（不动点每轮重算建流，缺图每轮都会重现；
+        // 只有最后一轮的诊断才是与返回结果同源的那份）。
+        let diagnostics = merged_diagnostics(&numbering_diagnostics, &info);
         let built = build::build_flows(&flows, &styles, font, setup, &notes);
         let pages = match stack::stack_items(
             built.items,
@@ -1961,10 +2137,10 @@ fn flows_styled_with_numbering(
             );
         }
         labels = next;
-        last = Some(((flows, styles, notes), round));
+        last = Some(((flows, styles, notes), round, diagnostics));
     }
     match last {
-        Some(((flows, styles, notes), rounds)) => (
+        Some(((flows, styles, notes), rounds, diagnostics)) => (
             (flows, styles, notes),
             TocReport {
                 rounds,
@@ -1974,8 +2150,15 @@ fn flows_styled_with_numbering(
         ),
         // 循环至少跑一轮，理论上不可达；防御性退回单轮（不 panic、不丢内容）
         None => {
-            let (flows, styles, notes, _) =
-                flows_styled_once(tree, setup, font, &GeneratedLabels::default(), numbering);
+            let (flows, styles, notes, info) = flows_styled_once(
+                tree,
+                setup,
+                font,
+                &GeneratedLabels::default(),
+                numbering,
+                resources,
+            );
+            let diagnostics = merged_diagnostics(&numbering_diagnostics, &info);
             (
                 (flows, styles, notes),
                 TocReport {
@@ -1986,6 +2169,17 @@ fn flows_styled_with_numbering(
             )
         }
     }
+}
+
+/// 编号/引用诊断 + 建流诊断（T-017 图资源）合并成调用方看到的**一份**列表。
+fn merged_diagnostics(
+    numbering: &[LayoutDiagnostic],
+    info: &GeneratedBlocks,
+) -> Vec<LayoutDiagnostic> {
+    let mut out = Vec::with_capacity(numbering.len() + info.diagnostics.len());
+    out.extend_from_slice(numbering);
+    out.extend_from_slice(&info.diagnostics);
+    out
 }
 
 /// 用给定标签猜测建一趟流（文本 + 表格 + 生成块）。
@@ -2004,6 +2198,7 @@ fn flows_styled_once(
     font: &FontRef<'_>,
     labels: &GeneratedLabels,
     numbering: Option<&Numbering>,
+    resources: Option<&BTreeMap<String, DecodedImage>>,
 ) -> (
     Vec<build::Flow>,
     Vec<BlockStyle>,
@@ -2030,6 +2225,46 @@ fn flows_styled_once(
         })
         .collect();
     let text_total = blocks.iter().filter(|b| b.is_some()).count() as u32;
+    // 节点下标 → 文本块 id（−1 表示该节点不产文本块）。题注并入图流时仍要
+    // **占住自己的文本 id**（BlockId 契约：`BlockId.0 == 文本块序号`，R-33 起
+    // 题注也算文本块），所以先算一张表，主循环里跳过题注节点时只前进 `text_id`。
+    let mut text_ids: Vec<Option<u32>> = vec![None; tree.nodes.len()];
+    {
+        let mut next_id = 0u32;
+        for (index, block) in blocks.iter().enumerate() {
+            if block.is_some() {
+                if let Some(slot) = text_ids.get_mut(index) {
+                    *slot = Some(next_id);
+                }
+                next_id += 1;
+            }
+        }
+    }
+    // T-017：图 → 题注的关联（T-071 的 `caption_owner` 规则：直接子节点，或紧跟前一个
+    // 兄弟 `Figure`）。只扫 `FigureCaption` 节点；无图文档这张表为空（零行为变化）。
+    let mut figure_captions: HashMap<usize, usize> = HashMap::new();
+    for index in 0..tree.nodes.len() {
+        let is_caption = tree
+            .nodes
+            .get(index)
+            .map(|node| node.kind == "FigureCaption")
+            .unwrap_or(false);
+        if !is_caption {
+            continue;
+        }
+        if let Some(owner) = caption_owner(tree, index) {
+            let owner_is_figure = tree
+                .nodes
+                .get(owner)
+                .map(|node| node.kind == "Figure")
+                .unwrap_or(false);
+            if owner_is_figure {
+                figure_captions.entry(owner).or_insert(index);
+            }
+        }
+    }
+    // 已被图流收进题注的节点（主循环跳过它们，但 `text_id` 照常前进）。
+    let mut consumed_caption: Vec<bool> = vec![false; tree.nodes.len()];
     // 标题块（文本 id 空间）先扫一遍：`TOC` 节点可能在标题之前，而条目必须来自
     // 全文档所有 `Heading`（按文档顺序）——不能在主循环里边走边收集。
     let mut headings: Vec<(BlockId, u8, String)> = Vec::new();
@@ -2045,12 +2280,19 @@ fn flows_styled_once(
     let mut info = GeneratedBlocks {
         heading_ids: headings.iter().map(|(id, _, _)| *id).collect(),
         page_ids: Vec::new(),
+        diagnostics: Vec::new(),
     };
     let mut flows: Vec<build::Flow> = Vec::with_capacity(tree.nodes.len());
     let mut styles: Vec<BlockStyle> = Vec::with_capacity(tree.nodes.len());
     let mut text_id = 0u32;
     let mut extra_id = text_total;
     for (i, block) in blocks.into_iter().enumerate() {
+        if consumed_caption.get(i).copied().unwrap_or(false) {
+            // 题注已被并进前面的图流（T-017）：不单独产文本流，但文本 id
+            // **照常前进**——否则图之后所有块的 `BlockId` 会整体漂移一位。
+            text_id += 1;
+            continue;
+        }
         if let Some((kind, text)) = block {
             let props = tree.nodes.get(i).map(|n| n.props).unwrap_or_default();
             // T-016：该块里的引用（按子节点顺序）→ 块文本里的字节位置。
@@ -2120,6 +2362,87 @@ fn flows_styled_once(
                 styles.push(body_style);
                 info.page_ids.push(BlockId(extra_id));
                 extra_id += 1;
+            }
+            // T-017：`Figure` → 图流（图 + 题注一个盒子）。资源名 = 节点 text。
+            //
+            // 两条**显式失败**路径（都不 panic、都不静默丢内容）：
+            // - 缺资源 → 诊断 `FigureMissingResource`，题注仍走旧文本块路径；
+            // - 图高 > 70% 版心 → 诊断 `FigureTooLarge`（MT-2003），拒放图、题注照排。
+            // 资源入口为 `None`（默认 `layout()`）时图**不进排版**，与 T-017 之前逐字段相同。
+            Some("Figure") => {
+                let (Some(num), Some(resources)) = (numbering, resources) else {
+                    continue;
+                };
+                let Some(node) = tree.nodes.get(i) else {
+                    continue;
+                };
+                let resource = node.text.trim();
+                // 题注节点（T-071 关联规则）与题注文本：编号标签 + 全角空格 + 原文；
+                // 题注节点在但文本为空时用标签兜底；图无题注时也用图标签兜底，
+                // 保证图至少有一个可落的题注行（图的 `PageItem` 由题注首行定位）。
+                let caption_index = figure_captions.get(&i).copied();
+                let caption_text = match caption_index {
+                    Some(c) => caption_block_text(tree, c, num)
+                        .or_else(|| num.labels.get(c).and_then(|label| label.clone())),
+                    None => None,
+                }
+                .or_else(|| num.labels.get(i).and_then(|label| label.clone()))
+                .unwrap_or_else(|| "图".to_string());
+                let Some(img) = resources.get(resource) else {
+                    info.diagnostics
+                        .push(LayoutDiagnostic::FigureMissingResource {
+                            node: i,
+                            resource: resource.to_string(),
+                        });
+                    continue;
+                };
+                let (width, height) = figure_image_size(img, setup);
+                let limit = Length::from_em_per_mille(setup.content_height(), FLOAT_AREA_PER_MILLE);
+                if !float_area_ok(setup.content_height(), &[height], FLOAT_AREA_PER_MILLE) {
+                    info.diagnostics.push(LayoutDiagnostic::FigureTooLarge {
+                        node: i,
+                        image_height: height,
+                        limit,
+                    });
+                    continue;
+                }
+                // 题注块 id：题注节点会产文本块 → 沿用它的文本 id（BlockId 契约）；
+                // 否则（无题注/空题注）从生成块 id 空间分配，**不插进文本 id 空间**。
+                let text_caption_id = caption_index
+                    .filter(|c| consumed_caption.get(*c).copied() != Some(true))
+                    .and_then(|c| text_ids.get(c).copied().flatten());
+                let caption_id = match text_caption_id {
+                    Some(id) => BlockId(id),
+                    None => {
+                        let id = BlockId(extra_id);
+                        extra_id += 1;
+                        id
+                    }
+                };
+                if let Some(c) = caption_index {
+                    if let Some(slot) = consumed_caption.get_mut(c) {
+                        *slot = true;
+                    }
+                }
+                let figure_id = BlockId(extra_id);
+                extra_id += 1;
+                flows.push(build::Flow::Figure(build::FigureFlow {
+                    id: figure_id,
+                    image: FigureImage {
+                        px_w: img.width_px,
+                        px_h: img.height_px,
+                        pixels: Arc::from(img.rgba.clone().into_boxed_slice()),
+                        left: Length::from_milli(
+                            (setup.content_width().milli() - width.milli()) / 2,
+                        ),
+                        width,
+                        height,
+                    },
+                    caption_id,
+                    caption_text,
+                    gap: Length::from_milli(setup.body_size.milli() / 2),
+                }));
+                styles.push(caption_style());
             }
             _ => {}
         }
@@ -2213,7 +2536,7 @@ pub(crate) fn layout_tree_flows_at(
     // T-072：门面与 [`layout`] 必须逐字段相等（`tests/toc.rs` 钉着），编号同样默认启用。
     let num = numbering(tree);
     let ((flows, styles, notes), _report, _diagnostics) =
-        flows_styled_with_numbering(tree, setup, font, Some(&num));
+        flows_styled_with_numbering(tree, setup, font, Some(&num), None);
     layout_flows(&flows, &styles, &notes, font, setup)
 }
 
