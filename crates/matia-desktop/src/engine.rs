@@ -146,9 +146,11 @@ pub(crate) struct ShellEngine {
     layout_diagnostics: Vec<LayoutDiagnostic>,
     /// 最近一次诊断的**结构化快照**（R-48）：状态栏摘要与「文档诊断」窗口共用的数据源。
     ///
-    /// 由 [`ShellEngine::set_layout_diagnostics`] 在每次排版/缓存复用后刷新；app 只读
-    /// 本字段、不重算——两条展示路径看到的永远是同一份"最近一次诊断"。
-    pub(crate) recent_diagnostics: Vec<DiagnosticEntry>,
+    /// 由 [`ShellEngine::set_layout_diagnostics`] 在每次排版/缓存复用后刷新。R-54 起本字段
+    /// **降为私有**：展示层只能经登记 API [`ShellEngine::recent_diagnostics`] 只读快照，
+    /// 写入仍只有 `set_layout_diagnostics` 一条路——两条展示路径看到的永远是同一份
+    /// "最近一次诊断"，也不会有人绕过统一落点直接改条目。
+    recent_diagnostics: Vec<DiagnosticEntry>,
     /// 最近一次诊断是否**沿用缓存**（R-48："缓存结果"标注的唯一真值）。
     ///
     /// 只有含图/开页眉页脚的文档走增量重排时才会为 `true`：那次编辑没有重建流，
@@ -729,6 +731,15 @@ impl ShellEngine {
         self.recent_diagnostics = self.build_diagnostic_entries();
     }
 
+    /// 最近一次诊断的结构化快照（R-54 登记 API）：状态栏摘要与「文档诊断」窗口的唯一数据源。
+    ///
+    /// 只读返回 `&[DiagnosticEntry]`：调用方**不能**改快照，诊断写入仍只有
+    /// [`ShellEngine::set_layout_diagnostics`] 一条路径（R-48 的唯一落点）。R-54 起
+    /// `recent_diagnostics` 字段降为私有，本方法替代字段直读（登记见 `tools/api-surface.txt`）。
+    pub(crate) fn recent_diagnostics(&self) -> &[DiagnosticEntry] {
+        &self.recent_diagnostics
+    }
+
     /// GUI 状态栏的诊断摘要（V-2 诊断通道 / R-48）：资源 issue + 布局诊断，多条截断 + 计数。
     ///
     /// 返回 `None` = 没有任何诊断（状态栏 note 保持原样——正常文档零变化）。
@@ -748,6 +759,21 @@ impl ShellEngine {
             .join("；");
         if total > shown {
             summary.push_str(&format!("；另 {} 条", total - shown));
+        }
+        Some(summary)
+    }
+
+    /// **状态栏展示**的诊断摘要（R-54）：在 [`ShellEngine::diagnostics_summary`] 之上追加缓存标注。
+    ///
+    /// 缓存复用（`diagnostics_cached == true`，只有含图/开页眉页脚的增量重排会出现）时，
+    /// 摘要末尾追加 [`CACHED_DIAGNOSTICS_NOTE`]——状态栏那条 `· … 摘要` 因此不再把
+    /// "最近一次全量建流的旧诊断"伪装成新鲜诊断。无诊断时仍是 `None`（正常文档 note 逐字节不变）。
+    pub(crate) fn diagnostics_display_summary(&self) -> Option<String> {
+        let mut summary = self.diagnostics_summary()?;
+        if self.diagnostics_cached {
+            summary.push('（');
+            summary.push_str(CACHED_DIAGNOSTICS_NOTE);
+            summary.push('）');
         }
         Some(summary)
     }
@@ -1288,6 +1314,13 @@ fn include_line_band(band: &mut Option<(i64, i64)>, block: &Block, line: &Line) 
 /// 3 条的依据：状态栏是一行文本，2~3 条已经能覆盖"坏图 + 缺图 + 图超高"这类典型组合；
 /// 再多就该看日志而不是挤在状态栏里。
 pub(crate) const MAX_DIAGNOSTIC_ITEMS: usize = 3;
+
+/// 缓存复用时的诊断文案（R-54：**状态栏摘要与「文档诊断」窗口共用这一句**）。
+///
+/// 只有含图/开页眉页脚的文档走增量重排且未重建流时，`diagnostics_cached` 才为 `true`——
+/// 那时诊断来自最近一次全量建流，不是本次编辑的产物，两条展示路径都必须把它标出来。
+pub(crate) const CACHED_DIAGNOSTICS_NOTE: &str =
+    "缓存结果：本次增量重排未重建流，诊断来自最近一次全量排版";
 
 /// [`crate::doc::resources::ResourceIssue`] → 稳定 `MT-xxxx` 编号。
 ///
@@ -2289,7 +2322,7 @@ mod tests {
         ];
         // 直接改私有字段后刷新快照（与生产路径 `set_layout_diagnostics` 同一条刷新入口）。
         engine.refresh_diagnostics();
-        let entries = &engine.recent_diagnostics;
+        let entries = engine.recent_diagnostics();
         assert_eq!(entries.len(), 2, "同一条诊断必须合并：{entries:?}");
         assert_eq!(entries[0].count, 2, "重复出现次数必须计数：{entries:?}");
         let summary = engine.diagnostics_summary().expect("有诊断");
@@ -2301,6 +2334,54 @@ mod tests {
             summary.contains("figs/other.png"),
             "不同资源必须各占一条：{summary}"
         );
+    }
+
+    /// R-54②：诊断快照从 pub(crate) 字段改为**登记 API**（`recent_diagnostics()`）——
+    /// 访问器返回的就是私有字段本身的只读切片（零拷贝借用，不是每调一次现算的新 Vec），
+    /// 且内容与唯一真值 [`ShellEngine::build_diagnostic_entries`] 逐条相等。
+    #[test]
+    fn test_recent_diagnostics_api_matches_field() {
+        let Some(font_bytes) = shell_font() else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let mut engine = ShellEngine::new_with_resources(
+            mem_doc(plain_tree()),
+            font_bytes,
+            "FONT.otf".into(),
+            ResourceMap::new(),
+        )
+        .expect("正常文档排版");
+        // 干净文档：登记 API 返回空切片（正常文档零诊断）。
+        assert!(
+            engine.recent_diagnostics().is_empty(),
+            "正常文档的诊断快照必须为空"
+        );
+        // 注入一条资源诊断并走 R-48 的唯一刷新入口。
+        engine.resource_issues = vec![ResourceIssue {
+            name: "figs/bad.png".to_string(),
+            message: "MT-4001 图像：坏数据".to_string(),
+        }];
+        engine.refresh_diagnostics();
+        let api = engine.recent_diagnostics();
+        let field_snapshot: &[DiagnosticEntry] = &engine.recent_diagnostics;
+        // ① 登记 API = 私有字段的同一份切片（指针相等 → 只读借用，不复制）。
+        assert_eq!(api.len(), field_snapshot.len(), "API 与字段长度必须一致");
+        assert_eq!(
+            api.as_ptr(),
+            field_snapshot.as_ptr(),
+            "登记 API 必须直接借用字段切片，而不是复制一份"
+        );
+        assert_eq!(
+            api,
+            engine.build_diagnostic_entries().as_slice(),
+            "登记 API 的内容必须与唯一真值 build_diagnostic_entries 逐条相等"
+        );
+        // ② 调用方拿到的是 `&[DiagnosticEntry]`：展示层（app）只能读、不能改快照。
+        let _typed: &[DiagnosticEntry] = api;
+        assert_eq!(api.len(), 1);
+        assert_eq!(api[0].code, "MT-4001");
+        assert_eq!(api[0].message, "图资源 figs/bad.png 已跳过");
     }
 
     /// R-48：含图文档（统一入口）走**缓存增量**时，诊断沿用上次全量建流 → 标注"缓存结果"，
@@ -2349,6 +2430,66 @@ mod tests {
             engine.diagnostics_summary().as_deref(),
             Some(before.as_str()),
             "缓存复用的诊断摘要必须与上次全量逐字相同"
+        );
+    }
+
+    /// R-54③：**缓存复用时展示摘要必须带「缓存」标注**（状态栏与详情窗口同一句文案），
+    /// 新鲜诊断不带标注；标注只追加在末尾，诊断正文逐字节不变（不污染 MT 编号点名）。
+    #[test]
+    fn test_cached_summary_label_text() {
+        use matia_core::edit::doc_map::DocMap;
+        use matia_core::edit::layout_cache::DirtySet;
+
+        let Some(font_bytes) = shell_font() else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        // 8×4000 黑图（96dpi → 1058pt > 70% 版心）→ MT-2003；资源表非空 → 统一入口。
+        let tree = figure_tree("figs/huge.png");
+        let mut resources = ResourceMap::new();
+        resources.insert("figs/huge.png".into(), black_image(8, 4000));
+        let mut engine = ShellEngine::new_with_resources(
+            mem_doc(tree.clone()),
+            font_bytes,
+            "FONT.otf".into(),
+            resources,
+        )
+        .expect("图超高文档首次排版");
+        // ① 首次全量建流 = 新鲜诊断：展示摘要不含缓存标注。
+        let fresh = engine
+            .diagnostics_display_summary()
+            .expect("图超高必须产诊断");
+        assert!(fresh.contains("MT-2003"), "新鲜摘要必须含 MT-2003：{fresh}");
+        assert!(
+            !fresh.contains("缓存"),
+            "首次全量建流是新鲜诊断，不得带缓存标注：{fresh}"
+        );
+        // ② 改末段一个字 → 缓存增量（未重建流）→ 展示摘要必须追加缓存标注文案。
+        let mut edited = tree.clone();
+        let last = edited.nodes.len() - 1;
+        edited.nodes[last].text.push('。');
+        let map = DocMap::build(&edited).expect("DocMap");
+        let dirty = DirtySet::from_changed_nodes(&map, &[last], false);
+        engine.set_tree(edited);
+        engine.relayout_dirty(&dirty).expect("含图增量重排");
+        assert!(engine.diagnostics_cached, "增量未重建流 → 诊断来自缓存");
+        let cached = engine
+            .diagnostics_display_summary()
+            .expect("缓存复用仍须显示诊断");
+        assert!(
+            cached.contains(CACHED_DIAGNOSTICS_NOTE),
+            "缓存复用的展示摘要必须含「缓存」标注（状态栏与详情窗口共用文案）：{cached}"
+        );
+        // ③ 标注只追加在末尾：缓存前后的诊断正文逐字节相同（MT-2003 不因标注丢失）。
+        assert!(
+            cached.starts_with(fresh.as_str()),
+            "缓存标注必须追加在摘要末尾、诊断正文逐字节不变：{cached} vs {fresh}"
+        );
+        // ④ 原始摘要仍是诊断正文本身（缓存标注只加在展示层，不改诊断内容）。
+        assert_eq!(
+            engine.diagnostics_summary().as_deref(),
+            Some(fresh.as_str()),
+            "缓存标注不得改变 diagnostics_summary 的诊断正文"
         );
     }
 

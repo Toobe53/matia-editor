@@ -118,7 +118,9 @@ use matia_presenter::ui_desc::ThemeContribution;
 
 use crate::edit_view::{next_blink_wait_ms, CanvasMap};
 use crate::editor::{draw_edit_overlay, Editor, InputInfo};
-use crate::engine::{length_from_pt, JournalState, ShellEngine, MAX_DIAGNOSTIC_ITEMS};
+use crate::engine::{
+    length_from_pt, JournalState, ShellEngine, CACHED_DIAGNOSTICS_NOTE, MAX_DIAGNOSTIC_ITEMS,
+};
 use crate::palette::{
     self, CommandAction, CommandPalette, NOT_IMPLEMENTED_NOTICE, PLUGIN_RUNTIME_UNAVAILABLE_NOTICE,
 };
@@ -1619,7 +1621,9 @@ impl MatiaApp {
     /// note 是**操作反馈**（"已打开 x"/"已按新参数重排"）。混在一起会让诊断被下一条
     /// 消息覆盖、或在每次重排时重复拼接。无诊断时返回原 note（正常文档 note 不变）。
     fn status_note(&self) -> Option<String> {
-        match (self.note.clone(), self.engine.diagnostics_summary()) {
+        // R-54：用带缓存标注的展示摘要（缓存复用 → 状态栏与详情窗口同一句「缓存结果」文案）；
+        // 无诊断时仍是 `None`，正常文档 note 逐字节不变。
+        match (self.note.clone(), self.engine.diagnostics_display_summary()) {
             (None, None) => None,
             (Some(note), None) => Some(note),
             (None, Some(diagnostics)) => Some(diagnostics),
@@ -1637,12 +1641,12 @@ impl MatiaApp {
         self.diagnostics_open
     }
 
-    /// 诊断详情窗口的只读行（与状态栏摘要**同源**：`ShellEngine::recent_diagnostics`）。
+    /// 诊断详情窗口的只读行（与状态栏摘要**同源**：`ShellEngine::recent_diagnostics` 登记 API）。
     ///
     /// 空 = 当前文档没有诊断（窗口显示"没有诊断"，不留一份过期列表）。
     fn diagnostics_lines(&self) -> Vec<String> {
         self.engine
-            .recent_diagnostics
+            .recent_diagnostics()
             .iter()
             .map(ToString::to_string)
             .collect()
@@ -1679,7 +1683,8 @@ impl MatiaApp {
                 if cached {
                     ui.colored_label(
                         tokens.fg_secondary,
-                        "缓存结果：本次增量重排未重建流，诊断来自最近一次全量排版。",
+                        // 与状态栏摘要**同一句文案**（R-54 ④）：文案只有 engine 一处真值。
+                        format!("{CACHED_DIAGNOSTICS_NOTE}。"),
                     );
                 }
                 ui.separator();
@@ -1990,16 +1995,12 @@ impl MatiaApp {
         }
         if group == "view" {
             self.view_theme_menu(ui);
-            // R-48：诊断详情窗口的菜单入口。无诊断时禁用（不弹空窗口）；
-            // 状态栏那条 `· …` 旁边还有同一个入口（有诊断时才出现）。
-            let has_diagnostics = self.engine.diagnostics_summary().is_some();
-            if ui
-                .add_enabled(
-                    has_diagnostics,
-                    egui::Button::new("诊断详情…").min_size(egui::vec2(200.0, 0.0)),
-                )
-                .on_disabled_hover_text("当前文档没有诊断")
-                .clicked()
+            // R-54：诊断详情入口**只在有诊断时渲染**——无诊断时整项消失（不再留 disabled
+            // 占位项）。状态栏那条 `· …` 旁边的入口用同一判据（`diagnostics_summary()`）。
+            if self.engine.diagnostics_summary().is_some()
+                && ui
+                    .add(egui::Button::new("诊断详情…").min_size(egui::vec2(200.0, 0.0)))
+                    .clicked()
             {
                 self.open_diagnostics_window();
             }
@@ -6466,7 +6467,7 @@ when = "export.format == \"html\""
             "正常样张不得有诊断"
         );
         assert!(
-            app.engine().recent_diagnostics.is_empty(),
+            app.engine().recent_diagnostics().is_empty(),
             "正常样张的诊断列表必须为空"
         );
         assert_eq!(app.status_note(), None, "正常文档 note 必须保持原样");
@@ -6523,7 +6524,7 @@ when = "export.format == \"html\""
             app.is_dirty(),
             "夹具必须真的改了文档（否则这条测试不证明缓存路径）"
         );
-        let after = &app.engine().recent_diagnostics;
+        let after = app.engine().recent_diagnostics();
         assert!(
             after.iter().any(|entry| entry.code == "MT-2005"
                 && entry.message.contains("Formula")
@@ -6539,6 +6540,87 @@ when = "export.format == \"html\""
         assert!(
             note.contains("MT-2005") && note.contains("Formula"),
             "编辑后状态栏必须仍显示 MT-2005：{note}"
+        );
+        let dir = path.parent().expect("容器路径有父目录").to_path_buf();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 一帧 `FullOutput` 里**真正画出来**的所有文本（按钮/标签/菜单项都落成 TextShape）。
+    fn rendered_texts(output: &egui::FullOutput) -> Vec<String> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 渲染内置「视图」菜单组（生产路径 `group_menu`），返回该帧画出的文本。
+    ///
+    /// 直接调渲染函数而不模拟"点开菜单"：菜单项文本是否出现只取决于 `group_menu` 的
+    /// 分支，不需要真菜单层的开合状态；这样断言的是**渲染结果**，不是某个内部布尔。
+    fn rendered_view_menu_texts(ctx: &egui::Context, app: &mut MatiaApp) -> Vec<String> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            max_texture_side: Some(8192),
+            ..Default::default()
+        };
+        let mut clicked = None;
+        let output = ctx.run_ui(input, |ui| app.group_menu(ui, "view", &mut clicked));
+        rendered_texts(&output)
+    }
+
+    /// R-54①：视图菜单**只在有诊断时**渲染「诊断详情…」入口——无诊断时整项消失
+    /// （不再渲染 disabled 占位项）；有诊断时同一渲染路径必须出现该入口（正控制）。
+    #[test]
+    fn test_diagnostics_menu_hidden_when_clean() {
+        // ① 干净文档（A-10 样张）：视图菜单里不得出现「诊断详情…」。
+        let Some((mut app, ctx, _painter)) = open_sample() else {
+            return;
+        };
+        assert_eq!(
+            app.engine().diagnostics_summary(),
+            None,
+            "A-10 样张必须无诊断（否则本用例的干净前提不成立）"
+        );
+        let clean_texts = rendered_view_menu_texts(&ctx, &mut app);
+        // 负控制的**正前提**：菜单确实渲染了（否则"没找到"是空帧假绿）。
+        assert!(
+            clean_texts.iter().any(|text| text.contains("插件主题")),
+            "视图菜单必须真的渲染出来（空帧会让『没有诊断详情』变成假阴性）：{clean_texts:?}"
+        );
+        assert!(
+            !clean_texts.iter().any(|text| text.contains("诊断详情")),
+            "无诊断时视图菜单不得渲染「诊断详情…」占位项：{clean_texts:?}"
+        );
+
+        // ② 正控制：同一渲染路径 + 有诊断的文档 → 「诊断详情…」必须出现。
+        let canonical = "format_version\t3\n\
+                         doc-0001\tDocument\t-\t0\t\n\
+                         par-0002\tParagraph\t0\t0\t公式之前的正文。\n\
+                         formula-0003\tFormula\t0\t0\tx + y = z\n";
+        let Some((mut diag_app, diag_ctx, _painter, path)) =
+            open_container_app("r54-menu", canonical.as_bytes(), Some("menu"), &[])
+        else {
+            return;
+        };
+        assert!(
+            diag_app.engine().diagnostics_summary().is_some(),
+            "Formula 节点必须产诊断（正控制前提）"
+        );
+        let diag_texts = rendered_view_menu_texts(&diag_ctx, &mut diag_app);
+        assert!(
+            diag_texts.iter().any(|text| text.contains("插件主题")),
+            "正控制的视图菜单也必须真的渲染：{diag_texts:?}"
+        );
+        assert!(
+            diag_texts.iter().any(|text| text.contains("诊断详情")),
+            "有诊断时视图菜单必须渲染「诊断详情…」入口：{diag_texts:?}"
         );
         let dir = path.parent().expect("容器路径有父目录").to_path_buf();
         let _ = std::fs::remove_dir_all(&dir);
