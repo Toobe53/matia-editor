@@ -45,7 +45,8 @@ R-39 统一入口 `LayoutOptions`（`1a944f1`）；T-067 示例插件包数据/�
 **CI 信任链**（`a96ab1d`）；**流程升级**（`4cb2fb1`）；**R-50 保存收尾**（`8dd303f`：自动保存/崩溃恢复/面板/content.json）；
 **layout.rs 拆 layout/ 纯移动**（`f37dabe`，三 sha 不变）；**G5 缓存 warm 0.28s + gates 23 步**（`fb09438`/`aeb6359`）；
 **独立 verifier 首次执行**（批次 23 三项 PASS，`make land` 147s）; **R-48 桌面诊断展示**（`d400ec1`：状态栏 MT-2005/MT-4001 + 详情窗口 + 缓存路径摘要）；
-**layout 第二步拆分**（`2d18c00`，mod.rs 3376→2204，三 sha 不变）；**Cargo profile line-tables-only**（`faf86e3`，target −22.9%）
+**layout 第二步拆分**（`2d18c00`，mod.rs 3376→2204，三 sha 不变）；**Cargo profile line-tables-only**（`faf86e3`，target −22.9%）; **layout 第三步拆分**（`59b7717`，mod.rs 2204→885，三 sha 不变）；
+**R-54 诊断收尾**（`6897f8a`）；**integrate.sh batch 落地模式**（`5867230`，每候选 land + 全批一次 gates、持久 target/integ）
 
 ## 1.5 2026-12-13 23:00 外部审查复核：发现新的 P0 级阻塞——保存闭环缺失
 

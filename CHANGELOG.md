@@ -5,6 +5,21 @@
 ## [Unreleased]
 
 ### Added
+- **R-53 layout 第三步拆分（纯移动，2026-12-14）**：`layout/mod.rs` 2204 → **885** 行，新增
+  `layout/{flows,toc,entries}.rs`（858/69/451）。多重集审计：删除的 1295 条非空行全部在新文件出现
+  （披露的 3 处调用点改 `flows_styled_with_resources`、2 个 generated 结构体 `pub(super)`、可见性标注）；
+  **三形态样张 sha 逐字节不变**；api-surface 仅 17 行路径迁移（R8 新增 0）。剩余：mod.rs 885 行 =
+  PageSetup + 跨子模块私有 helpers + 门面 + tests（322 行；独立 tests 文件会触发 G2b R2 误红，故留内联）。
+- **R-54 诊断收尾（2026-12-14）**：无诊断时视图菜单不渲染「诊断详情…」占位项（有诊断才出现）；
+  `ShellEngine::recent_diagnostics()` 改为登记 API（零拷贝借用、R8 登记 2 行）；
+  缓存复用摘要追加「缓存结果」标注（`starts_with(fresh)` 正文不变）；状态栏/详情窗口共用文案。
+  证据：desktop 97 passed（3 条新测试：菜单隐藏+正控制、API 指针/内容相等、缓存标注 starts_with+原摘要不变）；
+  smoke PASS。已知残留：菜单测试走生产渲染函数但未做真实 GUI 手验。
+- **integrate.sh batch 落地模式（R-52 收尾，2026-12-14）**：`land --batch <branches>`——同批候选逐合并进
+  临时集成树、**每候选 `make land`、全批只跑一次 `make gates`**、绿则整批原子 ff 落 main、红则指出
+  候选+步骤（merge|land|gates）并整批回退 main 不动；持久 `target/integ`（不再 rm -rf，磁盘低于阈值只清
+  N 天未动的 `target/<worker>`）；旧单候选行为与 `selftest` 保留。自证 `selftest --batch`：
+  land×3 + gates×1 落地、land 红 gates 不跑、gates 红只跑 1 次且 main 不动、`target/integ` 哨兵保留。
 - **R-48 桌面诊断展示（2026-12-14）**：engine 汇总布局诊断（MT-2005 不支持节点类型+数量、MT-2003 图超高、
   MT-4001 缺图资源）与资源诊断（去重计数、最多 N 条+"另 N 条"），并保留最近一次摘要供缓存路径显示；
   状态栏显示摘要（正常文档 note 逐字节不变），视图菜单/状态栏按钮打开只读"诊断详情"列表窗口。

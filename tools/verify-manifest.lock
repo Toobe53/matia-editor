@@ -18,6 +18,7 @@ test_build_with_headers_without_manifest_title_omits_even_header	docs/verify/hea
 test_build_with_missing_resource_reports_diagnostic	docs/verify/figure.verify.md
 test_build_without_headers_is_byte_identical_to_old_entry	docs/verify/headers.verify.md
 test_cached_document_diagnostics_survive_relayout	docs/verify/diagnostics.verify.md
+test_cached_summary_label_text	docs/verify/diagnostics.verify.md
 test_canonical_extreme_inputs_never_panic	docs/verify/robust.verify.md
 test_canonical_with_colspan_prop_is_rejected	docs/verify/table.verify.md
 test_capability_gap_is_reported_before_export	docs/verify/render.verify.md
@@ -62,6 +63,7 @@ test_cut_removes_and_copies	docs/verify/edit.verify.md
 test_decode_png_rejects_malformed_variants	docs/verify/robust.verify.md
 test_delete_selection_inverse	docs/verify/edit.verify.md
 test_delete_selection_removes_text	docs/verify/edit.verify.md
+test_diagnostics_menu_hidden_when_clean	docs/verify/diagnostics.verify.md
 test_doc_features_empty_requirement_always_ok	docs/verify/doc.verify.md
 test_doc_features_unsupported_is_refused	docs/verify/doc.verify.md
 test_doc_key_order_stable	docs/verify/doc.verify.md
@@ -352,6 +354,7 @@ test_read_entries_rejects_aggregate_over_limit	docs/verify/limits.verify.md
 test_read_entries_under_limit_roundtrip	docs/verify/limits.verify.md
 test_read_entry_failures_are_none	docs/verify/robust.verify.md
 test_read_entry_single_limit_unchanged	docs/verify/limits.verify.md
+test_recent_diagnostics_api_matches_field	docs/verify/diagnostics.verify.md
 test_redo_routes_patch_back_to_own_bucket	docs/verify/plugin.verify.md
 test_registry_has_three_builtin_exporters	docs/verify/render.verify.md
 test_relayout_dirty_uses_incremental_cache	docs/verify/edit.verify.md

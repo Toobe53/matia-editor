@@ -13,3 +13,8 @@
 - [ ] 负控制：正常文档 note 逐字符等于"已打开 <path>"、status_text 帧前后逐字节相同、详情列表空（test_normal_document_status_unchanged）
 - [ ] 缓存路径：编辑后重排前后摘要逐字相同（不重排也保留最近诊断）（test_cached_document_diagnostics_survive_relayout）
 - [ ] engine 去重计数与缓存标注：同 (code,message) 合并计数、缓存复用时 `diagnostics_cached` 为真（test_recent_diagnostics_dedupes_and_counts / test_cached_diagnostics_are_marked_when_incremental_reuses_cache）
+
+## R-54 收尾（`6897f8a`）
+- [ ] 无诊断时视图菜单不渲染「诊断详情…」占位项；有诊断时（同一生产渲染路径）必须出现；正控制「插件主题」排除空帧假绿（test_diagnostics_menu_hidden_when_clean）
+- [ ] `recent_diagnostics()` 登记 API 零拷贝借用字段（`as_ptr()` 相等）、内容与唯一真值逐条相等、干净文档空切片（test_recent_diagnostics_api_matches_field）
+- [ ] 缓存复用摘要含「缓存」标注且 `starts_with(fresh)`（正文逐字节不变）、`diagnostics_summary()` 语义不变（test_cached_summary_label_text）

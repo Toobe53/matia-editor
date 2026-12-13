@@ -45,9 +45,9 @@
 | tsplit2 | `layout/mod.rs` + 新 `layout/{paragraphs,furniture,flow}.rs` + 批准例外 `tools/api-surface.txt`（路径迁移） | 2026-12-14T01:05+08:00 | — | R-53① | **done**（2d18c00，经 0d74dce 进 main） |
 | tuidiag | `desktop/{app,engine}.rs` | 2026-12-14T01:05+08:00 | — | R-48 | **done**（d400ec1，经 e786c7b 进 main） |
 | tprof | `Cargo.toml` + 批准例外 `docs/dev/ai-velocity-guide.md`（§10/§3.1） | 2026-12-14T01:05+08:00 | — | R-52③ | **done**（faf86e3/bccb493，经 67733cc 进 main） |
-| tsplit3 | `crates/matia-core/src/layout/mod.rs` + 新 `layout/{flows,toc,entries}.rs`（纯移动） | 2026-12-14T01:20+08:00 | 2026-12-14T03:30+08:00 | R-53 第三步 | **open** |
-| tguidiag2 | `crates/matia-desktop/src/{app,engine}.rs` | 2026-12-14T01:20+08:00 | 2026-12-14T02:40+08:00 | R-54 | **open** |
-| tinteg | `scripts/integrate.sh` | 2026-12-14T01:20+08:00 | 2026-12-14T02:40+08:00 | R-52 收尾 | **open** |
+| tsplit3 | `layout/mod.rs` + 新 `layout/{flows,toc,entries}.rs` + 批准例外 api-surface 路径迁移 | 2026-12-14T01:20+08:00 | — | R-53 第三步 | **done**（59b7717，经 9c73ca3 进 main） |
+| tguidiag2 | `desktop/{app,engine}.rs` + api-surface 追加 2 行（批准例外） | 2026-12-14T01:20+08:00 | — | R-54 | **done**（6897f8a，经 96979cd 进 main） |
+| tinteg | `scripts/integrate.sh` | 2026-12-14T01:20+08:00 | — | R-52 收尾 | **done**（5867230，经 d95a77e 进 main） |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |

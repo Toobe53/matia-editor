@@ -219,6 +219,10 @@ grep -rn 'test_contract_block_height_and_page_fields' crates/        # → 0 命
 | **T-098**（R-48） | 桌面诊断展示：状态栏摘要 + 诊断详情窗口 + 缓存路径最近诊断 | `desktop/{app,engine}.rs` | R-48 | 6 | 4+2 条测试内容断言；正常文档不变；smoke PASS | — | **已完成（`d400ec1`，经 `e786c7b` 进 main）**；R-54 收尾 |
 | **T-099**（R-53①） | layout 第二步拆分：paragraphs/furniture/flow（纯移动） | `layout/mod.rs` + 新 3 文件 · `tools/api-surface.txt`（批准例外） | R-53 | 2 | 1178 行 moved 对等；三 sha 不变；R8 新增 0 | — | **已完成（`2d18c00`，经 `0d74dce` 进 main）**；mod.rs 余 2204 行待第三步（R-53） |
 | **T-100**（R-52③） | Cargo dev/test profile `line-tables-only`（体积/时间/调试可用性验证） | `Cargo.toml` · `docs/dev/ai-velocity-guide.md`（授权例外） | R-52 | 2 | target −22.9%；panic 栈 file:line；lib 186 passed | — | **已完成（`faf86e3`/`bccb493`，经 `67733cc` 进 main）** |
+| **T-101**（R-53） | layout 第三步拆分：flows/toc/entries（纯移动） | `layout/mod.rs` + 新 3 文件 · api-surface 路径迁移（批准例外） | R-53 | 1 | 多重集 1295 行全出现；三 sha 不变；R8 新增 0 | — | **已完成（`59b7717`，经 `9c73ca3` 进 main）**；mod.rs 余 885 行 |
+| **T-102**（R-54） | 诊断收尾：菜单占位隐藏 + recent_diagnostics 登记 API + 缓存标注断言 | `desktop/{app,engine}.rs` · api-surface 追加 2 行（批准例外） | R-54 | 3 | desktop 97 passed；smoke PASS | — | **已完成（`6897f8a`，经 `96979cd` 进 main）** |
+| **T-103**（R-52 收尾） | integrate.sh batch 模式（每候选 land + 一次 gates）+ 持久 target/integ | `scripts/integrate.sh` | R-52 | 3 | selftest 4/4 + batch selftest 4/4（land×3/gates×1/红退回/哨兵保留） | — | **已完成（`5867230`，经 `d95a77e` 进 main）**；main 前进场景善后文案待修 |
+
 
 
 
