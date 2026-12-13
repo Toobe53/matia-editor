@@ -132,8 +132,7 @@ cargo nextest run --workspace          # 日常；不跑 doctest
 | 模式 | 退出码 | 含义 |
 |---|---|---|
 | `--check`（默认） | **0** | 体检完成；缺失只是 ⚠️，**不影响退出码** |
-| `--require` | 0 / **1** | sccache 与 cargo-nextest 都在 → 0；缺任一 → 1，**每个缺失项一行**
-`❌ 缺少必需工具：<名字>（安装：<命令>）` |
+| `--require` | 0 / **1** | sccache 与 cargo-nextest 都在 → 0；缺任一 → 1，**每个缺失项一行** `❌ 缺少必需工具：<名字>（安装：<命令>）` |
 | `--apply-env` | **0** | 有 sccache：stdout 恰一行 `export RUSTC_WRAPPER=sccache`；没有：stdout 为空、说明走 stderr |
 | 参数错误 / 不在仓库根 | **2** | 用法错误，不冒充"体检失败" |
 
