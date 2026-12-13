@@ -23,3 +23,11 @@ codegen-units = 1
 panic = "unwind"
 debug = "line-tables-only"
 strip = "none"
+
+# R-52③：dev/test 只保留行号调试信息——panic 栈仍有 file:line，target 体积显著下降。
+# 与 release 对齐（ADR-0009 要能还原栈）；完整调试信息（debug=2）改为按需临时开启。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
