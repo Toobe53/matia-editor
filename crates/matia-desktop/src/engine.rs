@@ -1016,6 +1016,11 @@ fn layout_diagnostic_summary(diagnostic: &LayoutDiagnostic) -> String {
             format!("缺图资源 {resource}（{code}）")
         }
         LayoutDiagnostic::FigureTooLarge { .. } => format!("图超高被拒放（{code}）"),
+        // V-6/R-48（跨 owner 最小 arm，2026-12-13 tbugcap 加；与 tsave 协调过位置）：
+        // 布局不支持节点类型时**必须点名**（类型 + 数量），不许静默少排。
+        LayoutDiagnostic::UnsupportedNode { kind, count } => {
+            format!("{count} 个 {kind} 节点不支持（{code}）")
+        }
     }
 }
 

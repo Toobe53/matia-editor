@@ -1242,6 +1242,74 @@ fn is_layout_candidate(kind: &str) -> bool {
     matches!(kind, "Heading" | "Paragraph" | "Exercise" | "Text")
 }
 
+/// 节点 `kind` 是否**被布局消费/已知**（V-6 的不支持节点判据的唯一实现）。
+///
+/// 白名单而不是黑名单：布局只认这几类节点，其余 kind 没有排版语义（`Formula`/
+/// `Index`/`TocEntry`/`Math`/任意规范外未知 kind），必须由
+/// [`unsupported_node_kinds`] 报出来，**禁止静默丢弃**（外部审查 ⑤ / R-48）。
+///
+/// 白名单按"这一段代码怎么消费它"分组：
+/// - 文本块：`is_layout_candidate` 的四类（[`paragraphs_indexed`] 的唯一过滤规则）；
+/// - 生成块：`flows_styled_once` 主循环显式 match 的 `Table`/`TOC`/`PageNumber`/
+///   `FigureList`/`Figure`（T-015/T-017/T-019/TD-17）；
+/// - 题注：`FigureCaption`/`TableCaption`（编号入口下作为正文块；空题注不产块
+///   但**不是**不支持——它是"没有可排的文本"，不是"这个类型不认识"）；
+/// - 表格子树：`TableRow`/`TableCell`（`layout/table.rs::build_table` 按父节点消费）；
+/// - 行内：`Span`（既有测试/迁移夹具的行内文本载体：父块文本为空时被**聚合**进块
+///   文本，见 [`node_block_with`]）、`CrossRef`（编号替换）、`FootnoteRef`（注区引用）；
+/// - 脚注正文：`Footnote`（`footnote_input` → 页底注区）；
+/// - 结构容器：`Document`（根）/`Section`（块级容器）——本就不产块，不是丢弃。
+fn is_layout_known_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        // 文本块（is_layout_candidate）
+        "Heading" | "Paragraph" | "Exercise" | "Text"
+        // 生成块（flows_styled_once 主循环显式消费）
+        | "Table" | "TOC" | "PageNumber" | "FigureList" | "Figure"
+        // 题注（随宿主/正文块；空题注不产块 ≠ 不支持）
+        | "FigureCaption" | "TableCaption"
+        // 表格子树（layout/table.rs 消费）
+        | "TableRow" | "TableCell"
+        // 行内节点（聚合进父块文本 / 引用替换 / 注区引用）
+        | "Span" | "CrossRef" | "FootnoteRef"
+        // 脚注正文（注区消费）
+        | "Footnote"
+        // 结构容器（本就不产块）
+        | "Document" | "Section"
+    )
+}
+
+/// 文档里被布局**丢弃**的节点类型统计（V-6 / R-48）：`(kind, count)`。
+///
+/// 返回顺序 = 每类首个节点在 `tree.nodes` 里的文档顺序；同类节点合并成一条
+/// （`count` = 该 kind 的节点数）。判据是 [`is_layout_known_kind`] 的白名单——
+/// 与 [`flows_styled_once`] 建流时用的是**同一份判据**，不会出现"建流丢了但诊断没报"
+/// 或反过来"报了但内容其实排进去了"的分叉。
+///
+/// 空 `Tree` / 全部节点的 kind 都被支持时返回空 `Vec`（不产空诊断：正常文档零噪音）。
+///
+/// 为什么独立成 `pub fn`（与 [`numbering`] 同款纯计算）：桌面壳的**缓存路径不重排**
+/// （`default_layout_diagnostics`），R-48 下一批要展示"哪些节点没排"时可以直接用这份
+/// 纯计算补诊断，不必为了诊断再排一遍整本书。
+pub fn unsupported_node_kinds(tree: &Tree) -> Vec<(String, usize)> {
+    // 不同 kind 的数量在真实文档里是个位数（B1 压力书 18 类里 7 类不支持），
+    // 线性查找比哈希表更省——而且天然保持"首次出现"的文档顺序。
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for node in &tree.nodes {
+        if is_layout_known_kind(&node.kind) {
+            continue;
+        }
+        match out
+            .iter_mut()
+            .find(|(kind, _)| kind.as_str() == node.kind.as_str())
+        {
+            Some((_, count)) => *count += 1,
+            None => out.push((node.kind.clone(), 1)),
+        }
+    }
+    out
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 自动编号 + 交叉引用（T-071 / TD-18 收口）
 //
@@ -1339,6 +1407,27 @@ pub enum LayoutDiagnostic {
         /// 上限（`float_area_ok(content_height, [image_height], 700)` 的边界值）
         limit: Length,
     },
+    /// 布局**不支持**的节点类型（V-6 / R-48）：**不静默丢弃**。
+    ///
+    /// 同一 kind 在文档里的所有节点**合并成一条**（`count` = 节点数），按文档顺序
+    /// 首次出现排列。判据是白名单 [`unsupported_node_kinds`]：文本块四类、表格/图/
+    /// 题注/目录等已接通节点、行内节点与结构容器之外的一切 kind（`Formula`/`Index`/
+    /// `TocEntry`/`Math`/规范外未知 kind……）都报。
+    ///
+    /// 这些节点没有对应的排版语义（块级节点内容不进版面；行内子节点可能被父块的
+    /// "空父节点聚合子节点文本"规则降级成普通正文，但节点语义/样式丢失）。
+    /// 诊断只报告"哪些类型没被支持"，**不改写内容、不 panic、不降级成错误**：
+    /// 内容照旧原样留在 `Tree` 里（未知节点保留是 `doc` 层契约，`doc.verify.md` 钉着），
+    /// 调用方（CLI stderr / 桌面状态栏，R-48 下一批接线）据此提示用户"这份文档里
+    /// 有 N 个 X 节点没有被排版"。
+    ///
+    /// 空节点（如 `Paragraph` 无文本）**不算**不支持：它们按 PRD §7.1 本就不产块。
+    UnsupportedNode {
+        /// 节点 kind（`doc::Node::kind` 原样，不做大小写/别名归一）
+        kind: String,
+        /// 该 kind 在文档里被布局丢弃的节点数（同类合并）
+        count: usize,
+    },
 }
 
 impl LayoutDiagnostic {
@@ -1346,13 +1435,16 @@ impl LayoutDiagnostic {
     ///
     /// - 悬空/重复引用 → `MT-2001`（`numbering-crossref-spec.md` §3：MT-2001 级警告）；
     /// - 缺图资源 → `MT-4001`（与 `doc::resources` 的解码失败同一类"图像装不下"）；
-    /// - 图超大 → `MT-2003`（`Code::LayoutBlockOverflow`，`content-format-rules.md` §2）。
+    /// - 图超大 → `MT-2003`（`Code::LayoutBlockOverflow`，`content-format-rules.md` §2）；
+    /// - 不支持节点 → `MT-2005`（V-6 分配；`MT-2004` 被 PRD 附录 D 的"表格跨页失败"与
+    ///   `engine-capability-spec.md` 的插件 prop 预留，不复用）。
     pub fn code(&self) -> &'static str {
         match self {
             LayoutDiagnostic::DanglingCrossRef { .. }
             | LayoutDiagnostic::DuplicateCrossRefTarget { .. } => "MT-2001",
             LayoutDiagnostic::FigureMissingResource { .. } => "MT-4001",
             LayoutDiagnostic::FigureTooLarge { .. } => "MT-2003",
+            LayoutDiagnostic::UnsupportedNode { .. } => "MT-2005",
         }
     }
 }
@@ -2665,9 +2757,17 @@ fn flows_styled_once(
     let mut extra_id = text_total;
     for (i, block) in blocks.into_iter().enumerate() {
         if consumed_caption.get(i).copied().unwrap_or(false) {
-            // 题注已被并进前面的图流（T-017）：不单独产文本流，但文本 id
-            // **照常前进**——否则图之后所有块的 `BlockId` 会整体漂移一位。
-            text_id += 1;
+            // 题注已被并进前面的图流（T-017）：不单独产文本流，但它**占住的文本 id**
+            // 要照常跳过——否则图之后所有块的 `BlockId` 会整体漂移一位。
+            //
+            // R-45①：**只有真的产出了文本块的题注才占文本 id**。空 `FigureCaption`
+            // 被图流消费后不产块（`caption_block_text` 对空题注返回 `None`），若无条件
+            // `text_id += 1` 会在文本 id 空间留下空洞 → 后续正文块 id 越过
+            // `text_total`，与图兜底题注块的生成块 id 撞车 → `stack.rs::figure_of`
+            // 按题注 id 查图时把同一张图再 push 一次（最小复现 images=2）。
+            if block.is_some() {
+                text_id += 1;
+            }
             continue;
         }
         if let Some((kind, text)) = block {
@@ -2871,6 +2971,15 @@ fn flows_styled_once(
         .iter()
         .map(|caption| figure_caption_blocks.get(caption).copied())
         .collect();
+    // V-6 / R-48：布局不支持的节点类型**禁止静默丢弃**——每个 kind 一条诊断（同类合并
+    // 计数）。放在主循环之后统一扫一遍（而不是在每个 `_ => {}` 分支里计数）：这样
+    // "被跳过"的每个节点恰好被统计一次，不受消费顺序/两 pass 迭代影响（诊断只来自
+    // 最终那一份流，见 `flows_styled_with_numbering`）。
+    info.diagnostics.extend(
+        unsupported_node_kinds(tree)
+            .into_iter()
+            .map(|(kind, count)| LayoutDiagnostic::UnsupportedNode { kind, count }),
+    );
     (flows, styles, footnotes.notes, info)
 }
 
