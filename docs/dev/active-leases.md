@@ -31,6 +31,7 @@
 | tfooterwire | `crates/matia-cli/src/main.rs` | 2026-12-13T20:45+08:00 | — | V-2 接线/R-38 | **done**（38d78eb，经 d71424d 进 main） |
 | tcaption | `crates/matia-core/src/layout.rs` | 2026-12-13T20:45+08:00 | — | T-079 | **done**（9d31f9a，经 baccbe6 进 main） |
 | tformat | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T20:45+08:00 | — | R-38 | **done**（ad5260a，经 ad5260a 进 main） |
+| tmerge | `crates/matia-core/src/layout.rs` · `crates/matia-cli/src/main.rs` | 2026-12-13T21:30+08:00 | 2026-12-14T00:30+08:00 | R-39 入口合并 | **open** |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |
