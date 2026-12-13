@@ -62,10 +62,11 @@
 #![allow(clippy::doc_markdown)] // 文档里大量 `CharProc`/`TJ`/`gid` 属于 PDF 术语，不逐一双反引号
 
 use crate::geom::Length;
-use crate::layout::{GlyphBox, LayoutResult, Page, PageImage, PageItem, PageSetup};
+use crate::layout::{Block, GlyphBox, LayoutResult, Line, Page, PageImage, PageItem, PageSetup};
 use crate::outline::{to_pdf_ops, PathCmd, Point};
 use crate::render::pdf_text::TextLayer;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -84,6 +85,145 @@ fn em_width(g: &GlyphBox) -> i32 {
     } else {
         1000
     }
+}
+
+// ---------------------------------------------------------------------------
+// 文本层字符项（T-073 / S-19 / ADR-0024）：块文本 → 每个字形实例的 ToUnicode 映射
+// ---------------------------------------------------------------------------
+
+/// 文本层的一个字符项：一个**字形实例**及其要抽取的文本。
+///
+/// 与 [`GlyphBox`] 的一对一关系由 [`text_items`] 保证（**一个字形实例一个项**，
+/// 不增不减）：`tests/pdf_size.rs` 的"文本层码数 == 排版字形实例数"因此继续成立。
+/// 与字形不同的只有 `text`：它可能是一个多码点的簇文本（连字 `fi`）或
+/// "本字形文本 + 紧跟的空白"（KP 胶不产字形，空白靠这里回填）。
+pub(crate) struct TextItem<'a> {
+    /// 字形号（Type0 走 CID 分派、Type3 走 TextLayer 登记）
+    gid: u16,
+    /// ToUnicode 映射文本（空串 = 多字形簇的后续字形，不写映射）
+    text: Cow<'a, str>,
+    /// 字形步进（1/1000 em；`/Widths`/`TJ` 位移口径）
+    advance_milli: i32,
+    /// 字形落点 x（L1 排版坐标）
+    x: Length,
+    /// 字号（1/1000 pt）
+    size_milli: i32,
+}
+
+/// `s` 行首的连续空白（含 U+3000；空白是 KP 胶、没有字形，要回填进相邻映射）。
+fn leading_whitespace(s: &str) -> &str {
+    let end = s
+        .char_indices()
+        .find(|(_, c)| !c.is_whitespace())
+        .map(|(i, _)| i)
+        .unwrap_or(s.len());
+    s.get(..end).unwrap_or("")
+}
+
+/// 旧路径：没有块文本时按字形 `ch` 造字符项（生成块/兜底路径，行为与 T-072 之前相同）。
+fn glyph_text_items(line: &Line) -> Vec<TextItem<'_>> {
+    line.glyphs
+        .iter()
+        .map(|g| TextItem {
+            gid: g.gid.to_u32() as u16,
+            text: Cow::Owned(g.ch.to_string()),
+            advance_milli: em_width(g),
+            x: g.x,
+            size_milli: g.size.milli(),
+        })
+        .collect()
+}
+
+/// 一行 → 文本层字符项（**一个字形实例一项**）。规则见 ADR-0024 §3：
+///
+/// 1. 块文本为空 / 簇区间与文本对不上（含 RTL 的乱序簇）→ 退回字形 `ch`（旧行为）；
+/// 2. 同一簇的连续字形共享 `[cluster_start, cluster_end)`：簇文本按**字符序**分摊给
+///    该簇的字形（1 字形多码点 = 连字，1 字形 1 码点 = 常规；多字形簇的后续字形分不到
+///    字符时映射为空串——内容流里仍占一个码，码数不变量不破）；
+/// 3. 两个簇之间的**空白**（KP 胶，源文本里有、字形里没有）挂到**前一个**字形的映射
+///    尾部：`"o" + " " → "o "`。行末空白同样挂在行末字形上（下一行首簇之前的空白
+///    因此只被前一行消费一次）。
+fn text_items<'a>(block: &'a Block, line: &'a Line) -> Vec<TextItem<'a>> {
+    if block.text.is_empty() {
+        return glyph_text_items(line);
+    }
+    // 簇起点必须单调不减且落在块文本的字符边界上；否则退回字形反推（旧行为，
+    // 不产错序文本）。RTL 的视觉序簇（T-41）走这条兜底。
+    let monotonic = line
+        .glyphs
+        .windows(2)
+        .all(|w| w.first().map(|g| g.cluster_start) <= w.get(1).map(|g| g.cluster_start));
+    if !monotonic {
+        return glyph_text_items(line);
+    }
+    let glyphs = &line.glyphs;
+    let mut out: Vec<TextItem<'a>> = Vec::with_capacity(glyphs.len());
+    let mut i = 0usize;
+    while i < glyphs.len() {
+        let Some(first) = glyphs.get(i) else {
+            break;
+        };
+        let start = first.cluster_start;
+        let end = first.cluster_end;
+        let mut j = i + 1;
+        while let Some(next) = glyphs.get(j) {
+            if next.cluster_start == start && next.cluster_end == end {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        let group_len = j.saturating_sub(i);
+        let cluster = block.text.get(start as usize..end as usize);
+        // 本簇之后的空白：到本行下一簇起点为止；本行末簇则扫到块文本里第一个非空白。
+        let whitespace = match glyphs.get(j).map(|g| g.cluster_start as usize) {
+            Some(next_start) => block
+                .text
+                .get(end as usize..next_start)
+                .map(leading_whitespace),
+            None => block.text.get(end as usize..).map(leading_whitespace),
+        }
+        .unwrap_or("");
+        let chars: Vec<(usize, char)> = match cluster {
+            Some(t) => t.char_indices().collect(),
+            None => Vec::new(),
+        };
+        for k in 0..group_len {
+            let Some(g) = glyphs.get(i + k) else {
+                continue;
+            };
+            let piece: Cow<'a, str> = if chars.is_empty() {
+                // 区间非法（理论上不可能）：这一格退回字形首字符，不丢字形码。
+                Cow::Owned(g.ch.to_string())
+            } else if k + 1 < group_len {
+                match (chars.get(k), cluster) {
+                    (Some(&(off, c)), Some(t)) => {
+                        Cow::Borrowed(t.get(off..off + c.len_utf8()).unwrap_or(""))
+                    }
+                    _ => Cow::Borrowed(""),
+                }
+            } else {
+                match (chars.get(k), cluster) {
+                    (Some(&(off, _)), Some(t)) => Cow::Borrowed(t.get(off..).unwrap_or("")),
+                    _ => Cow::Borrowed(""),
+                }
+            };
+            let text = if k + 1 == group_len && !whitespace.is_empty() {
+                Cow::Owned(format!("{piece}{whitespace}"))
+            } else {
+                piece
+            };
+            out.push(TextItem {
+                gid: g.gid.to_u32() as u16,
+                text,
+                advance_milli: em_width(g),
+                x: g.x,
+                size_milli: g.size.milli(),
+            });
+        }
+        i = j;
+    }
+    out
 }
 
 /// 定点 → pt 字面量（三位小数）。
@@ -240,6 +380,36 @@ pub fn layout_to_pdf_with_bleed(
         return pdf;
     }
     layout_to_pdf_type3(res, font, bleed)
+}
+
+/// 从排版结果重建 **PDF 文本层序列**（T-073 / S-19 的公开可观测面）。
+///
+/// 返回 = 文本层里每个字符项的 ToUnicode 目标串按文档顺序拼接，每行后加 `\n`。
+/// 与两条 PDF 写入路径（Type0 / Type3 兜底）**共用同一个字符项来源**
+/// [`text_items`]，所以它不是"另算一遍"的平行实现：写进 PDF 的内容流是这个序列的
+/// 编码，From `/ToUnicode` 反解回来就得到本函数的结果。
+///
+/// 契约（`tests/pdf_text_100.rs::test_text_layer_sequence_roundtrip_100pct` 钉着）：
+/// 把本函数结果里的 `\n` 去掉，必须与源块文本序列**逐字节相等**——空白（KP 胶）
+/// 不丢，连字多码点逐字符还原。生成块（表格/目录/页码）没有块文本，走字形反推
+/// 兜底（它们的空白仍可能丢，这是记录在 ADR-0024 §5 的已知边界）。
+pub fn to_pdf_text(res: &LayoutResult) -> String {
+    let mut out = String::new();
+    for page in &res.pages {
+        for block in &page.blocks {
+            for line in &block.lines {
+                let items = text_items(block, line);
+                if items.is_empty() {
+                    continue;
+                }
+                for item in &items {
+                    out.push_str(item.text.as_ref());
+                }
+                out.push('\n');
+            }
+        }
+    }
+    out
 }
 
 /// `#[cfg(test)]` 直通 Type3 兜底路径的测试入口。
@@ -487,21 +657,22 @@ fn layout_to_pdf_type0(
     // R-07：出血框子句。`None` → 空串 → 页对象字节与改前**完全相同**（默认行为不变）。
     let bleed_clause = bleed.map(|b| bleed_box_clause(s, b)).unwrap_or_default();
 
-    // ---- 1) 收集本份文档用到的字形（文档顺序）----
+    // ---- 1) 收集本份文档用到的字形（文档顺序；T-073：映射文本来自块文本）----
     let mut gids: BTreeSet<u16> = BTreeSet::new();
-    let mut pairs: Vec<(u16, char, i32)> = Vec::new();
+    // (gid, 映射文本, 步进)。映射文本可以是多码点（连字簇 / 带空白的字形），
+    // 同一个 gid 因此可能有多个映射 → 后面按 (gid, 文本) 分派 CID。
+    let mut pair_instances: Vec<(u16, String, i32)> = Vec::new();
     for page in &res.pages {
         for block in &page.blocks {
             for line in &block.lines {
-                for g in &line.glyphs {
-                    let gid = g.gid.to_u32() as u16;
-                    gids.insert(gid);
-                    pairs.push((gid, g.ch, em_width(g)));
+                for item in text_items(block, line) {
+                    gids.insert(item.gid);
+                    pair_instances.push((item.gid, item.text.into_owned(), item.advance_milli));
                 }
             }
         }
     }
-    if pairs.is_empty() {
+    if pair_instances.is_empty() {
         // 空文档交给 Type3 路径：它在这条输入上的产物已被测试钉住。
         return None;
     }
@@ -509,21 +680,27 @@ fn layout_to_pdf_type0(
     // 原字体 gid → charset 里的 CID（读不出来就回退）
     let cid_table = crate::render::cff::cid_table(font.data().as_bytes(), &gids).ok()?;
 
-    // ---- 2) CID 分派：主形用 charset 的 CID；同一字形被第二个字符引用时另给一个 CID ----
+    // ---- 2) CID 分派：主形用 charset 的 CID；同一字形被第二个**映射文本**引用时另给一个 CID ----
     //
-    // 为什么必须分开：`/ToUnicode` 的左侧是**码**，一个码只能映射一个 Unicode。
-    // 若 `-`(U+002D) 与 `−`(U+2212) 落到同一个 glyph，共用一个 CID 就必然丢掉一个字符
-    // —— 那正是 S1 的 99.96% 保真度不能碰的地方。Type3 路径靠 "(gid, 字符)" 双键避开了它，
-    // 这里靠"别名 CID + 同字形的第二份 charstring"达到同样效果。
-    let mut pair_cid: BTreeMap<(u16, char), u16> = BTreeMap::new();
+    // 为什么必须分开：`/ToUnicode` 的左侧是**码**，一个码只能映射一个目标串。
+    // 若 `-`(U+002D) 与 `−`(U+2212) 落到同一个 glyph，共用一个 CID 就必然丢掉一个字符；
+    // T-073 起"目标串"还可能是多码点（连字簇 `fi`、带空白的 `o `），同一 gid 的两种
+    // 映射（`o` 与 `o `）也必须分到不同 CID，否则抽取时会互相串。
+    // Type3 路径靠 `(gid, 文本)` 双键避开同一问题；这里靠"别名 CID + 同字形的第二份
+    // charstring"达到同样效果。
+    let mut pair_cid: BTreeMap<u16, Vec<(String, u16)>> = BTreeMap::new();
     let mut primary: BTreeMap<u16, u16> = BTreeMap::new();
     let mut aliases: Vec<(u16, u16)> = Vec::new();
-    let mut ch_of_cid: BTreeMap<u16, char> = BTreeMap::new();
+    let mut text_of_cid: BTreeMap<u16, String> = BTreeMap::new();
     let mut width_of_cid: BTreeMap<u16, i32> = BTreeMap::new();
     let mut cids_used: BTreeSet<u16> = cid_table.values().copied().collect();
     let mut next_alias: u16 = u16::MAX;
-    for &(gid, ch, w) in &pairs {
-        if pair_cid.contains_key(&(gid, ch)) {
+    for (gid, text, w) in pair_instances {
+        let known = pair_cid
+            .get(&gid)
+            .map(|list| list.iter().any(|(known, _)| *known == text))
+            .unwrap_or(false);
+        if known {
             continue;
         }
         let cid = match primary.get(&gid).copied() {
@@ -550,8 +727,8 @@ fn layout_to_pdf_type0(
                 cid
             }
         };
-        pair_cid.insert((gid, ch), cid);
-        ch_of_cid.insert(cid, ch);
+        pair_cid.entry(gid).or_default().push((text.clone(), cid));
+        text_of_cid.insert(cid, text);
         width_of_cid.insert(cid, w);
     }
 
@@ -579,7 +756,10 @@ fn layout_to_pdf_type0(
         let mut c = String::new();
         for block in &page.blocks {
             for line in &block.lines {
-                if line.glyphs.is_empty() {
+                // T-073：字符项与字形实例**一一对应**（text_items 的不变量），
+                // 映射文本来自块文本（多码点/空白都在里面）。
+                let items = text_items(block, line);
+                if items.is_empty() {
                     continue;
                 }
                 // 与 Type3 路径同一条铁律：整行一个文本对象、整行一个 `TJ`
@@ -589,30 +769,34 @@ fn layout_to_pdf_type0(
                 let mut cur: Option<i32> = None;
                 let mut last: Option<Length> = None;
                 let mut last_w = 0i32;
-                for g in &line.glyphs {
-                    let Some(&cid) = pair_cid.get(&(g.gid.to_u32() as u16, g.ch)) else {
+                for item in &items {
+                    let Some(cid) = pair_cid.get(&item.gid).and_then(|list| {
+                        list.iter()
+                            .find(|(text, _)| text.as_str() == item.text.as_ref())
+                            .map(|(_, cid)| *cid)
+                    }) else {
                         continue;
                     };
-                    let sz_milli = g.size.milli();
+                    let sz_milli = item.size_milli;
                     if cur != Some(sz_milli) {
                         if !arr.is_empty() {
                             let _ = writeln!(c, "[{arr}] TJ");
                             arr.clear();
                         }
-                        let sz = g.size.to_pt_f64();
+                        let sz = Length::from_milli(sz_milli).to_pt_f64();
                         let _ = writeln!(c, "/F0 {sz:.4} Tf");
-                        let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
+                        let (x, y) = crate::layout::page_point(res, item.x, line.baseline);
                         let (_, py) = to_pdf_space(x, y, h);
                         let _ = writeln!(c, "1 0 0 1 {x:.3} {py:.3} Tm");
                         cur = Some(sz_milli);
                     } else if let Some(pv) = last {
-                        let dx = (g.x - pv).milli() as f64;
+                        let dx = (item.x - pv).milli() as f64;
                         let shift = f64::from(last_w) - 1000.0 * dx / f64::from(sz_milli);
                         if shift.abs() >= 0.0005 {
                             let _ = write!(arr, "{} ", tj_num(shift));
                         }
                     }
-                    last = Some(g.x);
+                    last = Some(item.x);
                     last_w = *width_of_cid.get(&cid).unwrap_or(&0);
                     let _ = write!(arr, "<{cid:04X}>");
                 }
@@ -703,7 +887,7 @@ fn layout_to_pdf_type0(
 
     // ToUnicode：2 字节码空间（`<0000> <FFFF>`）。与 Type3 路径一致**不压缩**，
     // 让 `grep beginbfchar` 与既有断言保持可诊断。
-    let cmap = to_unicode_cmap_2byte(&ch_of_cid);
+    let cmap = to_unicode_cmap_2byte(&text_of_cid);
     let cmap_no = objs.stream(b"", cmap.as_bytes());
 
     // 字体程序：裸 CFF（`/Subtype /CIDFontType0C`），Flate 压缩。
@@ -795,7 +979,11 @@ fn layout_to_pdf_type0(
 }
 
 /// 2 字节码空间的 ToUnicode CMap（码 = CID）。
-fn to_unicode_cmap_2byte(ch_of_cid: &BTreeMap<u16, char>) -> String {
+///
+/// 目标串是 **UTF-16BE 的 n 个码元**（T-073）：连字簇 `fi` → `00660069`、
+/// 带空白的字形 `o ` → `006F0020`。PDF 32000-1 §9.10.3 允许一个码映射到多字符的
+/// 字符串，抽取时逐字符还原。**空映射**（多字形簇的后续字形）不写条目。
+fn to_unicode_cmap_2byte(text_of_cid: &BTreeMap<u16, String>) -> String {
     let mut s = String::new();
     s.push_str(
         "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
@@ -803,16 +991,18 @@ fn to_unicode_cmap_2byte(ch_of_cid: &BTreeMap<u16, char>) -> String {
          /CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n\
          1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
     );
-    let items: Vec<(&u16, &char)> = ch_of_cid.iter().collect();
+    let items: Vec<(&u16, &String)> = text_of_cid
+        .iter()
+        .filter(|(_, text)| !text.is_empty())
+        .collect();
     for chunk in items.chunks(100) {
         let _ = writeln!(s, "{} beginbfchar", chunk.len());
-        for (cid, ch) in chunk {
-            let mut buf = [0u16; 2];
-            let hex: String = ch
-                .encode_utf16(&mut buf)
-                .iter()
+        for (cid, text) in chunk {
+            let hex: String = text
+                .encode_utf16()
                 .map(|u| format!("{u:04X}"))
-                .collect();
+                .collect::<Vec<_>>()
+                .concat();
             let _ = writeln!(s, "<{cid:04X}> <{hex}>");
         }
         s.push_str("endbfchar\n");
@@ -835,6 +1025,11 @@ fn cap_height_milli(font: &FontRef<'_>) -> Option<i32> {
     Some((f64::from(cap) * 1000.0 / upem).round() as i32)
 }
 
+/// Type3 文本层的码位表：`gid → [(映射文本, (仓, 码))]`。
+///
+/// 一个 gid 可能对应多个映射文本（`-`/`−`、连字/带空白的字形），所以是"一对多"。
+type Type3CodeTable = BTreeMap<u16, Vec<(String, (u8, u8))>>;
+
 /// Type3 兜底路径（ADR-0017 之前的行为，逐字节不变）。
 ///
 /// 字形几何在 `Type3` 的 `/CharProcs` 里（每个 (gid, 字号) 一份），页面内容流只有文本
@@ -850,19 +1045,37 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Len
     //
     // 码位按**文档顺序**分配（与旧实现一致），所以同一份输入的码位表逐字节稳定。
     let mut text = TextLayer::new();
-    // (gid, 字符) → (仓, 码)。字符必须参与键：一个 gid 可能对应多个 Unicode。
-    let mut code_of: BTreeMap<(u16, char), (u8, u8)> = BTreeMap::new();
+    // gid → [(映射文本, (仓, 码))]。文本必须参与键：一个 gid 可能对应多个 Unicode，
+    // T-073 起还可能是多码点（连字簇/带空白的字形）。
+    let mut code_of: Type3CodeTable = BTreeMap::new();
     // (仓, 字号) → 该字号下用到的码位集合。每个 (仓,字号) 对应一个 Type3 字体。
     let mut used: BTreeMap<(u8, i32), BTreeSet<u8>> = BTreeMap::new();
     for page in &res.pages {
         for block in &page.blocks {
             for line in &block.lines {
-                for g in &line.glyphs {
-                    let gid = g.gid.to_u32() as u16;
-                    let em_w = em_width(g);
-                    let (bank, code) = text.intern(gid, Length::from_milli(em_w), g.ch);
-                    code_of.insert((gid, g.ch), (bank, code));
-                    used.entry((bank, g.size.milli())).or_default().insert(code);
+                for item in text_items(block, line) {
+                    let mapped = code_of
+                        .get(&item.gid)
+                        .and_then(|list| {
+                            list.iter()
+                                .find(|(known, _)| known.as_str() == item.text.as_ref())
+                                .map(|(_, code)| *code)
+                        })
+                        .unwrap_or_else(|| {
+                            let (bank, code) = text.intern_mapped(
+                                item.gid,
+                                Length::from_milli(item.advance_milli),
+                                item.text.as_ref(),
+                            );
+                            code_of
+                                .entry(item.gid)
+                                .or_default()
+                                .push((item.text.to_string(), (bank, code)));
+                            (bank, code)
+                        });
+                    used.entry((mapped.0, item.size_milli))
+                        .or_default()
+                        .insert(mapped.1);
                 }
             }
         }
@@ -926,7 +1139,9 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Len
         let mut c = String::new();
         for block in &page.blocks {
             for line in &block.lines {
-                if line.glyphs.is_empty() {
+                // T-073：字符项与字形实例一一对应；映射文本来自块文本。
+                let items = text_items(block, line);
+                if items.is_empty() {
                     continue;
                 }
                 // 整行一个文本对象、整行一个 `TJ`：逐字 `Tm` 会让 pdftotext 按列序读，
@@ -939,11 +1154,15 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Len
                 // /Widths」前进，所以位移量必须用**前一个字**的宽度来算 —— 用当前字的
                 // 宽度是错的（中文全是 1000 看不出来，一进拉丁字母就整行错位）。
                 let mut last_w = 0i32;
-                for g in &line.glyphs {
-                    let Some(&(bank, code)) = code_of.get(&(g.gid.to_u32() as u16, g.ch)) else {
+                for item in &items {
+                    let Some(&(bank, code)) = code_of.get(&item.gid).and_then(|list| {
+                        list.iter()
+                            .find(|(known, _)| known.as_str() == item.text.as_ref())
+                            .map(|(_, code)| code)
+                    }) else {
                         continue;
                     };
-                    let sz_milli = g.size.milli();
+                    let sz_milli = item.size_milli;
                     let Some(&fi) = font_of.get(&(bank, sz_milli)) else {
                         continue;
                     };
@@ -952,9 +1171,9 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Len
                             let _ = writeln!(c, "[{arr}] TJ");
                             arr.clear();
                         }
-                        let sz = g.size.to_pt_f64();
+                        let sz = Length::from_milli(sz_milli).to_pt_f64();
                         let _ = writeln!(c, "/F{fi} {sz:.4} Tf");
-                        let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
+                        let (x, y) = crate::layout::page_point(res, item.x, line.baseline);
                         let (_, py) = to_pdf_space(x, y, h);
                         let _ = writeln!(c, "1 0 0 1 {x:.3} {py:.3} Tm");
                         cur = Some(fi);
@@ -962,13 +1181,13 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Len
                         // 位移量 = 前一个字的声明宽度 − 实际字距（单位：1/1000 em）。
                         // 正数在 PDF 里是**左移**（`TJ` 的数会从当前点减掉），
                         // 所以这里写 `w − 1000·dx/size`：字距比声明宽度大时得负数 → 右移。
-                        let dx = (g.x - pv).milli() as f64;
+                        let dx = (item.x - pv).milli() as f64;
                         let shift = f64::from(last_w) - 1000.0 * dx / f64::from(sz_milli);
                         if shift.abs() >= 0.0005 {
                             let _ = write!(arr, "{} ", tj_num(shift));
                         }
                     }
-                    last = Some(g.x);
+                    last = Some(item.x);
                     last_w = *code_width.get(&(bank, code)).unwrap_or(&0);
                     let _ = write!(arr, "<{code:02X}>");
                 }
@@ -1177,7 +1396,12 @@ struct OutlineEntry {
     level: u8,
     /// 标题**首次**出现页在 `res.pages` 里的下标（`/Dest` 指向这一页）。
     page: usize,
-    /// 从字形 `ch` 序列重建的标题文本。
+    /// 标题文本。**T-073 起优先取 `Block::text`（块文本，逐字保真）**：含空白
+    /// （KP 胶不产字形）与连字多码点（一个字形覆盖多个码点）都原样保留。
+    ///
+    /// 生成块（表格/目录/页码）的块文本为空，标题块永远不会是生成块，所以今天的
+    /// 标题都走块文本；`last_cluster` 的字形反推只作为防御兜底保留（万一将来有
+    /// 无块文本的标题块，宁可拿旧的不完整标题，也不产出空书签）。
     title: String,
     /// 上一个字形所属簇的起点；同一簇（连字/多字形簇）只取第一个字形的 `ch`。
     ///
@@ -1216,6 +1440,13 @@ fn outline_entries(res: &LayoutResult) -> Vec<OutlineEntry> {
             let Some(entry) = entries.get_mut(slot) else {
                 continue;
             };
+            // T-073 / S-19 / ADR-0024：标题文本取**块文本**——这是"书签标题 == 源标题"
+            // 的唯一正确来源（空白、连字多码点都在这份字符串里）。
+            if !block.text.is_empty() {
+                entry.title = block.text.clone();
+                continue;
+            }
+            // 防御兜底：没有块文本时按簇首字形反推（旧行为；会丢空白与连字尾码点）。
             for line in &block.lines {
                 for g in &line.glyphs {
                     if entry.last_cluster == Some(g.cluster_start) {

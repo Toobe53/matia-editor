@@ -162,6 +162,8 @@ fn synth_block(id: u32, lines: Vec<Line>) -> Block {
         id: BlockId(id),
         fragment: 0,
         kind: BlockKind::Paragraph,
+        // T-073 / ADR-0024：块文本通道（几何测试不消费，空串即旧行为）
+        text: String::new(),
         lines,
         top: Length::from_milli(top),
         ascent: Length::from_milli(BODY_ASCENT),

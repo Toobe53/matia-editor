@@ -11,8 +11,8 @@ use crate::geom::Length;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-/// 一个已用的字形：码位、宽度、对应字符。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 一个已用的字形：码位、宽度、对应的 Unicode 文本（T-073：可能是多码点）。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextGlyph {
     /// 所属字体仓（Type3 单字节码位只有 256 格，字形多于 255 时必须分仓）
     pub bank: u8,
@@ -22,8 +22,14 @@ pub struct TextGlyph {
     pub gid: u16,
     /// 步进（1/1000pt，字号为 1pt 时即 1/1000 em）
     pub advance: Length,
-    /// 对应的 Unicode 字符
-    pub ch: char,
+    /// 对应的 **Unicode 文本**（T-073 / ADR-0024）：通常是一/两个码点。
+    ///
+    /// - 多码点簇（连字 `fi`）：整簇文本都在这一条映射里，抽取时逐字符还原；
+    /// - 空白（KP 胶不产字形）：按源顺序附在**前一个**字形的映射尾部（如 `"o "`），
+    ///   文本层因此 100% 保留英文空格；
+    /// - 空串：同一簇的后续字形（多字形簇）——不写 ToUnicode 条目，抽取时不出字符，
+    ///   但内容流里仍有一个码（"文本层码数 == 字形实例数"的不变量不破）。
+    pub text: String,
 }
 
 /// 文本层构建器。
@@ -38,8 +44,8 @@ pub const CODES_PER_BANK: usize = 255;
 pub struct TextLayer {
     /// 仓号 → (字符码 → 字形)
     banks: BTreeMap<u8, BTreeMap<u8, TextGlyph>>,
-    /// 已登记的 gid → (bank, code)，保证同一字形复用同一码
-    by_key: BTreeMap<(u16, char), (u8, u8)>,
+    /// 已登记的 `(gid, 映射文本)` → (bank, code)，保证同一字形同一映射复用同一码
+    by_key: BTreeMap<(u16, String), (u8, u8)>,
     /// 当前仓号与仓内游标
     cur_bank: u8,
     next_code: u16,
@@ -56,17 +62,19 @@ impl TextLayer {
         }
     }
 
-    /// 登记一个字形，返回 `(仓号, 仓内字符码)`；同一 gid 永远复用同一对。
+    /// 登记一个字形实例的**映射文本**，返回 `(仓号, 仓内字符码)`。
     ///
     /// `advance` 必须是**以 em 为单位的千分值**（全角字 1000、半角 500），
     /// 不是 pt —— Type3 的 `/Widths` 与 `d0` 都用 1/1000 em。
     ///
+    /// 键是 `(gid, 映射文本)`（T-073 起从 `(gid, 字符)` 扩展）：一个 gid 可能映射
+    /// 多个 Unicode（如 `-` 与 `−`），连字/带空白的映射还可能是多码点——只按 gid
+    /// 去重会让后出现的文本静默沿用先登记的码，提取时串字。
+    ///
     /// 关键：一仓满 255 个字形就**开新仓**，绝不回绕覆写。
     /// 旧实现回绕覆写导致 3 页样张（575 个不同字形）文本层保真只有 65.5%。
-    pub fn intern(&mut self, gid: u16, advance: Length, ch: char) -> (u8, u8) {
-        // 键必须含字符：一个 gid 可能映射多个 Unicode（如 `-` 与 `−`），
-        // 只按 gid 去重会让后出现的字符静默沿用先登记的码，提取时串字。
-        if let Some(&(bank, code)) = self.by_key.get(&(gid, ch)) {
+    pub fn intern_mapped(&mut self, gid: u16, advance: Length, text: &str) -> (u8, u8) {
+        if let Some(&(bank, code)) = self.by_key.get(&(gid, text.to_string())) {
             return (bank, code);
         }
         if self.next_code as usize > CODES_PER_BANK {
@@ -83,10 +91,10 @@ impl TextLayer {
                 code,
                 gid,
                 advance,
-                ch,
+                text: text.to_string(),
             },
         );
-        self.by_key.insert((gid, ch), (bank, code));
+        self.by_key.insert((gid, text.to_string()), (bank, code));
         (bank, code)
     }
 
@@ -94,7 +102,7 @@ impl TextLayer {
     pub fn glyphs(&self) -> Vec<TextGlyph> {
         self.banks
             .values()
-            .flat_map(|b| b.values().copied())
+            .flat_map(|b| b.values().cloned())
             .collect()
     }
 
@@ -107,7 +115,7 @@ impl TextLayer {
     pub fn bank_glyphs(&self, bank: u8) -> Vec<TextGlyph> {
         self.banks
             .get(&bank)
-            .map(|b| b.values().copied().collect())
+            .map(|b| b.values().cloned().collect())
             .unwrap_or_default()
     }
 
@@ -126,12 +134,20 @@ impl TextLayer {
              1 begincodespacerange\n<00> <FF>\nendcodespacerange\n",
         );
         let glyphs = self.bank_glyphs(bank);
-        for chunk in glyphs.chunks(100) {
+        // 空映射（多字形簇的后续字形）不写条目：抽取时不出字符，也不破坏码数记账。
+        let mapped: Vec<&TextGlyph> = glyphs.iter().filter(|g| !g.text.is_empty()).collect();
+        for chunk in mapped.chunks(100) {
             let _ = writeln!(s, "{} beginbfchar", chunk.len());
             for g in chunk {
-                let mut buf = [0u16; 2];
-                let utf16 = g.ch.encode_utf16(&mut buf);
-                let hex: String = utf16.iter().map(|u| format!("{u:04X}")).collect();
+                // 目标串是** UTF-16BE 的 0..n 个码元**：连字 `fi` → `0066 0069`，
+                // 带空白的映射（`o `）→ `006F 0020`。PDF 32000-1 §9.10.3 允许一个码
+                // 映射到多字符的字符串（上限 512 字节，这里远小于）。
+                let hex: String = g
+                    .text
+                    .encode_utf16()
+                    .map(|u| format!("{u:04X}"))
+                    .collect::<Vec<_>>()
+                    .concat();
                 let _ = writeln!(s, "<{:02X}> <{}>", g.code, hex);
             }
             s.push_str("endbfchar\n");
@@ -172,20 +188,20 @@ mod tests {
     fn test_text_layer_distinguishes_chars_sharing_gid() {
         // 一个 gid 对应多个 Unicode 时，必须各自占一个码位，不能复用
         let mut t = TextLayer::new();
-        let a = t.intern(42, Length::from_milli(500), '-');
-        let b = t.intern(42, Length::from_milli(500), '−');
+        let a = t.intern_mapped(42, Length::from_milli(500), "-");
+        let b = t.intern_mapped(42, Length::from_milli(500), "−");
         assert_ne!(a, b, "同 gid 不同字符必须得到不同码位");
         assert_eq!(t.glyphs().len(), 2);
         // 同一个 (gid, ch) 复用
-        assert_eq!(t.intern(42, Length::from_milli(500), '-'), a);
+        assert_eq!(t.intern_mapped(42, Length::from_milli(500), "-"), a);
     }
 
     #[test]
     fn test_text_layer_intern_reuses_codes() {
         let mut t = TextLayer::new();
-        let a = t.intern(100, Length::from_milli(1000), '中');
-        let b = t.intern(100, Length::from_milli(1000), '中');
-        let c = t.intern(101, Length::from_milli(500), 'A');
+        let a = t.intern_mapped(100, Length::from_milli(1000), "中");
+        let b = t.intern_mapped(100, Length::from_milli(1000), "中");
+        let c = t.intern_mapped(101, Length::from_milli(500), "A");
         assert_eq!(a, b, "同 gid 必须复用同一 (bank, code)");
         assert_ne!(a, c);
         assert_eq!(t.glyphs().len(), 2);
@@ -194,8 +210,8 @@ mod tests {
     #[test]
     fn test_text_layer_cmap_contains_every_glyph() {
         let mut t = TextLayer::new();
-        t.intern(1, Length::from_milli(1000), '永');
-        t.intern(2, Length::from_milli(500), 'A');
+        t.intern_mapped(1, Length::from_milli(1000), "永");
+        t.intern_mapped(2, Length::from_milli(500), "A");
         let cmap = t.to_unicode_cmap(0);
         assert!(cmap.contains("beginbfchar"), "{cmap}");
         assert_eq!(
@@ -216,7 +232,7 @@ mod tests {
         let mut t = TextLayer::new();
         for gid in 0..600u16 {
             let ch = char::from_u32(0x4E00 + gid as u32).expect("汉字");
-            t.intern(gid, Length::from_milli(1000), ch);
+            t.intern_mapped(gid, Length::from_milli(1000), &ch.to_string());
         }
         // 精确：600 个字形 / 每仓 255 码位 → ⌈600/255⌉ = 3 仓（等式，不是阈值）
         assert_eq!(
@@ -271,8 +287,8 @@ mod tests {
     #[test]
     fn test_text_layer_widths_span_first_to_last() {
         let mut t = TextLayer::new();
-        t.intern(10, Length::from_milli(1000), 'a');
-        t.intern(11, Length::from_milli(500), 'b');
+        t.intern_mapped(10, Length::from_milli(1000), "a");
+        t.intern_mapped(11, Length::from_milli(500), "b");
         let (first, last, widths) = t.widths_array(0);
         assert_eq!((first, last), (1, 2));
         assert_eq!(widths, vec![1000, 500]);

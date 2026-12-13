@@ -55,6 +55,38 @@ fn res_chars() -> Vec<char> {
     LAST_CHARS.with(|c| c.borrow().clone())
 }
 
+/// T-072（D-21）：`layout_blocks` 默认给 `Heading` 块加**标题编号**
+/// （`1` / `1.2` / `1.2.3` + 全角空格 U+3000）。本文件钉的是"产物 == 源文本"，
+/// 所以期望值必须按同一编号规格**独立复算**（全角空格是空白、下面会被过滤掉，
+/// 编号数字则必须计入）。
+fn numbered_blocks(
+    blocks: &[(matia_core::layout::BlockKind, String)],
+) -> Vec<(matia_core::layout::BlockKind, String)> {
+    let mut counts = [0u32; 3];
+    blocks
+        .iter()
+        .map(|(kind, text)| {
+            let Some(level) = kind.heading_level() else {
+                return (*kind, text.clone());
+            };
+            let slot = usize::from(level - 1);
+            if let Some(counter) = counts.get_mut(slot) {
+                *counter = counter.saturating_add(1);
+            }
+            for deeper in counts.iter_mut().skip(slot.saturating_add(1)) {
+                *deeper = 0;
+            }
+            let end = slot.saturating_add(1).min(counts.len());
+            let label = counts[..end]
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(".");
+            (*kind, format!("{label}\u{3000}{text}"))
+        })
+        .collect()
+}
+
 #[test]
 fn test_e2e_three_outputs_share_one_layout() {
     let (pdf, svg, html, glyphs) = pipeline();
@@ -79,7 +111,8 @@ fn test_e2e_three_outputs_share_one_layout() {
         std::fs::read(asset("assets/fonts/SourceHanSerifSC-Regular.otf")).expect("字体");
     let font = skrifa::FontRef::new(&font_bytes).expect("字体解析");
     let text = std::fs::read_to_string(asset("docs/sample/lesson.txt")).expect("样张");
-    let expected: usize = matia_core::layout::paragraphs_from_text(&text)
+    // T-072：编号默认启用 → 期望值按同一编号规格独立复算（见 `numbered_blocks`）。
+    let expected: usize = numbered_blocks(&matia_core::layout::paragraphs_from_text(&text))
         .iter()
         .flat_map(|(_k, t)| t.chars())
         .filter(|c| !c.is_whitespace())
@@ -105,7 +138,7 @@ fn test_e2e_three_outputs_share_one_layout() {
     // 等价且更强的那条是："每个字形还原出的源字符，按序拼起来 == 源文本"：
     // 截断/换字/丢字/乱序照样会被抓住，而字体自己的替换（locl/kern/liga）不再误报。
     // 字形 id 的**真实性**由 `tests/shape_wire.rs` 与 `tests/shape_features.rs` 单独钉。
-    let src_chars: Vec<char> = matia_core::layout::paragraphs_from_text(&text)
+    let src_chars: Vec<char> = numbered_blocks(&matia_core::layout::paragraphs_from_text(&text))
         .iter()
         .flat_map(|(_k, t)| t.chars())
         .filter(|c| !c.is_whitespace())
@@ -124,7 +157,8 @@ fn test_e2e_three_outputs_share_one_layout() {
         &font,
         &matia_core::layout::PageSetup::a4_default(),
     );
-    let want_chars: Vec<char> = matia_core::layout::paragraphs_from_text(&text)
+    // T-072：编号默认启用 → 期望值按同一编号规格独立复算（见 `numbered_blocks`）。
+    let want_chars: Vec<char> = numbered_blocks(&matia_core::layout::paragraphs_from_text(&text))
         .iter()
         .flat_map(|(_k, t)| t.chars().collect::<Vec<char>>())
         .filter(|c| !c.is_whitespace())
@@ -362,7 +396,8 @@ fn test_e2e_pdf_has_unicode_text_layer() {
     // `paragraphs_from_text` 从源文本切出的段落文本（去空白；标题的 `# ` 由解析器剥掉）。
     // 期望值来自源文本的解析路径，不是排版结果自己。
     // 只断言"行数 > 0"的话，把正文换成同字数的「啊」照样能过。
-    let expected: Vec<char> = blocks
+    // T-072：编号默认启用 → 期望值按同一编号规格独立复算。
+    let expected: Vec<char> = numbered_blocks(&blocks)
         .iter()
         .flat_map(|(_, t)| t.chars())
         .filter(|c| !c.is_whitespace())

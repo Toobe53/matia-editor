@@ -159,6 +159,14 @@ pub(crate) struct BuiltBlock {
     pub(crate) id: BlockId,
     /// 类型
     pub(crate) kind: BlockKind,
+    /// **块文本**（T-073 / S-19 / ADR-0024）：pass 1 实际用来 tokenize 的字符串，
+    /// 原样穿到 [`super::Block::text`]，供 PDF 书签标题与文本层对齐使用。
+    ///
+    /// 不变量：非空时，块内每个字形的 `[cluster_start, cluster_end)` 都是这个字符串
+    /// 的合法 UTF-8 字节区间（`tests/edit_metadata.rs` 等钉着）；
+    /// **生成块**（表格 / 目录 / 页码）没有"单一源文本"的对齐关系，这里留空
+    /// （渲染侧见到空文本走旧的字形反推路径——那是它们的正确行为）。
+    pub(crate) text: String,
     /// 行（`glyphs[i].baseline` 与 `baseline` 均为 0，由 pass 2 填）
     ///
     /// **行号与断点号不是同一个东西**：换算只走 [`BuiltBlock::break_to_line`]。
@@ -939,6 +947,8 @@ fn build_one_with_width(
         BuiltBlock {
             id,
             kind,
+            // T-073：块文本原样带走（书签标题/文本层对齐的唯一来源）。
+            text: text.to_string(),
             lines,
             break_to_line,
             metrics,
@@ -1052,6 +1062,9 @@ fn build_toc_block(
     Some(BuiltBlock {
         id: flow.id,
         kind: BlockKind::Paragraph,
+        // 生成块没有单一源文本（每条目各有一份标题串，簇区间按条目局部编号），
+        // 留空 → 渲染侧按字形反推（T-073 的生成块兜底路径）。
+        text: String::new(),
         lines,
         // 目录块的"断点"是我们自己产出的行：每个断点恰好产出一行（恒等映射）。
         // pass 2 的孤寡行判据吃的是行数，与断点语义无关。

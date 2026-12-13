@@ -50,9 +50,11 @@ const MIN_INK_BYTES: usize = 131_000;
 /// `bench/a10-minimal/book.mta` 的页数（README 与 `pdfinfo` 都是 2）
 const A10_PAGES: u32 = 2;
 
-/// `bench/a10-minimal/book.mta` 的字形数（`bench/a10-minimal/README.md` 的验收输出：
-/// 「2 页 / 19 块 / 1568 字形」）。**来源是文档契约，不是被测函数的当前输出**。
-const A10_GLYPHS: usize = 1568;
+/// `bench/a10-minimal/book.mta` 的字形数。旧基线是 README 的「2 页 / 19 块 / 1568 字形」；
+/// **T-072（D-21）编号默认启用**后有意的基线变更：a10 的 5 个标题各多一个编号字形
+/// （`1` / `1.1` / `2`…；编号与标题之间的全角空格是 KP 胶、不产字形）→ 1568 + 5 = 1573。
+/// 期望值仍是"文档契约 + 编号规格"的派生量，不是被测函数自报。
+const A10_GLYPHS: usize = 1573;
 
 /// 满覆盖黑（灰度 0）。「白纸黑字」契约里"墨"就是这个值。
 const INK_FULL: u8 = 0;

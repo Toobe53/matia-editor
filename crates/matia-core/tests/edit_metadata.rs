@@ -78,6 +78,36 @@ fn corpus() -> Vec<(BlockKind, String)> {
     blocks
 }
 
+/// **排版后的块文本**（T-072：标题块带 `编号 + 全角空格 U+3000`）。
+///
+/// 本文件不读 `Block::text`（那是被测实现的一部分），而是按同一编号规格从源语料
+/// **独立复算**：层级计数、更深层归零——期望值因此仍来自源文本。
+fn numbered_corpus(blocks: &[(BlockKind, String)]) -> Vec<(BlockKind, String)> {
+    let mut counts = [0u32; 3];
+    blocks
+        .iter()
+        .map(|(kind, text)| {
+            let Some(level) = kind.heading_level() else {
+                return (*kind, text.clone());
+            };
+            let slot = usize::from(level - 1);
+            if let Some(counter) = counts.get_mut(slot) {
+                *counter = counter.saturating_add(1);
+            }
+            for deeper in counts.iter_mut().skip(slot.saturating_add(1)) {
+                *deeper = 0;
+            }
+            let end = slot.saturating_add(1).min(counts.len());
+            let label = counts[..end]
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(".");
+            (*kind, format!("{label}\u{3000}{text}"))
+        })
+        .collect()
+}
+
 fn layout_corpus(font: &FontRef<'_>, blocks: &[(BlockKind, String)]) -> (PageSetup, LayoutResult) {
     let setup = PageSetup::a4_default();
     setup.validate().expect("A4 默认设置必须合法");
@@ -104,6 +134,8 @@ fn test_glyphbox_carries_cluster_range() {
     };
     let font = FontRef::new(&bytes).expect("字体解析");
     let blocks = corpus();
+    // T-072：`layout_blocks` 默认给标题块加编号；块文本期望值按同一规则独立复算。
+    let expected_blocks = numbered_corpus(&blocks);
     let (_setup, res) = layout_corpus(&font, &blocks);
 
     // 覆盖率记账：block id → 块文本每个字节是否被某个簇覆盖。
@@ -114,7 +146,7 @@ fn test_glyphbox_carries_cluster_range() {
     for (pi, page) in res.pages.iter().enumerate() {
         for (bi, block) in page.blocks.iter().enumerate() {
             let idx = block.id.0 as usize;
-            let block_text = blocks
+            let block_text = expected_blocks
                 .get(idx)
                 .unwrap_or_else(|| panic!("p{pi} b{bi}: BlockId({idx}) 在语料里没有对应块"))
                 .1
@@ -182,11 +214,15 @@ fn test_glyphbox_carries_cluster_range() {
     }
 
     // ④ 覆盖率：块文本里每个**非空白**字节都必须被某个簇覆盖。
-    let layoutable: usize = blocks.iter().map(|(_, t)| layoutable_byte_count(t)).sum();
+    // T-072：块文本是**排版后的**文本（标题带编号），所以期望值用 `expected_blocks`。
+    let layoutable: usize = expected_blocks
+        .iter()
+        .map(|(_, t)| layoutable_byte_count(t))
+        .sum();
     let mut covered_total = 0usize;
     for id in seen_blocks.keys() {
         let idx = *id as usize;
-        let text = blocks[idx].1.as_str();
+        let text = expected_blocks[idx].1.as_str();
         let cover = &covered[id];
         let mut missing: Vec<(usize, char)> = Vec::new();
         for (off, ch) in text.char_indices() {

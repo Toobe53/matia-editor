@@ -955,7 +955,11 @@ fn test_no_table_document_has_no_rules() {
         "无表格文档不得产任何 PageItem（P3 通道必须保持空，I2）"
     );
     assert_eq!(res.pages.len(), 3, "改前基线：lesson-3p = 3 页");
-    assert_eq!(res.glyph_count, 4_843, "改前基线：lesson-3p 字形总数");
+    // T-072 有意基线变更：标题编号默认启用 → +1 个编号字形（`1`，全角空格是胶）。
+    assert_eq!(
+        res.glyph_count, 4_844,
+        "T-072 新基线：lesson-3p 字形总数（4843 + 1 个标题编号字形）"
+    );
     assert_eq!(
         res.pages[0].blocks[0].top,
         Length::from_milli(698),
@@ -976,5 +980,10 @@ fn test_no_table_document_has_no_rules() {
     // 改前基线（本任务只对含 Table 的页新增 Rule，无表文档必须逐字段不变）：
     // 页数/字形数是同一份 a10 语料在 HEAD 上的产物，改后必须逐字段相等。
     assert_eq!(res.pages.len(), 2, "改前基线：a10-minimal = 2 页");
-    assert_eq!(res.glyph_count, 1_568, "改前基线：a10-minimal 字形总数");
+    // T-072 有意基线变更：编号默认启用 → a10 的 5 个标题各多一个编号字形
+    // （1568 + 5 = 1573；全角空格是胶、不产字形）。
+    assert_eq!(
+        res.glyph_count, 1_573,
+        "T-072 新基线：a10-minimal 字形总数（1568 + 5 个标题编号字形）"
+    );
 }

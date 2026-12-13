@@ -577,7 +577,10 @@ fn test_wire_large_sample_pages_glyphs_and_text_layer() {
     // 才回到 2 个字形）。**后果**：`GlyphBox::ch` 只能装一个字符，所以文本层少一个
     // `—`。修它要给 ToUnicode 做"一字形 → 多字符"映射，那是 T-23
     // （spec §3.3.3 判据 4）的活，不在 T-22 的 owner 区（`render/pdf_text.rs`）。
-    let merged = merged_em_dashes(&want_src);
+    // T-072：标题编号默认启用 → 首块文本 = `1 + 全角空格 + 原标题`；全角空格是胶、
+    // 不产字形，但编号数字 `1` 是字形。期望的字形序列因此以 `1` 开头。
+    let mut merged: Vec<char> = vec!['1'];
+    merged.extend(merged_em_dashes(&want_src));
     println!(
         "[wire/large] glyphs={} 源字符={} ccmp 合并后={}",
         got.len(),
@@ -585,7 +588,7 @@ fn test_wire_large_sample_pages_glyphs_and_text_layer() {
         merged.len()
     );
     assert_eq!(
-        want_src.len() - merged.len(),
+        want_src.len() - merged_em_dashes(&want_src).len(),
         5,
         "语料里必须正好 5 处 `——`（合并成 5 个字形）"
     );
@@ -594,9 +597,11 @@ fn test_wire_large_sample_pages_glyphs_and_text_layer() {
         got.len(),
         "glyph_count 必须等于行内字形数之和"
     );
+    // T-072 有意基线变更：标题编号默认启用 → +1 个编号字形（`1`；全角空格是胶、
+    // 不产字形）。公式因此是 4848 源字符 − 5 处 ccmp 合并 + 1 个标题编号字形。
     assert_eq!(
-        res.glyph_count, 4_843,
-        "字形数 = 4848 个源字符 − 5 处 ccmp 合并"
+        res.glyph_count, 4_844,
+        "字形数 = 4848 个源字符 − 5 处 ccmp 合并 + 1 个标题编号字形"
     );
     assert_eq!(
         got, merged,

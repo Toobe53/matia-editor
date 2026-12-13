@@ -600,9 +600,13 @@ fn test_no_footnote_document_unchanged() {
         let blocks = layout::paragraphs_from_text(&sample);
         let setup = PageSetup::a4_default();
         let from_blocks = layout_blocks(&blocks, font, &setup);
-        // 改前钉死的内容量（`layout/stack.rs` 的单元测试同源）：3 页 / 4843 字形。
+        // T-072 有意基线变更：编号默认启用后每个一级标题多一个编号字形（`1`；
+        // 全角空格 U+3000 是 KP 胶、不产字形）→ lesson-3p 的 4843 变 4844。
         assert_eq!(from_blocks.pages.len(), 3, "样张页数");
-        assert_eq!(from_blocks.glyph_count, 4843, "样张字形总数");
+        assert_eq!(
+            from_blocks.glyph_count, 4_844,
+            "样张字形总数（4843 + T-072 的 1 个标题编号字形）"
+        );
         // 新入口（语义树）与旧入口（段落序列）逐字段相等：树里每段 text 都非空，
         // `paragraphs_indexed` 的块序列与 `paragraphs_from_text` 完全一致。
         let mut nodes = vec![

@@ -30,7 +30,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use matia_core::layout::{layout_blocks, paragraphs_from_text, PageSetup};
+use matia_core::layout::{layout_blocks, paragraphs_from_text, LayoutResult, PageSetup};
 use skrifa::FontRef;
 
 // ---------------------------------------------------------------------------
@@ -66,14 +66,99 @@ struct Rendered {
     pdf: Vec<u8>,
     /// 字形**实例**数（同一字形出现 200 次算 200）
     glyphs: usize,
-    /// 唯一 (gid, 字符) 数——ToUnicode 条目数必须等于它
+    /// 唯一 `(gid, 映射文本)` 数——ToUnicode 条目数必须等于它。
+    ///
+    /// T-073（ADR-0024）起"映射文本"可以是多码点（连字簇）或带尾随空白（KP 胶回填），
+    /// 所以键从 `(gid, 字符)` 扩展成 `(gid, 文本)`。
     uniq: usize,
     /// 排版页数——PDF 页对象数必须等于它
     pages: usize,
-    /// 唯一字符集（升序）——ToUnicode 右侧必须**逐字**覆盖它
+    /// 唯一字符集（升序）——ToUnicode 右侧必须**逐字**覆盖它。
+    ///
+    /// 期望值 = 所有映射文本里的字符（含空格/全角空格 U+3000 这类"胶回填"的空白），
+    /// 与 T-073 之后 PDF 文本层实际写出的字符集同口径。
     chars: Vec<char>,
     /// 唯一 (gid, 字号) 组合数——CharProc 份数必须等于它（几何的去重键）
     geom: usize,
+}
+
+/// T-073 / ADR-0024：从排版结果**独立复算**文本层的映射文本（不调 `render/pdf.rs`
+/// 的私有实现）。规则与规格 §3 一致：
+///
+/// 1. 同一簇的连续字形共享 `[cluster_start, cluster_end)`，簇文本按字符序分摊
+///    （1 字形多码点 = 连字；多字形簇的后续字形可能分不到字符 → 空串）；
+/// 2. 两个簇之间的空白（KP 胶）挂到**前一个**簇的**最后一个**字形尾部；
+///    行末簇的尾部空白一直取到块文本里第一个非空白字符。
+///
+/// 返回每个字形实例的 `(gid, 映射文本)`（按文档顺序）。
+fn mapping_texts(res: &LayoutResult) -> Vec<(u32, String)> {
+    fn leading_ws(s: &str) -> &str {
+        let end = s
+            .char_indices()
+            .find(|(_, c)| !c.is_whitespace())
+            .map(|(i, _)| i)
+            .unwrap_or(s.len());
+        &s[..end]
+    }
+    let mut out = Vec::new();
+    for page in &res.pages {
+        for block in &page.blocks {
+            for line in &block.lines {
+                let glyphs = &line.glyphs;
+                if block.text.is_empty() {
+                    for g in glyphs {
+                        out.push((g.gid.to_u32(), g.ch.to_string()));
+                    }
+                    continue;
+                }
+                let mut i = 0usize;
+                while i < glyphs.len() {
+                    let first = &glyphs[i];
+                    let (start, end) = (first.cluster_start as usize, first.cluster_end as usize);
+                    let mut j = i + 1;
+                    while let Some(next) = glyphs.get(j) {
+                        if next.cluster_start as usize == start && next.cluster_end as usize == end
+                        {
+                            j += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    let group = j.saturating_sub(i);
+                    let cluster = block.text.get(start..end).unwrap_or("");
+                    let ws = match glyphs.get(j).map(|g| g.cluster_start as usize) {
+                        Some(next) => block.text.get(end..next).map(leading_ws),
+                        None => block.text.get(end..).map(leading_ws),
+                    }
+                    .unwrap_or("");
+                    let chars: Vec<(usize, char)> = cluster.char_indices().collect();
+                    for k in 0..group {
+                        let piece: String = if chars.is_empty() {
+                            glyphs[i + k].ch.to_string()
+                        } else if k + 1 < group {
+                            chars
+                                .get(k)
+                                .map(|&(off, c)| cluster[off..off + c.len_utf8()].to_string())
+                                .unwrap_or_default()
+                        } else {
+                            chars
+                                .get(k)
+                                .map(|&(off, _)| cluster[off..].to_string())
+                                .unwrap_or_default()
+                        };
+                        let text = if k + 1 == group && !ws.is_empty() {
+                            format!("{piece}{ws}")
+                        } else {
+                            piece
+                        };
+                        out.push((glyphs[i + k].gid.to_u32(), text));
+                    }
+                    i = j;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn render() -> Rendered {
@@ -83,28 +168,36 @@ fn render() -> Rendered {
     let blocks = paragraphs_from_text(&text);
     let res = layout_blocks(&blocks, &font, &PageSetup::a4_default());
     let mut glyphs = 0usize;
-    // 唯一 (gid, 字符) 数：文本层码位数必须等于它（一个码位一个唯一字形）
-    let mut uniq: Vec<(u32, char)> = Vec::new();
+    // T-073：唯一 (gid, 映射文本) 数——文本层的一个码位对应一个这样的键。
+    let mut uniq: Vec<(u32, String)> = Vec::new();
+    // 映射文本里的唯一字符集（含回填的空白/多码点连字）。
     let mut chars: Vec<char> = Vec::new();
     // 唯一 (gid, 字号)：字形几何按这个键去重，一份几何只存一次
     let mut geom: Vec<(u32, i32)> = Vec::new();
+    // 映射文本按字形实例顺序（一个实例一项，与实际写出的码数同长）。
+    let mappings = mapping_texts(&res);
     for p in &res.pages {
         for b in &p.blocks {
             for l in &b.lines {
                 for g in &l.glyphs {
                     glyphs += 1;
-                    let k = (g.gid.to_u32(), g.ch);
-                    if !uniq.contains(&k) {
-                        uniq.push(k);
-                    }
-                    if !chars.contains(&g.ch) {
-                        chars.push(g.ch);
-                    }
                     let k = (g.gid.to_u32(), g.size.milli());
                     if !geom.contains(&k) {
                         geom.push(k);
                     }
                 }
+            }
+        }
+    }
+    assert_eq!(mappings.len(), glyphs, "映射文本必须一实例一项");
+    for (gid, text) in &mappings {
+        let k = (*gid, text.clone());
+        if !uniq.contains(&k) {
+            uniq.push(k);
+        }
+        for ch in text.chars() {
+            if !chars.contains(&ch) {
+                chars.push(ch);
             }
         }
     }
@@ -160,7 +253,9 @@ fn bfchar_chars(plain: &str) -> Vec<char> {
                 }
                 i += 4;
             }
-            if let Some(Ok(ch)) = char::decode_utf16(buf).next() {
+            // T-073：一个码可以映射到**多个** UTF-16 码元（连字/带空白的映射），
+            // 字符集必须把目标串里的每个字符都收进来（不是只取首字符）。
+            for ch in char::decode_utf16(buf).flatten() {
                 out.push(ch);
             }
         }
@@ -602,12 +697,12 @@ fn test_pdf_text_layer_covers_every_glyph_instance() {
         "文本层的字形码数 {codes} 必须等于排版字形实例数 {}（丢一个字就是丢内容）",
         r.glyphs
     );
-    // ToUnicode 的 bfchar 条目数 = 唯一 (gid, 字符) 数
+    // ToUnicode 的 bfchar 条目数 = 唯一 (gid, 映射文本) 数（T-073 起文本可多码点）
     let plain = String::from_utf8_lossy(&r.pdf).to_string();
     let entries = bfchar_entries(&plain);
     assert_eq!(
         entries, r.uniq,
-        "ToUnicode 条目数 {entries} 必须等于唯一字形数 {}",
+        "ToUnicode 条目数 {entries} 必须等于唯一 (gid, 映射文本) 数 {}",
         r.uniq
     );
     // 内容等式：bfchar 右侧声明的字符集必须**逐字**等于排版的唯一字符集。

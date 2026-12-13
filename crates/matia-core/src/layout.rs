@@ -351,6 +351,34 @@ pub struct Block {
     pub fragment: u16,
     /// 类型
     pub kind: BlockKind,
+    /// **块文本**（T-073 / S-19 的通道，见 `docs/adr/0024-layoutresult-block-text.md`）。
+    ///
+    /// 定义与编辑层规格 §2.1/§3.4 的"块文本"**同一个字符串**：pass 1 实际拿去
+    /// tokenize 的那一份（标题在编号入口下含 `编号 + 全角空格`；聚合块是子节点
+    /// text 用空格拼接后的串，**不是** `Node.text`）。
+    ///
+    /// # 为什么需要它
+    ///
+    /// `GlyphBox` 只带簇的**字节区间**，不带源文本；空白（KP 胶）不产字形、连字
+    /// 一个字形覆盖多个码点，所以"从字形反推标题"必然丢空格、只能拿到连字首码点
+    /// （S-19 实测：`/Outlines` 标题与文本层都受损）。有块文本以后：
+    /// - PDF `/Outlines` 的 `/Title` 直接用本字段（逐字保真，含空白/多码点）；
+    /// - 文本层按 `[cluster_start, cluster_end)` 把簇映射到本字段的区间，空白按
+    ///   源顺序补进相邻字形的 ToUnicode 映射（100% 序列保真，ADR-0024 §3）。
+    ///
+    /// # 契约（不变量）
+    ///
+    /// - 普通文本块：**非空**，且每个字形的 `[cluster_start, cluster_end)` 都是
+    ///   本字段的合法 UTF-8 字节区间（`cluster_start < cluster_end`）；
+    /// - 生成块（表格 / 目录 / 页码 / 注区 / 定高盒）：**空串**。它们没有"单一源文本"
+    ///   的对齐关系（簇区间按单元格/条目局部编号，注释里各有说明），渲染侧见到空串
+    ///   走旧的字形反推路径——那是它们的正确行为，不是缺省；
+    /// - 同一块的多个跨页片段**各带完整块文本**（片段只是行的子集，簇字节偏移是
+    ///   块内绝对偏移，不做片段切片）。
+    ///
+    /// 本字段**不参与排版几何**：三个渲染器的字形位置只读 `lines`；加它不改变任何
+    /// 既有产物字节，唯一有意的产物变化是本字段被消费后的书签标题/文本层内容。
+    pub text: String,
     /// 行
     pub lines: Vec<Line>,
     /// **块（准确说是"这一片段"）在页内的顶部 y**：该片段首个字形所在行的
@@ -406,16 +434,21 @@ pub fn layout_slides(
     font: &FontRef<'_>,
     setup: &PageSetup,
 ) -> LayoutResult {
+    // T-072：编号在**整份块序列**上算一次，再逐块排——否则每个标题块单独编号会全变成
+    // "1"，双版式契约（`docs/dev/dual-layout.md`：flow 与 deck 字形序列相同）当场破。
+    let numbered = number_heading_blocks(blocks);
     let mut pages = Vec::with_capacity(blocks.len());
     let mut glyph_count = 0usize;
     let mut offset = 0u32;
-    for b in blocks {
+    for b in &numbered {
         // 逐块单独排版：一个块 = 一个 Page（超高块会自然分成多页）
         // id_offset 保证跨版式同一块同 id（动效按 id 寻址）
-        let one = match layout_blocks_at(std::slice::from_ref(b), font, setup, offset) {
-            Ok(one) => one,
-            Err(_) => return empty_result(setup),
-        };
+        let styles = [style_from_kind(b.0, setup)];
+        let one =
+            match layout_blocks_styled_at(std::slice::from_ref(b), &styles, font, setup, offset) {
+                Ok(one) => one,
+                Err(_) => return empty_result(setup),
+            };
         glyph_count += one.glyph_count;
         offset += one
             .pages
@@ -1043,7 +1076,11 @@ fn node_block_with(
     } else if let Some(num) = references {
         // 自身 text 非空：行内位置不可知，CrossRef 标签追加到块末（v1 保守处理，
         // 与 T-016 的 `FootnoteRef` "块有自身文本时引用退到块末"同一处置）。
+        // 加速表：没有 CrossRef 直接子节点就不扫全树（O(n²) → O(n)，增量预算敏感）。
         for (child_index, c) in tree.nodes.iter().enumerate() {
+            if !num.crossref_parents.contains(&i) {
+                break;
+            }
             if c.parent != Some(i) || c.kind != "CrossRef" {
                 continue;
             }
@@ -1096,6 +1133,17 @@ fn is_layout_candidate(kind: &str) -> bool {
 // [`layout_with_diagnostics`]，[`layout`] 与 [`layout_with_toc_report`] 零行为变化。
 // 这是一处**已登记的规格偏离**（T-071 报告 §偏离），后续若要 `layout` 默认编号，
 // 必须同批更新那两条 R2 判据并重 bless 样张。
+//
+// # T-072（D-21）：编号已接为默认
+//
+// T-071 的"编号走独立入口"是一处**已登记**的阶段性偏离（D-21 之前的保守选择）。
+// T-072 按 D-21 把编号接成默认行为：[`layout`] / [`layout_with_toc_report`] /
+// 门面 [`crate::facade::LayoutEngine::layout_tree`] 全部走编号路径，
+// [`layout_numbered`] / [`layout_with_diagnostics`] 与 [`layout`] **同源同结果**
+// （诊断/轮数只是额外返回值）。同批有据更新：`tests/props_channel.rs` 判据 5
+// 改为比较"同一 numbered 入口"（`layout(tree) == layout_blocks(numbered_paragraphs(tree))`），
+// `tests/toc.rs` 的标题期望改成 `编号 + 全角空格 + 标题`，样张三形态 sha 是有意的基线变更
+// （每个标题多若干编号字形，见 T-072 报告）。
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// 图/表题注的字号（9 pt，D-20 第 14 条；`content-format-rules.md` §2）。
@@ -1147,6 +1195,13 @@ pub struct Numbering {
     pub references: Vec<Option<String>>,
     /// 诊断（按 `CrossRef` 的文档顺序）。
     pub diagnostics: Vec<LayoutDiagnostic>,
+    /// 有 `CrossRef` **直接子节点**的父节点下标集合（内部加速表，不是契约）。
+    ///
+    /// 为什么要它：`node_block_with` 在"节点自身 text 非空"的保守分支里要把
+    /// CrossRef 标签追加到块末，旧实现为此**逐节点扫全树**找子节点（O(n²)）。
+    /// 编号默认启用（T-072）后这条路径每次排版都走，B1 压力书（846 块）的
+    /// **增量重排**预算（16 ms）因此被吃掉几毫秒——把它预计算成集合后恢复 O(n)。
+    pub(crate) crossref_parents: std::collections::BTreeSet<usize>,
 }
 
 /// 计算派生编号（T-071 的**唯一实现**）：不回写 `Tree`、不 panic。
@@ -1165,6 +1220,7 @@ pub fn numbering(tree: &Tree) -> Numbering {
         labels: vec![None; node_count],
         references: vec![None; node_count],
         diagnostics: Vec::new(),
+        crossref_parents: std::collections::BTreeSet::new(),
     };
     // 1) 标题块表：与 TOC 的标题清单同源（`paragraphs_indexed` 的唯一过滤规则）。
     let mut heading_kind: Vec<Option<BlockKind>> = vec![None; node_count];
@@ -1240,6 +1296,13 @@ pub fn numbering(tree: &Tree) -> Numbering {
             duplicated.insert(node.id.as_str());
         } else {
             first_index.insert(node.id.as_str(), index);
+        }
+        // 加速表：父节点只要有一个 CrossRef 直接子节点，`node_block_with` 才需要去
+        // 扫子节点（见 `Numbering::crossref_parents`）。
+        if node.kind == "CrossRef" {
+            if let Some(parent) = node.parent {
+                out.crossref_parents.insert(parent);
+            }
         }
     }
     for (index, node) in tree.nodes.iter().enumerate() {
@@ -1452,14 +1515,25 @@ fn own_or_aggregated_text(tree: &Tree, index: usize) -> Option<String> {
 /// - `props.space_before` / `space_after` → pass 2 的游标（段前段后距）。
 ///
 /// `props.indent_first` **不在**这里生效（只存不排，理由见 [`crate::doc::NodeProps::indent_first`]）。
+///
+/// **T-072 编号默认启用**：这里产出的是**落版块文本**（标题带 `编号 + 全角空格`、
+/// 题注块作为 9pt 正文块出现），与 [`flows_styled_once`] 的文本块序列逐项相同。
+/// 编辑层缓存（`edit::layout_cache`）用它做"块下标 → 块文本"的映射：编号默认后
+/// 缓存与全量才能继续逐字段相等（`tests/incremental_relayout.rs`）。题注块也在这里
+/// 出现（块下标 == 落版文本块 id），否则含题注文档的缓存块 id 会整体错位。
 pub(crate) fn paragraphs_styled(
     tree: &Tree,
     setup: &PageSetup,
 ) -> Vec<(usize, BlockStyle, String)> {
+    let num = numbering(tree);
     let mut out = Vec::with_capacity(tree.nodes.len());
-    for (i, kind, text) in paragraphs_indexed(tree) {
-        let props = tree.nodes.get(i).map(|n| n.props).unwrap_or_default();
-        out.push((i, style_for(&props, kind, setup), text));
+    for i in 0..tree.nodes.len() {
+        if let Some((kind, text)) = node_block_numbered(tree, i, &num) {
+            let props = tree.nodes.get(i).map(|n| n.props).unwrap_or_default();
+            out.push((i, style_for(&props, kind, setup), text));
+        } else if let Some(text) = caption_block_text(tree, i, &num) {
+            out.push((i, caption_style(), text));
+        }
     }
     out
 }
@@ -1537,23 +1611,25 @@ struct GeneratedBlocks {
 /// **目录与页码（T-019）**：`TOC` 节点 → 一条目一行的目录块（标题 + 页码标签，
 /// 行块策略，渲染器零改动）；`PageNumber` 节点 → 一行"当前页阿拉伯标签"。
 /// 两者都要求"页码依赖分页、分页又可能依赖目录高度"的两 pass 不动点，迭代在
-/// [`flows_styled_with_report`] 里完成（上限 [`TOC_MAX_ROUNDS`]；诊断见
+/// [`flows_styled_with_numbering`] 里完成（上限 [`TOC_MAX_ROUNDS`]；诊断见
 /// [`layout_with_toc_report`]）。
 ///
-/// **零行为变化**：没有 `Table`/`TOC`/`PageNumber` 节点时，本函数产出的流序列与改前的
-/// `paragraphs_styled` 逐项相同（过滤规则同源：[`node_block`]），进而走同一条
-/// `build_flows` + `stack_items` 链——由 `tests/two_pass_identity.rs` 与
-/// `bash scripts/sample.sh` 的三形态 sha256 兜底。
+/// **无编号对象文档零行为变化**：没有 `Heading`/题注/`CrossRef` 的文档，编号投影与
+/// [`paragraphs_indexed`] 逐项相同，流序列因此与改前一致；三形态 sha256 的兜底见
+/// `tests/two_pass_identity.rs` 与 `bash scripts/sample.sh`。**含标题的样张字节会变**
+/// （标题多出编号字形），这是 T-072 的**有意基线变更**（见提交信息与报告）。
+///
+/// **编号默认启用（T-072 / D-21）**：本函数等价于 [`layout_with_diagnostics`] 丢弃
+/// 诊断后的结果，也等价于 [`layout_numbered`]。标题带 `1` / `1.2` / `1.2.3` 编号
+/// （编号 + 全角空格 U+3000 + 标题），图/表题注按章编号，`CrossRef` 默认解析成行内标签。
+/// 编号是**派生量**，不回写 `Tree`（规格 `docs/dev/numbering-crossref-spec.md` §1）。
 pub fn layout(tree: &Tree, font: &FontRef<'_>, setup: &PageSetup) -> LayoutResult {
-    match layout_tree_flows_at(tree, font, setup) {
-        Ok(res) => res,
-        Err(_) => empty_result(setup),
-    }
+    layout_with_diagnostics(tree, font, setup).0
 }
 
 /// 带两 pass 迭代诊断的排版入口（T-019）。
 ///
-/// 与 [`layout`] **同源同结果**（同一 [`flows_styled_with_report`] + 同一 pass 1/2 链），
+/// 与 [`layout`] **同源同结果**（同一 [`flows_styled_with_numbering`] + 同一 pass 1/2 链），
 /// 只是额外把目录/页码迭代的轮数报出来，供验收与桌面壳告警用：
 /// `report.converged == false` 表示 [`TOC_MAX_ROUNDS`] 轮内没到不动点
 /// （结果仍按最后一轮产出，不 panic）。
@@ -1574,7 +1650,11 @@ pub fn layout_with_toc_report(
             },
         );
     }
-    let ((flows, styles, notes), report) = flows_styled_with_report(tree, setup, font);
+    // T-072：目录/页码入口与 [`layout`] 同源——编号也默认生效（否则 TOC 条目与标题
+    // 文本会分叉：`page.verify.md` 的"TOC 与标题同源"判据要求条目以编号开头）。
+    let num = numbering(tree);
+    let ((flows, styles, notes), report, _diagnostics) =
+        flows_styled_with_numbering(tree, setup, font, Some(&num));
     match layout_flows(&flows, &styles, &notes, font, setup) {
         Ok(res) => (res, report),
         Err(_) => (empty_result(setup), report),
@@ -1591,8 +1671,9 @@ pub fn layout_with_toc_report(
 ///    诊断走 [`layout_with_diagnostics`]）。
 ///
 /// **编号不回写 `Tree`**：`tree.to_canonical()` 在调用前后逐字节相同。
-/// 旧入口 [`layout`] 的行为不变（见本模块 T-071 段的说明）；要诊断用
-/// [`layout_with_diagnostics`]。
+/// **T-072 起这是默认行为**：[`layout`] 与 [`layout_with_toc_report`] 也走编号路径，
+/// 本入口与它们同源同结果，保留是为了调用方语义清晰（以及历史测试名）；
+/// 要悬空/重复引用诊断用 [`layout_with_diagnostics`]。
 pub fn layout_numbered(tree: &Tree, font: &FontRef<'_>, setup: &PageSetup) -> LayoutResult {
     layout_with_diagnostics(tree, font, setup).0
 }
@@ -1625,13 +1706,18 @@ pub fn layout_with_diagnostics(
 ///
 /// 与 [`paragraphs_styled`] 的差别：`Table`/`TOC`/`PageNumber` 节点不再被跳过。
 /// 过滤规则复用 [`node_block`]，所以**无生成节点文档的流序列与旧路径逐项相同**。
-/// 两 pass 不动点的实际实现见 [`flows_styled_with_report`]。
+///
+/// **T-072 起编号默认启用**：本入口与 [`layout`] 同源，走
+/// [`flows_styled_with_numbering`] 的编号分支。编辑层缓存
+/// （`edit::layout_cache`）也走这里，因此"缓存结果 == `layout()`"这条不变量在
+/// 编号默认后仍成立（`tests/incremental_relayout.rs` / `tests/toc.rs` 钉着）。
 pub(crate) fn flows_styled(
     tree: &Tree,
     setup: &PageSetup,
     font: &FontRef<'_>,
 ) -> (Vec<build::Flow>, Vec<BlockStyle>, Vec<String>) {
-    flows_styled_with_report(tree, setup, font).0
+    let num = numbering(tree);
+    flows_styled_with_numbering(tree, setup, font, Some(&num)).0
 }
 
 /// 文档里的脚注输入（T-016）：注文文本 + 每个正文块里的引用。
@@ -1794,20 +1880,11 @@ pub(crate) type StyledFlows = (Vec<build::Flow>, Vec<BlockStyle>, Vec<String>);
 /// # 无生成节点
 ///
 /// 直接走单趟建流（`rounds = 0`），与 T-019 之前的路径逐项相同（零行为变化）。
-pub(crate) fn flows_styled_with_report(
-    tree: &Tree,
-    setup: &PageSetup,
-    font: &FontRef<'_>,
-) -> (StyledFlows, TocReport) {
-    let (styled, report, _diagnostics) = flows_styled_with_numbering(tree, setup, font, None);
-    (styled, report)
-}
-
-/// [`flows_styled_with_report`] 的编号版（T-071）：`numbering` 非空时把派生编号 /
-/// 引用标签落成文本，并把诊断带出来。
+/// 两 pass 不动点 + 编号的统一实现（T-071 引入，T-072 起是全仓唯一路径）：
+/// `numbering` 非空时把派生编号 / 引用标签落成文本，并把诊断带出来。
 ///
-/// 旧入口传 `None`：`flows_styled_once` 走未编号分支，结果与改前逐项相同
-/// （`tests/props_channel.rs` 判据 5 与样张 sha 兜底）。
+/// `None` 只保留给"解析失败退回未编号"的防御分支（今天的生产调用点都传 `Some`；
+/// 传 `None` 时结果与 T-071 之前的改前行为逐项相同，便于测试做对照）。
 fn flows_styled_with_numbering(
     tree: &Tree,
     setup: &PageSetup,
@@ -2124,7 +2201,10 @@ pub(crate) fn layout_tree_flows_at(
         debug_assert!(false, "PageSetup 非法：{e}");
         return Ok(empty_result(setup));
     }
-    let ((flows, styles, notes), _report) = flows_styled_with_report(tree, setup, font);
+    // T-072：门面与 [`layout`] 必须逐字段相等（`tests/toc.rs` 钉着），编号同样默认启用。
+    let num = numbering(tree);
+    let ((flows, styles, notes), _report, _diagnostics) =
+        flows_styled_with_numbering(tree, setup, font, Some(&num));
     layout_flows(&flows, &styles, &notes, font, setup)
 }
 
@@ -2135,6 +2215,13 @@ pub(crate) fn layout_tree_flows_at(
 ///
 /// 这条入口**没有 props 通道**（公开 API 只认 `(BlockKind, String)`）：每个块按类型取
 /// `PageSetup` 的字号，段距 0 —— 与 v3 行为逐字节相同。
+///
+/// **编号默认启用（T-072 / D-21）**：`BlockKind::Heading1/2/3` 的块文本 = 标题编号
+/// （`1` / `1.2` / `1.2.3`）+ 全角空格 U+3000 + 原文本（编号规则与树入口
+/// [`numbering`] 的标题分支同源）。`layout_flow`（门面）/ CLI `typeset` / 演示版
+/// [`layout_slides`] 都经过本入口，所以**样张 PDF/SVG/HTML 的字节会变**（每个标题
+/// 多若干编号字形）——这是 T-072 的有意基线变更。纯文本入口没有 `Figure`/`Table`/
+/// `CrossRef` 语义，图/表编号与引用解析只在语义树入口 [`layout`] 生效。
 pub fn layout_blocks(
     blocks: &[(BlockKind, String)],
     font: &FontRef<'_>,
@@ -2204,11 +2291,46 @@ pub(crate) fn layout_blocks_at(
     setup: &PageSetup,
     id_offset: u32,
 ) -> crate::error::Result<LayoutResult> {
-    let styles: Vec<BlockStyle> = blocks
+    let numbered = number_heading_blocks(blocks);
+    let styles: Vec<BlockStyle> = numbered
         .iter()
         .map(|(kind, _)| style_from_kind(*kind, setup))
         .collect();
-    layout_blocks_styled_at(blocks, &styles, font, setup, id_offset)
+    layout_blocks_styled_at(&numbered, &styles, font, setup, id_offset)
+}
+
+/// `layout_blocks` 入口的**标题编号投影**（T-072 / D-21：编号默认启用）。
+///
+/// 纯文本入口没有语义树，但 `BlockKind` 已经携带了标题层级，所以标题编号可以
+/// **原地按规格算**：`1` / `1.2` / `1.2.3` + 全角空格 U+3000 + 原标题，规则与
+/// 树入口的 [`numbering`] 标题分支**同一条**（层级计数、更深层归零、章前层级按 0 起）。
+///
+/// **图/表编号与 `CrossRef` 不在这里**：纯文本块没有 `Figure`/`Table`/`CrossRef`
+/// 语义（只有 `BlockKind`），它们由语义树入口（[`layout`]）负责。这是 T-072 明确
+/// 记录的入口能力差异（`docs/adr/0024-layoutresult-block-text.md` 的"影响面"一节）。
+///
+/// **调用方不要叠加**：本函数产出的是最终块文本；若把 [`numbered_paragraphs`] 的结果
+/// 再喂给本入口，标题会被编号两次（文档与报告里登记的已知边界）。
+fn number_heading_blocks(blocks: &[(BlockKind, String)]) -> Vec<(BlockKind, String)> {
+    let mut counts = [0u32; 3];
+    blocks
+        .iter()
+        .map(|(kind, text)| {
+            let Some(level) = kind.heading_level() else {
+                return (*kind, text.clone());
+            };
+            let slot = usize::from(level - 1);
+            if let Some(counter) = counts.get_mut(slot) {
+                *counter = counter.saturating_add(1);
+            }
+            for deeper in counts.iter_mut().skip(slot.saturating_add(1)) {
+                *deeper = 0;
+            }
+            let end = slot.saturating_add(1).min(counts.len());
+            let label = heading_number(&counts[..end]);
+            (*kind, format!("{label}\u{3000}{text}"))
+        })
+        .collect()
 }
 
 /// [`layout_blocks_at`] 的带样式版本（props 通道的落点）。
