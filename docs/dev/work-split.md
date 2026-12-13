@@ -225,6 +225,10 @@ grep -rn 'test_contract_block_height_and_page_fields' crates/        # → 0 命
 | **T-104**（R-55） | integrate.sh batch 善后：main 前进 fail-closed+rescue ref+可执行提示、gates 红建议拆批、清理提示 | `scripts/integrate.sh` | R-55 | 2 | selftest 4/4 + batch 5/5（含真实 main 前进场景） | — | **已完成（`26aa9ac`，经 `ab4dcc0` 进 main）** |
 | **T-105**（v1 验收材料） | 21 页验收文档 + 40 项产物断言（文本层 100%/页数/单页字节/D-20） | `bench/v1-acceptance/**`（新） | — | 10 | verify.sh 40/40 PASS；确定性 sha | — | **已完成（`326be4a`，经 `1a95985` 进 main；verifier 5 处口径已修 `8823521`）** |
 | **T-106**（打包/手验） | macOS .app 打包脚本（--check-only/真构建/启动器）+ 10 条人工验收清单 | `scripts/build-macos-app.sh` · `docs/dev/manual-acceptance.md` | — | 2 | check-only+真构建 smoke/LaunchServices PASS | — | **已完成（`e1ef7b1`，经 `547b0e9` 进 main）** |
+| **T-107**（R-57①） | 状态栏页码随翻页更新（app 当前页为唯一真值 + 夹取） | `desktop/{app,engine}.rs` | R-57① | 3 | 翻页只改页码段/边界/app 级；desktop 100 passed | — | **已完成（`5adcd1b`，经 `eff8280` 进 main）** |
+| **T-108**（R-56①） | SUPPORTED_FEATURES 登记 8 项 + 负控制实例更新 | `core/doc/mod.rs` · `tests/table_split.rs`（有据） | R-56① | 2 | 白名单逐项相等/未登记逐项拒；验收书同步 8 项（40/40） | — | **已完成（`62716f2`/`def60af`，经 `62cde72` 进 main）** |
+| **T-109**（R-56②） | CLI 多格式导出（--format pdf,svg,html + 错误/部分失败语义） | `cli/main.rs` · 新 `tests/e2e_formats.rs` | R-56② | 8 | 三格式产物 == 独立复算；实测 840284/22471571/22480605 B | — | **已完成（`2be9e10`，经 `e5d0c93` 进 main）** |
+
 
 
 

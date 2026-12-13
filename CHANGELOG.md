@@ -5,6 +5,20 @@
 ## [Unreleased]
 
 ### Added
+- **R-57① 状态栏页码修复（2026-12-14）**：`engine.status_text(page)` 改用 app 当前页（唯一真值）并夹取
+  到 [1, max(1,pages)]，翻页（PageUp/Down/◀▶/滚轮/大纲跳转，均经 `goto_page`）后状态栏"页码 x/y"
+  与 app 前缀"第 x/y 页"同帧一致；空文档仍"页码 1/0"。证据：engine 2 条 + app 1 条测试
+  （翻页只改页码段、边界/越界/空文档、app 级翻页）；desktop 100 passed；smoke PASS。
+- **R-56① 特性门登记 8 项（2026-12-14）**：`SUPPORTED_FEATURES` 由 `["table"]` 扩为
+  `table/figure/footnote/toc/figure-list/crossref/page-number/header-footer`（每项都有"真排出来"的
+  测试依据；`image`/`math`/`exercise`/`multicolumn`/`endnote` 仍按 MT-1005 诚实拒绝）；
+  既有负控制实例 crossref→math（有据更新，断言强度不变，单独 commit）。证据：白名单逐项相等+
+  全声明放行+7 个未登记项逐项拒；v1 验收文档同步声明 8 项（`verify.sh` 40/40 PASS，book.mta 重生成）。
+- **R-56② CLI 多格式导出（2026-12-14）**：`matia build --format pdf|svg|html|pdf,svg,html`
+  （逗号/重复 flag/等号写法；默认 pdf；单格式 `-o` 文件或已存在目录、多格式 `-o` 目录；
+  未知格式排版前拒绝 MT-4001 exit 2；部分失败继续其余+清单+exit 1）；`--headers` 与多格式组合。
+  证据：`e2e_formats.rs` 8 条内容等式（产物 == 独立复算 `Registry::export` 逐字节）+ 实测
+  21 页验收书 pdf 840284 / svg 22471571 / html 22480605 字节；cli 39 passed。
 - **R-55 integrate.sh batch 善后（2026-12-14）**：batch 落地时若 main 在集成期间被并发推进 →
   **fail-closed**（main 不被本批推进），整批已验证结果在移除临时树**前**钉到
   `refs/matia/batch-final/<时间>`，错误提示给出可执行善后（重跑批或 `git merge <ref>` + 清理 ref），

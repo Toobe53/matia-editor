@@ -18,3 +18,7 @@
 - [ ] 格式版本范围契约（test_contract_format_version_range）
 - [ ] 断行语义契约（test_contract_break_semantics）
 - [ ] 坐标转换契约（test_contract_page_point）
+
+## 特性门登记（R-56①，`62716f2`）
+- [ ] `SUPPORTED_FEATURES` 与 8 项期望逐项相等（table/figure/footnote/toc/figure-list/crossref/page-number/header-footer）、唯一、全声明放行（test_supported_features_match_engine_capabilities）
+- [ ] 未登记特性仍逐项拒绝：math/exercise/multicolumn/image/Table/table.span/future-feature → `DocFeatureUnsupported` + MT-1005 + detail 点名；空声明通过（test_features_gate_rejects_unknown_feature）

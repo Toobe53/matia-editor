@@ -33,3 +33,8 @@
 ## 插件工具栏与菜单 slot（T-V2 第三阶段，`8499b49`）
 - [ ] 工具栏按钮渲染（描述符顺序、i18n label），点击走与菜单一致执行入口（插件命令→「插件运行时未接入（S-20）」、内置命令→既有入口）；无插件时工具栏整行不画、6 区可见性不变（test_plugin_toolbar_buttons_rendered）
 - [ ] 菜单 slot 分派 + `order` 升序稳定排序：file/edit/insert/view 入对应宿主菜单、未知 slot 入兜底「插件」菜单；同 order 按发现序稳定；禁用插件后条目同步消失（test_plugin_menu_slot_mapping_and_order）
+
+## 状态栏页码（R-57①，`5adcd1b`）
+- [ ] 翻页后引擎摘要页码同步：`status_text(1)` == `status_text(0)` 仅把"页码 1/N"换成"页码 2/N"（其余逐字节不变），未翻页仍 1/N（test_status_text_page_follows_navigation）
+- [ ] 边界与空文档：首页/末页/越界（99、usize::MAX）/空文档夹取语义内容等式（test_status_text_page_clamped）
+- [ ] app 级：下一页/上一页/跳页后状态栏"第 x/y 页"与"页码 x/y"同时更新（test_status_text_updates_after_page_navigation）

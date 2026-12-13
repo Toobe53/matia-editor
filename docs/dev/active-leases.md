@@ -51,9 +51,9 @@
 | tinteg2 | `scripts/integrate.sh` | 2026-12-14T01:45+08:00 | — | R-55 | **done**（26aa9ac，经 ab4dcc0 进 main） |
 | taccept | `bench/v1-acceptance/**`（新） | 2026-12-14T01:45+08:00 | — | v1 验收文档 | **done**（326be4a，经 1a95985 进 main；verifier 口径修复 8823521） |
 | tpack | `scripts/build-macos-app.sh`（新）· `docs/dev/manual-acceptance.md`（新） | 2026-12-14T01:45+08:00 | — | 打包/手验 | **done**（e1ef7b1，经 547b0e9 进 main） |
-| tpagefix | `crates/matia-desktop/src/engine.rs`（+app.rs 必要） | 2026-12-14T02:15+08:00 | 2026-12-14T03:30+08:00 | R-57① | **open** |
-| tfeatures | `crates/matia-core/src/doc/mod.rs` | 2026-12-14T02:15+08:00 | 2026-12-14T03:30+08:00 | R-56① | **open** |
-| tcli | `crates/matia-cli/src/main.rs` | 2026-12-14T02:15+08:00 | 2026-12-14T03:30+08:00 | R-56② | **open** |
+| tpagefix | `desktop/{app,engine}.rs` | 2026-12-14T02:15+08:00 | — | R-57① | **done**（5adcd1b，经 eff8280 进 main） |
+| tfeatures | `core/doc/mod.rs` + 例外 `tests/table_split.rs`（负控制实例有据更新，单独 commit） | 2026-12-14T02:15+08:00 | — | R-56① | **done**（62716f2/def60af，经 62cde72 进 main） |
+| tcli | `cli/main.rs` + 新 `tests/e2e_formats.rs` | 2026-12-14T02:15+08:00 | — | R-56② | **done**（2be9e10，经 e5d0c93 进 main） |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |

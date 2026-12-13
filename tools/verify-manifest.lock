@@ -104,6 +104,7 @@ test_error_codes_are_stable_and_unique	docs/verify/verify.verify.md
 test_error_display_contains_code	docs/verify/verify.verify.md
 test_export_malformed_layout_does_not_panic	docs/verify/robust.verify.md
 test_exporter_id_roundtrip	docs/verify/render.verify.md
+test_features_gate_rejects_unknown_feature	docs/verify/doc.verify.md
 test_features_required_table_span_is_rejected	docs/verify/table.verify.md
 test_ffi_frame_double_buffer	docs/verify/ffi.verify.md
 test_ffi_handles_are_isolated	docs/verify/ffi.verify.md
@@ -213,6 +214,8 @@ test_line_tokenize_items_boxes_match_tokens_and_kinsoku	docs/verify/line.verify.
 test_line_width_tolerance	docs/verify/line.verify.md
 test_many_footnotes_under_watchdog	docs/verify/notes.verify.md
 test_missing_figure_diagnostic_shown	docs/verify/diagnostics.verify.md
+test_multi_format_exports_three_files	docs/verify/cli.verify.md
+test_multi_format_with_headers_furniture_in_all_three	docs/verify/cli.verify.md
 test_multicolumn_balance	docs/verify/page.verify.md
 test_no_blank_pages	docs/verify/typeset.verify.md
 test_no_figure_document_unchanged	docs/verify/figure.verify.md
@@ -393,7 +396,11 @@ test_slide_one_block_per_page	docs/verify/line.verify.md
 test_slide_preset_sizes	docs/verify/line.verify.md
 test_split_at_two_lines_is_allowed_control	docs/verify/page.verify.md
 test_stack_blocks_forwards_to_stack_items	docs/verify/typeset.verify.md
+test_status_text_page_clamped	docs/verify/ui.verify.md
+test_status_text_page_follows_navigation	docs/verify/ui.verify.md
+test_status_text_updates_after_page_navigation	docs/verify/ui.verify.md
 test_supported_document_has_no_unsupported_diagnostic	docs/verify/diagnostics.verify.md
+test_supported_features_match_engine_capabilities	docs/verify/doc.verify.md
 test_table_caption_above_table	docs/verify/table.verify.md
 test_table_caption_exported_in_four_outputs	docs/verify/render.verify.md
 test_table_caption_not_duplicated	docs/verify/table.verify.md
