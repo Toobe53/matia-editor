@@ -1,0 +1,22 @@
+{
+  "schema": "matia.ui/1",
+  "menus": [
+    {
+      "id": "plugin.com.matia.example.excelmap.menu.map_columns",
+      "title": { "zh-Hans": "导入表格（列映射）", "en": "Import table (column mapping)" },
+      "command": "plugin.com.matia.example.excelmap.map_columns",
+      "slot": "tools",
+      "order": 50,
+      "icon": "table"
+    },
+    {
+      "id": "plugin.com.matia.example.excelmap.menu.preview_mapping",
+      "title": { "zh-Hans": "预览列映射", "en": "Preview column mapping" },
+      "command": "plugin.com.matia.example.excelmap.preview_mapping",
+      "slot": "tools",
+      "order": 51,
+      "icon": "list",
+      "when": "doc.has_kind(\"Table\")"
+    }
+  ]
+}

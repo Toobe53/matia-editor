@@ -1,0 +1,14 @@
+{
+  "schema": "matia.ui/1",
+  "menus": [
+    {
+      "id": "plugin.com.matia.example.numbering.menu.renumber",
+      "title": { "zh-Hans": "重编号题目", "en": "Renumber exercises" },
+      "command": "plugin.com.matia.example.numbering.renumber",
+      "slot": "tools",
+      "order": 30,
+      "icon": "numbering",
+      "when": "doc.has_kind(\"Exercise\")"
+    }
+  ]
+}

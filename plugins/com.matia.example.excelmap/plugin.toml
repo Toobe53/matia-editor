@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Matia Authors
+# T-067 示例插件 3/3：Excel/表格导入映射（Tier A，runtime = "python"）。
+#
+# 运行前提：S-20 的 Tier A 真实运行时**尚未正式接入**（ADR-0023 草案）；
+# 本包今天只能加载/校验，`python/main.py` 不会被执行。
+#
+# 权限取最小集：
+#   fs.read   读用户选择的表格文件（示例用文本模拟，正式版用 openpyxl 读 .xlsx）
+#   doc.write 把映射后的行写进文档（一次导入 = 一个宿主事务/Patch）
+#   ui.menu   本包声明了 [ui] menus；缺它 UI 侧整份拒收（plugin-ui-extension §3.2）
+# 刻意**不申请** doc.read / fs.write / net / exec：导入只需读表 + 写文档。
+#
+# Tier B（鸿蒙）变体：`python/tier_b_rules.py` 只给规则、数据留宿主
+# （matia.compute.sum_by / group_by 语义），见 plugins/README.md。
+[plugin]
+id = "com.matia.example.excelmap"
+name = "表格导入映射示例"
+version = "1.0.0"
+plugin_spec_version = 1
+api_version = "1.0"
+runtime = "python"
+entry = "python/main.py"
+platforms = ["macos", "windows", "linux"]
+author = "Matia Examples"
+license = "Apache-2.0"
+description = "把表格列映射成文档节点字段（示例用 csv 文本模拟；正式版需 openpyxl）"
+permissions = ["fs.read", "doc.write", "ui.menu"]
+
+[hooks]
+on_load = "main:on_load"
+on_command = "main:on_command"
+
+[[commands]]
+name = "map_columns"
+title = { "zh-Hans" = "导入表格（列映射）", "en" = "Import table (column mapping)", "*" = "Import table" }
+group = "import"
+icon = "table"
+
+[[commands]]
+name = "preview_mapping"
+title = { "zh-Hans" = "预览列映射", "en" = "Preview column mapping", "*" = "Preview mapping" }
+group = "import"
+icon = "table"
+
+[ui]
+menus = "ui/menus.json"
+
+[limits]
+timeout_ms = 5000
+memory_mb = 512
+
+[undo]
+scope = "isolated"

@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Matia Authors
+# T-067 示例插件 1/3：题目编号（Tier A，runtime = "python"）。
+#
+# 运行前提：S-20 的 Tier A 真实运行时**尚未正式接入**（ADR-0023 仍是 Proposed 草案）；
+# 本包今天只能被 `PluginBundle::load` 加载/校验（manifest + [ui] 描述符），
+# 不能执行 `python/main.py`。见 plugins/README.md。
+#
+# 权限取最小集：
+#   doc.read  读文档结构（章节/题目节点）
+#   doc.write 事务内写回编号（编号是宿主事务/Patch 的一部分，由宿主算 diff）
+#   ui.menu   本包确实声明了 [ui] menus，缺它 UI 侧整份拒收（plugin-ui-extension §3.2）
+[plugin]
+id = "com.matia.example.numbering"
+name = "题目编号示例"
+version = "1.0.0"
+plugin_spec_version = 1
+api_version = "1.0"
+runtime = "python"
+entry = "python/main.py"
+platforms = ["macos", "windows", "linux"]
+author = "Matia Examples"
+license = "Apache-2.0"
+description = "按章节/题目层级重编号的纯函数示例；只出规则，Patch 由宿主事务计算"
+permissions = ["doc.read", "doc.write", "ui.menu"]
+
+[hooks]
+on_load = "main:on_load"
+on_command = "main:on_command"
+
+[[commands]]
+name = "renumber"
+title = { "zh-Hans" = "重编号题目", "en" = "Renumber exercises", "*" = "Renumber" }
+group = "exercise"
+icon = "numbering"
+when = "doc.has_kind(\"Exercise\")"
+
+[[commands]]
+name = "preview"
+title = { "zh-Hans" = "预览编号", "en" = "Preview numbering", "*" = "Preview" }
+group = "exercise"
+icon = "numbering"
+
+[ui]
+menus = "ui/menus.json"
+
+[limits]
+timeout_ms = 5000
+memory_mb = 256
+
+[undo]
+scope = "isolated"
