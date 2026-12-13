@@ -256,4 +256,26 @@ bash tools/check-known-missing.sh     # 期望：已知未实现台账 0 条，e
 
 ---
 
+
+---
+
+## 7 最终验证快照（最后一轮，2026-12-14 02:55 +08:00）
+
+> 本节由 integrator 在最终轮补记；快照代码 = `HEAD 1362ea5`（406 提交，`main = origin/main` 0/0，工作树 clean）。
+> 之后的提交仅本文件/进度报告等文档收口，不含代码。
+
+| 项 | 最终实测 | 结论 |
+|---|---|---|
+| `make gates` | **23 步 exit 0**（fmt/clippy/R1–R14/10 组负控制/全仓测试/G5 缓存+负控制/G6/性能门） | 绿 |
+| v1 验收书 `verify.sh` | **PASS 40/40**：21 页、文本层一致率 **100.0000%**、PDF 840284B（单页 40013B）、三格式成功、`book.mta` 确定性 sha 不变、D-20 **page-layout 3 / export-pdf 5 ms/页** | 绿 |
+| S1 样张三形态 | PDF `175883f948830aa6…`、SVG `2157bec76f44e478…`、HTML `9965415ad7b9c2cf…`（3 页 / 4844 字形）——与 `docs/dev/visual-baseline.md` 基线**逐字节相同** | 无回归 |
+| `.app` 打包 `--check-only` | 通过（工具链 / Info.plist（含 .mta 关联+图标）/ 字体 sha256 / 样张 / universal 可行性） | 就绪 |
+| 工作树 / 远端 | `main = origin/main`（0/0），clean；本轮无阈值放宽、无断言删除 | 干净 |
+
+**最终结论不变：v1 当前不可交付（9 条硬标准 8 ✅ + 1 ⚠️）**，阻塞为：
+① **3 项用户产品决策**（页眉默认开启 A/B + D-12 口径；Tier A 分发 a/d；pyo3+deny 例外）——已询问 ≥9 轮未答复；
+② **真机 10 条人工验收 0/10**（需要人按 `docs/dev/manual-acceptance.md` 执行）；
+③ 发布打包收尾（签名/公证、Apple Event 双击关联、正式图标）与鸿蒙壳（外部 SDK/设备）。
+**下一步只取决于 ①/②/③ 的推进，不再缺"再开发一批功能"。**
+
 *本报告由 worker `tfinal` 在 `bec2b74` 上实测生成；报告中的每个数字都可用 §5.2 的命令复算。*
