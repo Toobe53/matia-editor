@@ -31,7 +31,7 @@ use matia_core::facade::LayoutEngine;
 use matia_core::geom::Length;
 use matia_core::layout::{
     self, numbered_paragraphs, numbering, Block, BlockKind, LayoutDiagnostic, LayoutResult, Line,
-    PageSetup,
+    PageItem, PageSetup,
 };
 use skrifa::FontRef;
 
@@ -416,9 +416,28 @@ fn test_numbering_is_contiguous_per_chapter() {
         vec!["1第一章", "1.1第一节", "2第二章", "2.1第一节"],
         "编号不新增块：标题块序列 == 标题文本的内容等式（编号同行首）"
     );
-    assert!(
-        res.pages.iter().all(|page| page.items.is_empty()),
-        "编号/引用是行内文本，不得新增 PageItem"
+    // T-020（D-20 第 15 条）：编号/引用是行内文本，不得新增 PageItem；但表格默认三线表，
+    // 夹具里的两张 1 行表各画 顶线 + 底线（共 4 条 Rule）。判据从"items 必须为空"
+    // 升级为"items 只允许三线表 Rule，且条数 == 2 × 1 行表数"（有据更新，不是放宽）。
+    let mut rule_count = 0usize;
+    for page in &res.pages {
+        for item in &page.items {
+            match item {
+                PageItem::Rule { thickness, .. } => {
+                    assert_eq!(
+                        *thickness,
+                        Length::from_milli(1_000),
+                        "三线表线宽必须是 1 pt（D-20 第 15 条的默认样式常量）"
+                    );
+                    rule_count += 1;
+                }
+                other => panic!("编号/引用不得新增 Rule 之外的 PageItem：{other:?}"),
+            }
+        }
+    }
+    assert_eq!(
+        rule_count, 4,
+        "夹具里两张 1 行表（`Doc::table`）各产 顶线 + 底线 = 4 条 Rule（1 行表也画三线）"
     );
 
     // 8) 派生量不回写 Tree：调用前后 canonical 逐字节相同。

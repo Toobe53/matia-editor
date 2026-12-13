@@ -18,10 +18,15 @@
 //! | T1 | 行覆盖完整：同一 `id` 的所有片段按页序首尾相接、并集 == `0..rows.len()`，行文本 == 源内容 | [`test_table_rows_cover_all_content`] |
 //! | T2 | 片不越界：片顶 ≥ 0、末行行底 ≤ 版心高、字形 x 与右缘 ≤ 版心宽、列起点跨行一致 | [`test_table_slice_never_overflows_content_box`] |
 //! | T3 | 合法切点：非末片的切点满足 `table_split_allowed(n, at, min_side)`，且不出现 1 行片段 | [`test_table_split_points_are_legal`] |
-//! | T4 | 表头每页最多一次、不重复计入内容（v1 不画框线：行块策略下没有 `PageItem`） | [`test_table_rules_not_duplicated`] |
+//! | T4 | 表头每页最多一次、不重复计入内容；`Page.items` 只允许三线表 `Rule`（T-020）且每条线每页最多一次 | [`test_table_rules_not_duplicated`] |
 //!
 //! 另两条：续页重印表头（[`test_table_header_repeats_across_pages`]）与 TD-12 准入
 //! （[`test_table_cell_text_in_pdf_text_layer`]，单元格文本逐字出现在 PDF 文本层）。
+//!
+//! T-020（D-20 第 15 条，三线表框线）新增三条：框线内容等式
+//! （[`test_table_three_line_rules_emitted`]）、框线不压行
+//! （[`test_table_rules_do_not_overlap_rows`]）、无表文档零 `PageItem`
+//! （[`test_no_table_document_has_no_rules`]）。
 //!
 //! 跑：`cargo test -p matia-core --test table_split`
 
@@ -30,7 +35,10 @@ use std::path::PathBuf;
 use matia_core::doc::{check_features, Node, NodeProps, Tree};
 use matia_core::edit::layout_cache::{DirtySet, LayoutCache};
 use matia_core::geom::Length;
-use matia_core::layout::{layout, Block, BlockId, LayoutResult, Line, PageSetup};
+use matia_core::layout::{
+    layout, layout_blocks, paragraphs_from_text, Block, BlockId, LayoutResult, Line, PageItem,
+    PageSetup,
+};
 use matia_core::page::table_split_allowed;
 use matia_core::render::pdf::layout_to_pdf;
 use skrifa::FontRef;
@@ -401,8 +409,9 @@ fn test_table_rules_not_duplicated() {
     let Some(doc) = table_doc("前言正文。", &cells) else {
         return;
     };
+    let blocks = table_blocks(&doc);
     let table_pages: Vec<usize> = {
-        let mut v: Vec<usize> = table_blocks(&doc).iter().map(|(pi, _)| *pi).collect();
+        let mut v: Vec<usize> = blocks.iter().map(|(pi, _)| *pi).collect();
         v.dedup();
         v
     };
@@ -426,12 +435,46 @@ fn test_table_rules_not_duplicated() {
         table_pages.len(),
         "表头总出现次数必须 == 有表的页数（每页恰好一次，T4）"
     );
-    // 框线：v1 行块策略**不构造 PageItem::TableSlice**（渲染器不画框），因此"框线不重复"
-    // 在 v1 是结构性的空判据——反而要断言它确实为空，否则渲染器会静默忽略 items。
-    for page in &doc.res.pages {
-        assert!(
-            page.items.is_empty(),
-            "T-015 v1 不构造 PageItem（行块策略），Page.items 必须为空"
+    // 框线（T-020 三线表 / D-20 第 15 条）：v1 的"不画框"已升级为"每片画顶线 + 表头下线，
+    // 结束片加画底线"。T4 的"不重复"判据随之升级（不是放宽）：
+    //   ① `Page.items` 只允许 `PageItem::Rule`——行块策略仍不构造 `TableSlice`
+    //      （渲染器不消费），其它变体会被静默丢内容；
+    //   ② 每页表片恰好一条顶线、一条表头下线；底线只出现在结束片且只有一条；
+    //   ③ 每条线的位置 == 表格行几何反算出的内容等式（防"多画一条/画错位置"）。
+    let one_pt = Length::from_milli(1_000);
+    let last_table_page = blocks.last().map(|(pi, _)| *pi).expect("夹具必须跨页");
+    for (pi, page) in doc.res.pages.iter().enumerate() {
+        let Some((_, block)) = blocks.iter().find(|(block_page, _)| *block_page == pi) else {
+            assert!(
+                page.items.is_empty(),
+                "页 {pi} 没有表格，不得新增 PageItem（否则 Line/Rule 会逐页漂移）"
+            );
+            continue;
+        };
+        let first = block.lines.first().expect("表格片段必须至少一行");
+        let last = block.lines.last().expect("表格片段必须至少一行");
+        // 内容等式：顶线在片段顶上方一条线宽（`Block::top` = 首行行框顶）；表头下线在
+        // 表头行基线下；底线在末行基线下。首片表头是内容行，续片是重印行，两者文本相同。
+        let mut expected: Vec<(Length, Length)> = vec![(block.top - one_pt, one_pt)];
+        if line_text(first) == doc.header {
+            expected.push((first.baseline + block.descent, one_pt));
+        }
+        if pi == last_table_page {
+            expected.push((last.baseline + block.descent, one_pt));
+        }
+        let got: Vec<(Length, Length)> = page
+            .items
+            .iter()
+            .map(|item| match item {
+                PageItem::Rule { top, thickness } => (*top, *thickness),
+                other => {
+                    panic!("表格页不允许 Rule 之外的 PageItem（渲染器会静默丢内容）：{other:?}")
+                }
+            })
+            .collect();
+        assert_eq!(
+            got, expected,
+            "页 {pi} 的三线表框线必须逐条不重复（顶线/表头下线/底线各至多一条）"
         );
     }
 }
@@ -706,4 +749,232 @@ fn test_incremental_equals_full_with_tables() {
     );
     assert_eq!(stats.rebuilt_blocks, 1, "改 1 个文本块只重排 1 块");
     assert!(!stats.escalated, "表格存在不得导致升级全量（表格是静态盒）");
+}
+
+// ---------------------------------------------------------------------------
+// T-020 三线表框线（D-20 第 15 条）：layout 侧产 `PageItem::Rule`
+// ---------------------------------------------------------------------------
+
+/// 一页的 `PageItem` 摊平成 `(top, thickness)`；非 `Rule` 变体一律 panic
+/// （行块策略下 `TableSlice`/`Text` 仍不构造，出现即渲染器静默丢内容）。
+fn page_rules(page: &matia_core::layout::Page) -> Vec<(Length, Length)> {
+    page.items
+        .iter()
+        .map(|item| match item {
+            PageItem::Rule { top, thickness } => (*top, *thickness),
+            other => panic!("表格页不允许 Rule 之外的 PageItem（渲染器会静默丢内容）：{other:?}"),
+        })
+        .collect()
+}
+
+fn sixty_row_cells() -> Vec<(String, String)> {
+    (0..60)
+        .map(|i| (format!("甲{i:02}"), format!("乙{i:02}")))
+        .collect()
+}
+
+/// **T-020 内容等式**：跨 2+ 页的表格逐页断言三线表框线（D-20 第 15 条）。
+///
+/// 每页表片：顶部一条**顶线**；表头行下方一条**表头下线**（续片重印表头后也画）；
+/// 表格**结束片**底部一条**底线**（中间片不画）。位置全部从公开产物反算：
+/// - 顶线 `top` = `Block::top` − `thickness`（`Block::top` = 片段首行行框顶）；
+/// - 表头下线 `top` = 表头行 `baseline` + 片段 `descent`（行底线）；
+/// - 底线 `top` = 末行 `baseline` + 片段 `descent`。
+///
+/// 同时断言 `thickness == 1000`（常量 1 pt）与 `Page.items` 只含 `Rule`。
+#[test]
+fn test_table_three_line_rules_emitted() {
+    let cells = sixty_row_cells();
+    let cells: Vec<(&str, &str)> = cells
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let Some(doc) = table_doc("前言正文。", &cells) else {
+        return;
+    };
+    let blocks = table_blocks(&doc);
+    assert!(
+        blocks.len() >= 2,
+        "夹具必须跨页才能验证续片框线（实得 {} 片）",
+        blocks.len()
+    );
+    let one_pt = Length::from_milli(1_000);
+    let mut top_rule_pages: Vec<usize> = Vec::new();
+    let mut header_rule_pages: Vec<usize> = Vec::new();
+    let mut bottom_rule_pages: Vec<usize> = Vec::new();
+    let last_fragment = blocks.len() - 1;
+    for (k, (pi, block)) in blocks.iter().enumerate() {
+        let first = block.lines.first().expect("表格片段必须至少一行");
+        let last = block.lines.last().expect("表格片段必须至少一行");
+        let mut expected: Vec<(Length, Length)> = vec![(block.top - one_pt, one_pt)];
+        top_rule_pages.push(*pi);
+        // 首片的表头是内容行、续片的表头是重印行——两者文本都等于第 0 行拼接文本。
+        if line_text(first) == doc.header {
+            expected.push((first.baseline + block.descent, one_pt));
+            header_rule_pages.push(*pi);
+        }
+        if k == last_fragment {
+            expected.push((last.baseline + block.descent, one_pt));
+            bottom_rule_pages.push(*pi);
+        }
+        assert_eq!(
+            page_rules(&doc.res.pages[*pi]),
+            expected,
+            "页 {pi} 的三线表框线必须恰好是 顶线(+表头下线)(+底线)，且位置 == 行几何内容等式"
+        );
+        // 反空转：顶线必须真的在表格首行行框顶之上（不是画在行里）。
+        let first_row_top = first.baseline - block.ascent;
+        assert!(
+            doc.res.pages[*pi].items[0]
+                == PageItem::Rule {
+                    top: block.top - one_pt,
+                    thickness: one_pt,
+                },
+            "页 {pi} 的第一条线必须是片段顶线（top = Block::top − 1pt）"
+        );
+        assert!(
+            block.top - one_pt < first_row_top,
+            "页 {pi} 的顶线（{}）必须位于首行行框顶（{}）之上",
+            (block.top - one_pt).milli(),
+            first_row_top.milli()
+        );
+    }
+    // 条数内容等式：每页表片一条顶线（跨页续片也画）；每片表头下方一条表头下线；
+    // 底线只在结束片画一条（中间片不画）。
+    assert_eq!(
+        top_rule_pages.len(),
+        blocks.len(),
+        "每页表片顶部必须恰好一条顶线（续片也画，T-020）"
+    );
+    assert_eq!(
+        header_rule_pages.len(),
+        blocks.len(),
+        "每页出现表头/重印表头 → 表头下线一条（T-020）"
+    );
+    assert_eq!(
+        bottom_rule_pages,
+        vec![*blocks.last().map(|(pi, _)| pi).expect("非空")],
+        "底线只在表格结束片画一条，中间片不画（T-020）"
+    );
+}
+
+/// **T-020 不压行**：每条 `Rule` 的 `[top, top + thickness)` 与任何行（表格行/正文行）
+/// 的行框 `[baseline − ascent, baseline + descent]` 都无**内部**交集——
+/// 允许与行边界相接（顶线底 == 首行顶、表头下线顶 == 表头行底、底线顶 == 末行底），
+/// 这正是"占高计入分页、不覆盖行内容"的几何判据。
+#[test]
+fn test_table_rules_do_not_overlap_rows() {
+    let cells = sixty_row_cells();
+    let cells: Vec<(&str, &str)> = cells
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let Some(doc) = table_doc("前言正文。", &cells) else {
+        return;
+    };
+    let content_h = doc.content_height();
+    let one_pt = Length::from_milli(1_000);
+    let mut violations: Vec<String> = Vec::new();
+    let mut rules_checked = 0usize;
+    let mut rows_checked = 0usize;
+    for (pi, page) in doc.res.pages.iter().enumerate() {
+        let rules = page_rules(page);
+        for (top, thickness) in &rules {
+            assert_eq!(
+                *thickness, one_pt,
+                "线宽必须是常量 1000 毫点（1 pt，D-20 第 15 条三线表）"
+            );
+            if top.milli() < 0 {
+                violations.push(format!("页 {pi}：Rule.top {} < 0", top.milli()));
+            }
+            let bottom = *top + *thickness;
+            if bottom.milli() > content_h.milli() {
+                violations.push(format!(
+                    "页 {pi}：Rule 底 {} > 版心高 {}",
+                    bottom.milli(),
+                    content_h.milli()
+                ));
+            }
+            rules_checked += 1;
+        }
+        for block in &page.blocks {
+            for line in &block.lines {
+                let row_top = line.baseline - block.ascent;
+                let row_bottom = line.baseline + block.descent;
+                rows_checked += 1;
+                for (top, thickness) in &rules {
+                    let bottom = *top + *thickness;
+                    if *top < row_bottom && bottom > row_top {
+                        violations.push(format!(
+                            "页 {pi}：Rule [{}, {}) 压住行 [{}, {})",
+                            top.milli(),
+                            bottom.milli(),
+                            row_top.milli(),
+                            row_bottom.milli()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        violations,
+        Vec::<String>::new(),
+        "三线表框线不得覆盖表格行/正文行内容（只可与行边界相接）"
+    );
+    // 反空转：夹具必须真的产线、并且检查到很多行（否则上面的循环是空的）。
+    assert!(
+        rules_checked >= 3,
+        "跨页表至少要检查到 3 条框线（实得 {rules_checked}）"
+    );
+    assert!(
+        rows_checked >= 10,
+        "至少要检查到 10 行（实得 {rows_checked}）"
+    );
+}
+
+/// **T-020 零行为**：无表格文档的 `Page.items` 必须保持全空（I2 黄金判据），
+/// 且页数/字形数与改前基线逐字段相等——有表格才走 `PageItem::Rule` 通道。
+///
+/// 两个语料：合成的 `lesson-3p.txt`（页数/字形数用 T-008 的改前基线钉值）；
+/// 真实 v3 容器 `bench/a10-minimal/book.mta`（`Table` 节点数为 0）。
+#[test]
+fn test_no_table_document_has_no_rules() {
+    let Some(bytes) = load_font() else {
+        return;
+    };
+    let font = FontRef::new(&bytes).expect("字体解析");
+    let setup = PageSetup::a4_default();
+
+    // 1) 合成无表文档：`layout_blocks` 的产物必须与改前逐字段一致（T-008 基线常数）。
+    let text = std::fs::read_to_string(asset("docs/sample/lesson-3p.txt")).expect("样张缺失");
+    let blocks = paragraphs_from_text(&text);
+    let res = layout_blocks(&blocks, &font, &setup);
+    assert!(
+        res.pages.iter().all(|page| page.items.is_empty()),
+        "无表格文档不得产任何 PageItem（P3 通道必须保持空，I2）"
+    );
+    assert_eq!(res.pages.len(), 3, "改前基线：lesson-3p = 3 页");
+    assert_eq!(res.glyph_count, 4_843, "改前基线：lesson-3p 字形总数");
+    assert_eq!(
+        res.pages[0].blocks[0].top,
+        Length::from_milli(698),
+        "改前基线：首页首块 top（逐字段零变化）"
+    );
+
+    // 2) 真实 v3 容器（`a10-minimal`）：无 Table 节点 → 同样零 PageItem。
+    let a10 = std::fs::read(asset("bench/a10-minimal/book.mta")).expect("a10 语料缺失");
+    let archive = matia_core::container::MtaArchive::open(&a10).expect("a10 容器");
+    let canonical = archive.canonical().expect("a10 canonical");
+    let text = std::str::from_utf8(canonical).expect("a10 canonical 必须是 UTF-8");
+    let tree = Tree::from_canonical(text).expect("a10 canonical 可解析");
+    let res = layout(&tree, &font, &setup);
+    assert!(
+        res.pages.iter().all(|page| page.items.is_empty()),
+        "无 Table 节点的 a10 文档不得产任何 PageItem（Rule 只属于表格片）"
+    );
+    // 改前基线（本任务只对含 Table 的页新增 Rule，无表文档必须逐字段不变）：
+    // 页数/字形数是同一份 a10 语料在 HEAD 上的产物，改后必须逐字段相等。
+    assert_eq!(res.pages.len(), 2, "改前基线：a10-minimal = 2 页");
+    assert_eq!(res.glyph_count, 1_568, "改前基线：a10-minimal 字形总数");
 }

@@ -46,6 +46,16 @@ use super::{
 /// 表格总行数 `< 2 * min_side` 时不存在合法切点，整表下移（见 `stack.rs` 的分页循环）。
 pub(crate) const TABLE_MIN_SIDE: usize = 2;
 
+/// 三线表框线的线宽 / 占高 = **1 pt**（`1000` 毫点）。
+///
+/// 来源：D-20 第 15 条只裁决了**样式**（默认三线表：顶线/表头下线/底线，无竖线无内部
+/// 横线，见 `docs/dev/content-format-rules.md` §3），**未给线宽产品值**。实现按 1 pt
+/// 落地（细线、正文 10.5 pt 下约 0.1 倍字号），产品若改线宽只改这一处。
+///
+/// 这个厚度同时也是 `PageItem::Rule` 的**占高**：`stack.rs` 的规划阶段把它加进
+/// `PageCursor::used`，所以框线不会压住表格行内容、并且参与分页（见 `Placement::rules`）。
+pub(crate) const TABLE_RULE_THICKNESS: Length = Length::from_milli(1_000);
+
 /// 最小列宽（以全角字宽计）：2 个全角字。
 pub(crate) const MIN_COL_EM: i32 = 2;
 
