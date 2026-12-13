@@ -89,7 +89,12 @@ pub(crate) fn stack_items(
         items
             .iter()
             .map(|it| match it {
-                BuiltItem::Lines(b) => b.break_to_line.total_lines(),
+                // TD-17：带表题的表块，题注行也是计划里的行（题注在表上方）。
+                BuiltItem::Lines(b) => {
+                    b.break_to_line.total_lines()
+                        + table_caption_of(b)
+                            .map_or(0, |caption| caption.break_to_line.total_lines())
+                }
                 // 图盒的行 = 题注行（图本身不产行：图走 `PageItem` 通道）。
                 BuiltItem::Figure(f) => f.caption.break_to_line.total_lines(),
                 // 非行盒本轮没有放置计划（`plan_placements` 已提前报错，走不到这里）
@@ -291,6 +296,22 @@ pub(crate) fn plan_placements_from(
                 ));
             }
         };
+        // TD-17：表题（题注在表上方、9 pt、间距 0.5 行）与表首片**同页**。
+        // 题注行先落计划，再用"表首片的输入游标"反算题注块位置，于是
+        // "题注块顶 == 表首块顶 − 题注行盒高 − 0.5 行"是结构性的内容等式；
+        // 页底放不下整组（题注 + 最小合法表片）时，两者一起下移，**不拆**。
+        if let Some(caption) = table_caption_of(b) {
+            plan_table_caption(
+                b,
+                caption,
+                &mut plan,
+                &mut pc,
+                &mut at_page_start,
+                grid,
+                content_height,
+                setup.body_size,
+            )?;
+        }
         // 原实现把 `fragment`/`frag_lines` 声明在块循环内（每块从 0 起算）；
         // 这里显式建模同一条语义，页级状态（`used`/`has_content`）跨块保留。
         pc.begin_block();
@@ -788,6 +809,189 @@ fn figure_overflow_error(fig: &FigureBox, bottom: Length, content_height: Length
     )
 }
 
+/// 表题 + 表首片整组高于一整页时的错误（`MT-2003`）：宁可拒绝，也不静默排出页外。
+///
+/// 触发条件只有一个：题注本身太长（表首片的最小合法片段是 `min_side` 行，通常远小于
+/// 一整页）。表整体高于一整页仍走 T-015 的"硬切兜底"（允许把表切到多页），**不报错**。
+fn table_caption_overflow_error(
+    table: &BuiltBlock,
+    caption: &BuiltBlock,
+    bottom: Length,
+    content_height: Length,
+) -> MatiaError {
+    MatiaError::new(
+        Code::LayoutBlockOverflow,
+        format!(
+            "MT-2003 表题 + 表首片超过一整页：题注 {} 行/表块 id {}，组底 {} 毫点 > 版心 {} 毫点",
+            caption.break_to_line.total_lines(),
+            table.id.0,
+            bottom.milli(),
+            content_height.milli()
+        ),
+    )
+}
+
+/// 表题组的放置（TD-17）：题注在表**上方**、9 pt、间距 `0.5 × 正文字号`，与表首片同页。
+///
+/// # 几何契约（算术在文件级文档里给出推导）
+///
+/// 记 `g` = 组顶游标（题注之前的 `pc.used`），`H = 题注行数 × 9pt 行距`（题注行盒高），
+/// `gap = 0.5 × 正文字号`。表首片按既有表格逻辑从 `g + H + gap` 起排：
+///
+/// - 表首行基线 = `snap_up(first_baseline(g + H + gap + 线段厚))`（与不带表题时同一公式）；
+/// - 表首块顶 = 表首行基线 − ascent；
+/// - **题注块顶 = 表首块顶 − H − gap**（内容等式：`表首块顶 == 题注块顶 + H + gap`）。
+///
+/// 题注首行基线**不额外贴网格**（`题目块顶 + ascent`，不走 `first_baseline` 的半行距）：
+/// 半行距会让"题注块顶 == 表首块顶 − H − gap"差半份行距，破坏上面那条精确等式。
+/// 题注内部行距仍是 9pt 的 `pitch`，所以多行题注每行间隔不变。
+///
+/// # 为什么"同页 / 整组下移"是结构性的
+///
+/// 先模拟表首片（可切表取 `min_side` 行、不可切表取全表，与放置循环的切点判据同源）
+/// 从 `g + H + gap` 起排的底部；超出版心且本页已有内容 → `open_page()` 后整组重算，
+/// 于是"题注单独留在上一页"这个状态在函数里**不可达**。空页仍放不下 → `MT-2003`。
+#[allow(clippy::too_many_arguments)] // 放置的全部输入（块/计划/游标/网格/几何）显式列出，与 plan_figure 同风格
+fn plan_table_caption(
+    table: &BuiltBlock,
+    caption: &BuiltBlock,
+    plan: &mut Vec<Placement>,
+    pc: &mut PageCursor,
+    at_page_start: &mut bool,
+    grid: Grid,
+    content_height: Length,
+    body_size: Length,
+) -> Result<()> {
+    let Some(meta) = table.table.as_ref() else {
+        return Ok(()); // 防御：只有带题注的表块才会进这里
+    };
+    let cap_m = caption.metrics;
+    let cap_total = caption.break_to_line.total_lines().max(1);
+    // 题注行盒高 = 行数 × 9pt 行距（整数乘法；行数来自 pass 1 的显式映射）。
+    let cap_lines = i32::try_from(cap_total).unwrap_or(i32::MAX);
+    let cap_height = Length::from_milli(cap_m.pitch.milli().saturating_mul(cap_lines));
+    // 题注与表间距 = 0.5 × 正文字号（D-20 第 14 条；与图题同一条口径）。
+    let gap = Length::from_milli(body_size.milli() / 2);
+    let total = table.break_to_line.total_lines();
+    let m = table.metrics;
+    // 表首片至少要放下几行才算"合法同页片段"：
+    // - 可切表：`table_split_allowed` 的最小片段 = `min_side` 行；
+    // - 不可切表：整表（没有合法切点 → 与放置循环的"整表下移"同处置）。
+    let can_split =
+        total > 0 && (1..total).any(|at| page::table_split_allowed(total, at, meta.min_side));
+    let keep_rows = if can_split {
+        meta.min_side.min(total).max(1)
+    } else {
+        total.max(1)
+    };
+    // 模拟表首片从游标 `start`（= 行放置循环里叠加完段前距后的 `pc.used`）起排的底部。
+    // 与放置循环的公式逐项同源：顶线占高 → 逐行贴网格 → 表头下线/底线占高。
+    let simulate_bottom = |start: Length| -> Length {
+        let mut used = start + TABLE_RULE_THICKNESS;
+        for row in 0..keep_rows {
+            let baseline = grid.snap_up(first_baseline(used, m.pitch, m.ascent, m.descent));
+            let rule_after = if row + 1 == total || (row == 0 && meta.header_rows > 0) {
+                TABLE_RULE_THICKNESS
+            } else {
+                Length::ZERO
+            };
+            used = baseline + m.descent + rule_after;
+        }
+        used
+    };
+    let space_before = table.space_before;
+    // 表首片输入游标（行放置循环里 `pc.used` 叠加完段前距后的值）。
+    let table_start = |top: Length| -> Length { top + cap_height + gap + space_before };
+    // 从组顶 `top` 试排：返回（表首片输入游标, 表首块顶, 题注块顶, 表首片底部）。
+    let simulate = |top: Length| -> (Length, Length, Length, Length) {
+        let start = table_start(top);
+        let bottom = simulate_bottom(start);
+        let first_baseline_value = grid.snap_up(first_baseline(
+            start + TABLE_RULE_THICKNESS,
+            m.pitch,
+            m.ascent,
+            m.descent,
+        ));
+        let table_top = first_baseline_value - m.ascent;
+        let caption_top = table_top - cap_height - gap;
+        (start, table_top, caption_top, bottom)
+    };
+    let mut group_top = pc.used;
+    let mut page_break = *at_page_start;
+    let (mut start, _table_top, mut caption_top, mut bottom) = simulate(group_top);
+    // "整组放得下"= 表首片不越版心 **且** 题注顶不低于组顶（否则题注会压住上一块）。
+    let mut fits = bottom <= content_height && caption_top >= group_top;
+    if !fits {
+        if !pc.has_content {
+            return Err(table_caption_overflow_error(
+                table,
+                caption,
+                bottom.max(caption_top + cap_height + gap),
+                content_height,
+            ));
+        }
+        // 整组下移：题注与表首片都不留在本页（"不拆"的结构性保证）。
+        pc.open_page();
+        *at_page_start = true;
+        page_break = true;
+        group_top = Length::ZERO;
+        let moved = simulate(group_top);
+        start = moved.0;
+        caption_top = moved.2;
+        bottom = moved.3;
+        fits = bottom <= content_height && caption_top >= group_top;
+        if !fits {
+            return Err(table_caption_overflow_error(
+                table,
+                caption,
+                bottom.max(caption_top + cap_height + gap),
+                content_height,
+            ));
+        }
+    }
+    // 题注行：首行基线 = 题注块顶 + ascent（不贴网格，见函数文档）；
+    // 之后每行 + 9pt 行距。行盒的 `Block::top` 契约仍是"首行基线 − ascent"。
+    for line in 0..cap_total {
+        let offset = i32::try_from(line).unwrap_or(i32::MAX);
+        let baseline = Length::from_milli(
+            caption_top
+                .milli()
+                .saturating_add(cap_m.ascent.milli())
+                .saturating_add(cap_m.pitch.milli().saturating_mul(offset)),
+        );
+        plan.push(Placement {
+            id: caption.id,
+            kind: caption.kind,
+            // 题注是原子组的一部分：不跨页（放不下就是整组下移/报错）。
+            fragment: 0,
+            top: baseline - cap_m.ascent,
+            ascent: cap_m.ascent,
+            descent: cap_m.descent,
+            pitch: cap_m.pitch,
+            baseline,
+            page_break: page_break && line == 0,
+            header_baseline: None,
+            rules: TableRuleFlags::default(),
+        });
+    }
+    // 游标推进：先记题注落页（`has_content` / 行底），再回退到"叠加段前距之前"的值，
+    // 让行放置循环的既有段前距逻辑原样复现 `start`。
+    let last_line = i32::try_from(cap_total.saturating_sub(1)).unwrap_or(i32::MAX);
+    let caption_bottom = Length::from_milli(
+        caption_top
+            .milli()
+            .saturating_add(cap_m.ascent.milli())
+            .saturating_add(cap_m.descent.milli())
+            .saturating_add(cap_m.pitch.milli().saturating_mul(last_line)),
+    );
+    pc.place_line(caption_bottom);
+    pc.frag_lines = cap_total;
+    let before_space = start.milli().saturating_sub(space_before.milli().max(0));
+    pc.used = Length::from_milli(before_space.max(0));
+    *at_page_start = false;
+    Ok(())
+}
+
 /// 本页"正文 + 注区"是否放得下（T-016 的反向约束判据）。
 ///
 /// 两条同时成立才算放得下：
@@ -992,7 +1196,10 @@ fn materialize(
         // 图盒的题注行没有脚注引用（题注节点不含 `FootnoteRef` 的排版语义），
         // 但**必须占住对应行数**：`flat_refs` 与行流要逐条对齐（下面 zip）。
         let line_count = match item {
-            BuiltItem::Lines(b) => b.lines.len(),
+            // TD-17：带表题的表块，题注行排在表行之前（与计划同序）。
+            BuiltItem::Lines(b) => {
+                b.lines.len() + table_caption_of(b).map_or(0, |caption| caption.lines.len())
+            }
             BuiltItem::Figure(f) => f.caption.lines.len(),
             BuiltItem::Fixed(_) | BuiltItem::Table(_) | BuiltItem::Float(_) => 0,
         };
@@ -1008,7 +1215,18 @@ fn materialize(
     let mut lines = items
         .into_iter()
         .flat_map(|item| match item {
-            BuiltItem::Lines(b) => b.lines,
+            BuiltItem::Lines(mut b) => {
+                // TD-17：题注行先于表行（题注在表上方）。题注盒从表元数据里搬出来，
+                // 表行盒本体的行序不变。
+                let mut out: Vec<Line> = Vec::new();
+                if let Some(meta) = b.table.as_mut() {
+                    if let Some(caption) = meta.caption.take() {
+                        out.extend(caption.lines);
+                    }
+                }
+                out.extend(b.lines);
+                out
+            }
             // T-017：图盒的行 = 题注行（图本身走 `PageItem::Image`，不产行）。
             BuiltItem::Figure(f) => f.caption.lines,
             BuiltItem::Fixed(_) | BuiltItem::Table(_) | BuiltItem::Float(_) => Vec::new(),
@@ -1439,13 +1657,33 @@ pub(crate) struct MaterializedPages {
 }
 
 /// 把 `items` 里的行**按引用**摊平（本轮只有行盒；非行盒与 `materialize` 同口径跳过）。
-fn flat_line_refs(items: &[BuiltItem]) -> impl Iterator<Item = &Line> {
-    items.iter().flat_map(|item| match item {
-        BuiltItem::Lines(b) => b.lines.as_slice(),
-        // T-017：图盒的行 = 题注行（图本身不产行）。
-        BuiltItem::Figure(f) => f.caption.lines.as_slice(),
-        BuiltItem::Fixed(_) | BuiltItem::Table(_) | BuiltItem::Float(_) => &[] as &[Line],
-    })
+///
+/// **TD-17 起表题也是行**：带表题的表块，题注行排在表行**之前**（题注在表上方），
+/// 与 pass 2 的计划同序——计划里同样是"先题注行、后表行"。
+fn flat_line_refs(items: &[BuiltItem]) -> Vec<&Line> {
+    let mut out: Vec<&Line> = Vec::new();
+    for item in items {
+        match item {
+            BuiltItem::Lines(b) => {
+                if let Some(caption) = table_caption_of(b) {
+                    out.extend(caption.lines.iter());
+                }
+                out.extend(b.lines.iter());
+            }
+            // T-017：图盒的行 = 题注行（图本身不产行）。
+            BuiltItem::Figure(f) => out.extend(f.caption.lines.iter()),
+            BuiltItem::Fixed(_) | BuiltItem::Table(_) | BuiltItem::Float(_) => {}
+        }
+    }
+    out
+}
+
+/// 表块的题注行盒（TD-17；`None` = 无表题/普通文本块）。
+fn table_caption_of(block: &BuiltBlock) -> Option<&BuiltBlock> {
+    block
+        .table
+        .as_ref()
+        .and_then(|meta| meta.caption.as_deref())
 }
 
 /// 图盒的落页查表（T-017）：`(题注块 id, 图, 图顶→题注块顶偏移)`。
@@ -1522,6 +1760,13 @@ fn block_texts(items: &[BuiltItem]) -> Vec<(BlockId, &str)> {
     for item in items {
         match item {
             BuiltItem::Lines(b) => {
+                // TD-17：表题也是文本块（PDF 文本层/书签可按块文本对齐），题注行盒
+                // 在表行之前，它的块文本单独登记。
+                if let Some(caption) = table_caption_of(b) {
+                    if !caption.text.is_empty() {
+                        out.push((caption.id, caption.text.as_str()));
+                    }
+                }
                 if !b.text.is_empty() {
                     out.push((b.id, b.text.as_str()));
                 }
@@ -1726,7 +1971,7 @@ pub(crate) fn materialize_shared(
     content_height: Length,
     notes: &NoteSection,
 ) -> MaterializedPages {
-    let expected = flat_line_refs(items).count();
+    let expected = flat_line_refs(items).len();
     debug_assert_eq!(
         expected,
         plan.len(),
@@ -1745,7 +1990,7 @@ pub(crate) fn materialize_shared(
             notes,
         );
     }
-    let mut lines = flat_line_refs(items).cloned();
+    let mut lines = flat_line_refs(items).into_iter().cloned();
     let headers = table_headers(items);
     let texts = block_texts(items);
     // T-017：图在落页时要写回 `PageItem::Image`（只 clone 行的快路径同样需要图数据）。
@@ -1871,7 +2116,10 @@ pub(crate) fn materialize_incremental(
         return None;
     }
     // 行号 == 计划下标（一行一条计划），所以"从计划下标 k 开始"= 跳过前 k 行。
-    let mut lines = flat_line_refs(items).skip(rebuild_from).cloned();
+    let mut lines = flat_line_refs(items)
+        .into_iter()
+        .skip(rebuild_from)
+        .cloned();
     let headers = table_headers(items);
     let texts = block_texts(items);
     let rebuilt = materialize_copied(
