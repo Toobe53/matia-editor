@@ -833,9 +833,17 @@ impl ShellEngine {
         Ok(bytes.len())
     }
 
-    /// R5 状态栏文本。**唯一**的页码/字形数/耗时出口（冒烟测试断言的也是它）。
-    pub(crate) fn status_text(&self) -> String {
+    /// R5 状态栏文本（**接收**壳层当前页，0 基）。**唯一**的页码/字形数/耗时出口。
+    ///
+    /// 页码真值只在壳层（翻页 PageUp/PageDown/◀▶/滚轮、大纲跳转、光标跟随都改
+    /// `MatiaApp::page`）；引擎**只接收、不记账**——两份状态必然漂移，R-57① 的成因
+    /// 正是引擎把页码写死成 1、而壳层前缀「第 x/y 页」是对的。
+    ///
+    /// `page` 越界（空文档 / 编辑后页数变少）夹到 `[1, max(1, pages)]`：空文档保持
+    /// 既有 `页码 1/0` 语义；末页之后仍写末页，不会出现 `页码 2/1`。
+    pub(crate) fn status_text(&self, page: usize) -> String {
         let pages = self.res.pages.len();
+        let shown = page.saturating_add(1).clamp(1, pages.max(1));
         let glyphs = self.res.glyph_count;
         let per_page = if pages == 0 {
             self.layout_ms
@@ -854,7 +862,7 @@ impl ShellEngine {
             None => "全量重排".to_string(),
         };
         format!(
-            "页码 1/{pages} · 字形 {glyphs} · 上次排版 {} ms（{per_page} ms/页 · 预算 {} ms · {verdict}）· 字体 {} · 正文 {} pt · {mode}",
+            "页码 {shown}/{pages} · 字形 {glyphs} · 上次排版 {} ms（{per_page} ms/页 · 预算 {} ms · {verdict}）· 字体 {} · 正文 {} pt · {mode}",
             self.layout_ms,
             budget::PAGE_LAYOUT.limit_ms,
             self.font_name,
@@ -1457,7 +1465,9 @@ mod tests {
     use super::*;
     use matia_core::doc::NodeProps;
     use matia_core::doc::Tree;
+    use matia_core::layout::Page;
     use matia_core::layout::PageItem;
+    use matia_core::page::Grid;
 
     #[test]
     fn test_status_text_carries_page_and_glyph_counts() {
@@ -1503,7 +1513,8 @@ mod tests {
             last_dirty: None,
             glyph_cache: std::cell::RefCell::new(GlyphCache::default()),
         };
-        let text = me.status_text();
+        // 当前页未翻页（0 基 0 = 第 1 页）：空文档仍写 `页码 1/0`。
+        let text = me.status_text(0);
         assert!(
             text.contains("页") && text.contains("字形"),
             "状态栏必须写明页码与字形：{text}"
@@ -1516,6 +1527,112 @@ mod tests {
         assert!(text.contains(&budget::PAGE_LAYOUT.limit_ms.to_string()));
         // 空文档：状态栏不得 panic，且页数写 0
         assert!(text.starts_with("页码 1/0"), "空文档应写 页码 1/0：{text}");
+    }
+
+    /// R-57① 测试夹具：N 个**空页**的引擎（状态栏页码只数 `res.pages.len()`，页内容不参与）。
+    fn engine_with_pages(pages: usize) -> ShellEngine {
+        ShellEngine {
+            baseline_canonical: Vec::new(),
+            doc: MtaDoc {
+                path: "mem://pages".into(),
+                title: "pages".into(),
+                tree: Tree {
+                    nodes: vec![Node {
+                        id: "par-0001".into(),
+                        kind: "Paragraph".into(),
+                        parent: None,
+                        unknown: false,
+                        text: "正文".into(),
+                        props: NodeProps::default(),
+                    }],
+                    format_version: matia_core::doc::SUPPORTED_FORMAT,
+                },
+                manifest: Vec::new(),
+                passthrough: Vec::new(),
+            },
+            resources: ResourceMap::new(),
+            headers: false,
+            resource_issues: Vec::new(),
+            layout_diagnostics: Vec::new(),
+            recent_diagnostics: Vec::new(),
+            diagnostics_cached: false,
+            font_bytes: Vec::new(),
+            font_path: "FONT.otf".into(),
+            font_name: "FONT.otf".into(),
+            setup: PageSetup::a4_default(),
+            draft: PageSetup::a4_default(),
+            res: LayoutResult {
+                setup: PageSetup::a4_default(),
+                pages: (0..pages)
+                    .map(|_| Page {
+                        blocks: Vec::new(),
+                        grid: Grid::new(Length::from_milli(1), Length::from_milli(0)),
+                        items: Vec::new(),
+                    })
+                    .collect(),
+                glyph_count: 0,
+            },
+            layout_ms: 0,
+            cache: None,
+            last_reflow: None,
+            last_dirty: None,
+            glyph_cache: std::cell::RefCell::new(GlyphCache::default()),
+        }
+    }
+
+    /// R-57①：翻页后状态栏的**引擎摘要**必须跟当前页（缺陷：`"页码 1/{pages}"` 写死）。
+    ///
+    /// 翻页页码由壳层（`MatiaApp::page`）经 [`ShellEngine::status_text`] 传进来；
+    /// 负控制：未翻页时仍是 `页码 1/N`。
+    #[test]
+    fn test_status_text_page_follows_navigation() {
+        let me = engine_with_pages(3);
+        // 负控制：没有翻页 → 仍写第 1 页（既有行为不变）。
+        let first = me.status_text(0);
+        assert!(
+            first.starts_with("页码 1/3 · "),
+            "负控制：未翻页必须写 页码 1/3：{first}"
+        );
+
+        // 翻到第 2 页：app 的 goto_page / next_page / 大纲跳转最终都把 page=1 传进来。
+        let second = me.status_text(1);
+        assert!(
+            second.starts_with("页码 2/3 · "),
+            "翻到第 2 页后必须写 页码 2/3：{second}"
+        );
+        // 内容等式：翻页只改页码段，其余 R5 字段（字形/预算/字体/模式）逐字节不变。
+        assert_eq!(
+            second,
+            first.replacen("页码 1/3", "页码 2/3", 1),
+            "翻页只许改页码段，状态栏其余内容必须不变"
+        );
+    }
+
+    /// R-57①：首页/末页边界与越界页必须夹到 `[1, max(1, pages)]`（不 panic）。
+    #[test]
+    fn test_status_text_page_clamped() {
+        let me = engine_with_pages(3);
+        // 首页、末页：页码精确。
+        assert!(me.status_text(0).starts_with("页码 1/3 · "));
+        assert!(me.status_text(2).starts_with("页码 3/3 · "));
+        // 越界（编辑后页数变少等）：夹到末页，不出现 页码 4/3，更不 panic。
+        assert!(
+            me.status_text(99).starts_with("页码 3/3 · "),
+            "越界页必须夹到末页：{}",
+            me.status_text(99)
+        );
+        assert!(
+            me.status_text(usize::MAX).starts_with("页码 3/3 · "),
+            "page 溢出必须饱和处理（不得 panic）"
+        );
+        // 空文档：保持既有 `页码 1/0` 语义，越界页也一样（不出现 页码 2/0）。
+        let empty = engine_with_pages(0);
+        assert!(empty.status_text(0).starts_with("页码 1/0 · "));
+        assert!(
+            empty.status_text(5).starts_with("页码 1/0 · "),
+            "空文档越界页必须仍是 页码 1/0：{}",
+            empty.status_text(5)
+        );
     }
 
     /// 引擎级增量重排：编辑 → dirty → `relayout_dirty` 只重排 1 块，结果与全量逐字段相等。

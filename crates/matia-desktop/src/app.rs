@@ -1701,10 +1701,14 @@ impl MatiaApp {
         }
     }
 
-    /// R5 状态栏文本（与 `ShellEngine::status_text` 同源，另加当前页与缩放）。
+    /// R5 状态栏文本（与 `ShellEngine::status_text(page)` 同源，另加当前页与缩放）。
+    ///
+    /// 当前页真值只有 `self.page`：前缀「第 x/y 页」与引擎摘要「页码 x/y」都从它派生，
+    /// 翻页（`goto_page` 是唯一收口）后两边同一帧更新——R-57① 修复点。
     pub(crate) fn status_text(&self) -> String {
         let pages = self.engine.res().pages.len();
-        let shown = if pages == 0 { 1 } else { self.page + 1 };
+        // 夹取口径与 `ShellEngine::status_text(page)` 一致：空文档 1/0；越界页写末页。
+        let shown = self.page.saturating_add(1).clamp(1, pages.max(1));
         // 最近一次重绘的诊断（局部重绘落地后才有意义；没有编辑时为空串）。
         let paint = match self.last_repaint {
             None => String::new(),
@@ -1743,7 +1747,7 @@ impl MatiaApp {
         };
         format!(
             "第 {shown}/{pages} 页 · {} · 缩放 {:.0}%{paint}{furniture}{unsaved}",
-            self.engine.status_text(),
+            self.engine.status_text(self.page),
             self.zoom * 100.0
         )
     }
@@ -2350,7 +2354,7 @@ impl MatiaApp {
                 ui.separator();
                 let line = match self.status_note() {
                     Some(note) => note,
-                    None => self.engine.status_text(),
+                    None => self.engine.status_text(self.page),
                 };
                 ui.colored_label(tokens.fg_secondary, line);
             });
@@ -6493,6 +6497,60 @@ when = "export.format == \"html\""
         assert!(
             app.diagnostics_window_open(),
             "空态窗口仍可打开（显示『当前文档没有诊断』）"
+        );
+    }
+
+    /// R-57①：翻页（PageUp/PageDown/◀▶/滚轮/大纲跳转的共同收口是 `goto_page`）后，
+    /// 状态栏的**引擎摘要**必须跟当前页更新——不只是 app 前缀「第 x/y 页」。
+    #[test]
+    fn test_status_text_updates_after_page_navigation() {
+        let Some((mut app, ctx, mut painter)) = open_sample() else {
+            return;
+        };
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        let pages = app.engine().res().pages.len();
+        if pages < 2 {
+            eprintln!("跳过：样张只有 {pages} 页，翻页没有信息量");
+            return;
+        }
+
+        // 负控制：未翻页 → 前缀与摘要都是第 1 页。
+        let first = app.status_text();
+        assert!(
+            first.contains(&format!("第 1/{pages} 页")),
+            "未翻页前缀必须是 第 1/{pages} 页：{first}"
+        );
+        assert!(
+            first.contains(&format!("页码 1/{pages}")),
+            "未翻页摘要必须是 页码 1/{pages}：{first}"
+        );
+
+        // next_page = PageDown / 滚轮下 / ▶ 的收口 → 第 2 页。
+        app.next_page();
+        let second = app.status_text();
+        assert!(
+            second.contains(&format!("第 2/{pages} 页")),
+            "翻页后前缀必须是 第 2/{pages} 页：{second}"
+        );
+        assert!(
+            second.contains(&format!("页码 2/{pages}")),
+            "翻页后引擎摘要必须跟到 页码 2/{pages}（R-57① 缺陷：写死 1）：{second}"
+        );
+
+        // prev_page = PageUp / 滚轮上 / ◀ 的收口 → 回第 1 页。
+        app.prev_page();
+        assert!(
+            app.status_text().contains(&format!("页码 1/{pages}")),
+            "prev_page 后摘要必须回 页码 1/{pages}：{}",
+            app.status_text()
+        );
+
+        // goto_page = 大纲跳转的收口 → 末页。
+        app.goto_page(pages - 1);
+        assert!(
+            app.status_text().contains(&format!("页码 {pages}/{pages}")),
+            "大纲跳到末页后摘要必须是 页码 {pages}/{pages}：{}",
+            app.status_text()
         );
     }
 
