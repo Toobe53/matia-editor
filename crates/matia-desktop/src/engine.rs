@@ -201,24 +201,43 @@ impl ShellEngine {
             glyph_cache: std::cell::RefCell::new(GlyphCache::default()),
         };
         let t0 = std::time::Instant::now();
-        if !me.resources.is_empty() {
-            // 含图文档：资源表只能经统一入口（`layout_with_options`）进排版，缓存路径不适用。
-            me.relayout()?;
-            me.layout_ms = t0.elapsed().as_millis() as u64;
-            return Ok(me);
-        }
-        // 首次全量：优先用 `LayoutCache` 建（一次排版就留下整形器与全部中间物）；
-        // 建不起来（字体解析失败等）退回既有的 `Renderer` 全量路径——两条路径产物
-        // 逐字段相同，由 `crates/matia-core/tests/incremental_relayout.rs` 钉着。
+        // 首次全量：优先用 `LayoutCache` 建（一次排版就留下整形器与全部中间物）。
+        // **R-41③ 起含图 / 开页眉页脚文档也走这条**：缓存的建流入口接资源表、
+        // 落页后附页眉页脚，于是编辑路径能走增量；结果与 `layout_with_options`
+        // 逐字段相同（`test_incremental_with_figure_matches_full` 等测试钉着）。
+        let options_active = me.uses_layout_options();
         match me.rebuild_cache() {
             Ok(()) => {
-                // 缓存路径只给结果、不产诊断：用同一判据补缺图/交叉引用两条
-                // （不重排，打开耗时不变）。
-                let diagnostics = me.default_layout_diagnostics();
-                me.layout_diagnostics = diagnostics;
+                if options_active {
+                    // 诊断来自同一次建流（缺图/图超高/交叉引用与 `layout_with_options`
+                    // 同源），不重排一遍。
+                    me.layout_diagnostics = me
+                        .cache
+                        .as_ref()
+                        .map(|cache| cache.diagnostics().to_vec())
+                        .unwrap_or_default();
+                    // 与 `relayout_with_options` 同一条 MT-2002 判据：有文字却 0 字形
+                    // 不能交付白纸（默认路径无此检查，保持改前行为）。
+                    let has_text = me
+                        .doc
+                        .tree
+                        .nodes
+                        .iter()
+                        .any(|node| !node.text.trim().is_empty());
+                    if has_text && me.res.glyph_count == 0 {
+                        me.cache = None;
+                        return Err("MT-2002 排版未产出任何字形（版心放不下一行，或字体缺字形）"
+                            .to_string());
+                    }
+                } else {
+                    // 缓存路径只给结果、不产诊断：用同一判据补缺图/交叉引用两条
+                    // （不重排，打开耗时不变）。
+                    me.layout_diagnostics = me.default_layout_diagnostics();
+                }
                 me.layout_ms = t0.elapsed().as_millis() as u64;
             }
             Err(_) => {
+                // 缓存建不起来（字体解析失败等）退回全量入口：两条路径产物逐字段相同。
                 me.cache = None;
                 me.relayout()?;
             }
@@ -258,6 +277,32 @@ impl ShellEngine {
     /// 页眉页脚开关的当前值（测试断言 `ui.conf` → 引擎的接线）。
     pub(crate) fn headers(&self) -> bool {
         self.headers
+    }
+
+    /// 是否走统一入口的选项路径（含图或开页眉页脚）。
+    ///
+    /// R-41③ 之前它决定"禁用增量缓存"；现在只决定诊断口径与局部重绘（这两类文档的
+    /// `Page.items` 变化无法用行级脏矩形表达 → 整页重绘），排版本身照样走缓存增量。
+    fn uses_layout_options(&self) -> bool {
+        !self.resources.is_empty() || self.headers
+    }
+
+    /// 当前生效的排版选项（`LayoutOptions` 借用 `self` 的字段）。
+    ///
+    /// 注意：只在"不又借 `self` 其他字段做可变操作"的地方调用；`relayout_dirty`
+    /// 里需要同时可变借 `cache`，所以那边内联展开（字段级借用互不冲突）。
+    fn layout_options(&self) -> LayoutOptions<'_> {
+        LayoutOptions {
+            resources: if self.resources.is_empty() {
+                None
+            } else {
+                Some(&self.resources)
+            },
+            furniture: self.headers.then(|| FurnitureOpts {
+                doc_title: self.doc_title(),
+                enabled: true,
+            }),
+        }
     }
 
     /// 全量重排（`supports_incremental_relayout() == false`，改一个字也得全量）。
@@ -308,62 +353,77 @@ impl ShellEngine {
         Ok(())
     }
 
-    /// 含图 / 开页眉页脚时的全量重排：**唯一入口** [`matia_core::layout::layout_with_options`]
-    /// （R-39：图资源表与页眉页脚可同时生效，不再二选一/降级）。
+    /// 含图 / 开页眉页脚时的全量重排：优先用会话级 [`LayoutCache`] 重排（R-41③：
+    /// 一次排版留下整形器与中间物，后续编辑可走增量），缓存建不起来时退回自由函数
+    /// 入口 [`matia_core::layout::layout_with_options`]。
     ///
-    /// 与 [`ShellEngine::relayout`] 的记账/诊断/缓存纪律相同；页数/块/字形与不开
-    /// 页眉页脚时逐字段相同，`Page.items` 多出 Furniture（引擎不变量，core 测试钉着）。
+    /// 两条路径的结果与诊断**逐字段相同**：`LayoutCache::new_with_options` 内部就是
+    /// `layout_with_options` 同一条"建流（含图）→ 分页 → 附页眉页脚"链，core 测试与
+    /// engine 的 `test_incremental_with_*_matches_full` 都钉着这一点。
     ///
-    /// `LayoutCache` 的建流入口内部走 `layout()`，不认识资源表 / Furniture——若让它接手
-    /// 会把图或页眉页脚静默排丢，所以这里显式 `cache = None`，编辑路径自动回退本函数
-    /// （全量重排；正确性优先，增量优化留给后续任务）。
+    /// 失败时**不改 `self.res`**（旧版面保留）：与改前"先算后提交"的记账纪律一致。
     fn relayout_with_options(&mut self) -> Result<(), String> {
         // ① 参数校验：与无图路径同一道门面契约
         MatiaEngine
             .validate_setup(&self.draft)
             .map_err(|e| format!("{e}"))?;
-        // ② 排版：一个入口同时承载资源表与页眉页脚（doc_title 来自 manifest；
-        //    无书名 → 偶数页不印页眉）。
-        let t0 = std::time::Instant::now();
-        let (res, diagnostics) = {
-            let font =
-                FontRef::new(&self.font_bytes).map_err(|e| format!("MT-3001 字体解析失败：{e}"))?;
-            let furniture = self.headers.then(|| FurnitureOpts {
-                doc_title: self.doc_title(),
-                enabled: true,
-            });
-            let options = LayoutOptions {
-                resources: if self.resources.is_empty() {
-                    None
-                } else {
-                    Some(&self.resources)
-                },
-                furniture,
-            };
-            matia_core::layout::layout_with_options(&self.doc.tree, &font, &self.draft, &options)
-                .map_err(|e| format!("{e}"))?
-        };
-        let elapsed = t0.elapsed().as_millis() as u64;
-        // ③ 与 `Renderer::layout` 的 `ensure_laid_out` 同判据：有文字却 0 字形 = 排不出来，
-        //    不能交付白纸（这里没有 `Renderer` 的包装，所以就地复算同一条不变量）。
         let has_text = self
             .doc
             .tree
             .nodes
             .iter()
             .any(|node| !node.text.trim().is_empty());
+        // ② 缓存优先：一次排版同时留下结果、诊断与整形器（编辑路径因此可增量）。
+        let t0 = std::time::Instant::now();
+        let cache = {
+            let font =
+                FontRef::new(&self.font_bytes).map_err(|e| format!("MT-3001 字体解析失败：{e}"))?;
+            let options = self.layout_options();
+            LayoutCache::new_with_options(&self.doc.tree, &font, &self.draft, &options).ok()
+        };
+        if let Some(cache) = cache {
+            let res = cache.result().clone();
+            // ③ 与 `Renderer::layout` 的 `ensure_laid_out` 同判据：有文字却 0 字形 =
+            //    排不出来，不能交付白纸（这里没有 `Renderer` 的包装，就地复算同一条不变量）。
+            if has_text && res.glyph_count == 0 {
+                self.cache = None;
+                return Err(
+                    "MT-2002 排版未产出任何字形（版心放不下一行，或字体缺字形）".to_string()
+                );
+            }
+            let diagnostics = cache.diagnostics().to_vec();
+            self.setup = self.draft;
+            self.res = res;
+            self.cache = Some(cache);
+            self.layout_ms = t0.elapsed().as_millis() as u64;
+            self.last_reflow = None;
+            self.layout_diagnostics = diagnostics;
+            // 含图 / 页眉页脚不提供局部重绘信息（图/题注/Furniture 的 items 变化时
+            // 整页重绘更安全）。
+            self.last_dirty = None;
+            return Ok(());
+        }
+        // ④ 缓存建不起来：退回自由函数入口（产物与缓存路径逐字段相同；本次无增量，
+        //    下次全量会再尝试建缓存）。
+        self.cache = None;
+        let t0 = std::time::Instant::now();
+        let (res, diagnostics) = {
+            let font =
+                FontRef::new(&self.font_bytes).map_err(|e| format!("MT-3001 字体解析失败：{e}"))?;
+            let options = self.layout_options();
+            matia_core::layout::layout_with_options(&self.doc.tree, &font, &self.draft, &options)
+                .map_err(|e| format!("{e}"))?
+        };
         if has_text && res.glyph_count == 0 {
             return Err("MT-2002 排版未产出任何字形（版心放不下一行，或字体缺字形）".to_string());
         }
+        let elapsed = t0.elapsed().as_millis() as u64;
         self.setup = self.draft;
         self.res = res;
         self.layout_ms = elapsed;
         self.last_reflow = None;
         self.layout_diagnostics = diagnostics;
-        // 含图 / 页眉页脚不提供局部重绘信息（图/题注/Furniture 的 items 变化时整页重绘更安全）。
         self.last_dirty = None;
-        // 缓存入口不认识资源表 / Furniture：显式置空 → `relayout_dirty` 自动回退本函数。
-        self.cache = None;
         Ok(())
     }
 
@@ -390,17 +450,47 @@ impl ShellEngine {
         }
         let font =
             FontRef::new(&self.font_bytes).map_err(|e| format!("MT-3001 字体解析失败：{e}"))?;
+        // R-41③：含图 / 开页眉页脚文档也走缓存增量。资源表内容 + furniture 开关/书名
+        // 进缓存键——任一变化（例如 `set_headers` / 换资源表）会在 `relayout_in_place_
+        // with_options` 内部触发**升级全量**，绝不误复用旧结果。
+        //
+        // 这里用字段级借用内联展开而不是 `self.layout_options()`：接下来要可变借
+        // `self.cache`，而方法调用会把整个 `&self` 借走。
+        let options_active = self.uses_layout_options();
+        let doc_title = {
+            let title = self.doc.title.as_str();
+            if title == crate::mtafile::UNTITLED {
+                None
+            } else {
+                Some(title)
+            }
+        };
+        let options = LayoutOptions {
+            resources: if self.resources.is_empty() {
+                None
+            } else {
+                Some(&self.resources)
+            },
+            furniture: self.headers.then_some(FurnitureOpts {
+                doc_title,
+                enabled: true,
+            }),
+        };
         // ③ 增量重排（只重排脏块）；失败回退全量
         let t0 = std::time::Instant::now();
-        let Some(cache) = self.cache.as_mut() else {
-            return self.relayout();
+        let outcome = match self.cache.as_mut() {
+            Some(cache) => {
+                match cache.relayout_in_place_with_options(&self.doc.tree, dirty, &font, &options) {
+                    // 新结果从缓存搬回壳层（缓存内部另存一份供下一次增量）。
+                    Ok(stats) => Ok((stats, cache.result().clone(), cache.diagnostics().to_vec())),
+                    Err(error) => Err(error),
+                }
+            }
+            None => return self.relayout(),
         };
-        // `LayoutCache::relayout` 返回的新结果由 `Reflow.res` 直接搬走（缓存内部另存
-        // 一份供下一次增量），所以这里不需要再 clone 一次。
-        let reflow = cache.relayout(&self.doc.tree, dirty, &font);
         let elapsed = t0.elapsed().as_millis() as u64;
-        let reflow = match reflow {
-            Ok(reflow) => reflow,
+        let (reflow, new_res, cache_diagnostics) = match outcome {
+            Ok(ok) => ok,
             Err(e) => {
                 // 增量失败：回退全量（含重建缓存），错误只作提示。
                 let mut fallback = self.relayout();
@@ -412,26 +502,26 @@ impl ShellEngine {
         };
         // ④ 结果搬回壳层（`res` 已由缓存产出，不重复排版）。
         //    旧结果用 `mem::replace` 换出来做"哪里变了"的差分，不克隆。
-        let old_res = std::mem::replace(&mut self.res, reflow.res);
+        let old_res = std::mem::replace(&mut self.res, new_res);
         self.setup = self.draft;
         self.layout_ms = elapsed;
-        self.last_reflow = Some(ReflowStats {
-            rebuilt_blocks: reflow.rebuilt_blocks,
-            converged_at: reflow.converged_at,
-            escalated: reflow.escalated,
-        });
-        // 仅"增量且未升级"才谈局部化；升级 = 块集合/样式变了（§5.3 的规则表），
-        // 一律退回整页重光栅化。`diff_dirty_pages` 在页数/块集合/非行内容变化时
-        // 返回 `None`，同样退回整页。
-        self.last_dirty = if reflow.escalated {
+        self.last_reflow = Some(reflow);
+        // 仅"增量且未升级"才谈局部化；升级 = 块集合/样式/缓存键变了（§5.3 的规则表 +
+        // R-41③ 的资源表/furniture 变化），一律退回整页重光栅化。含图/页眉页脚文档
+        // 的 `Page.items` 变化（图/Furniture）无法用行级脏矩形表达 → 也整页重绘。
+        // `diff_dirty_pages` 在页数/块集合/非行内容变化时同样返回 `None`。
+        self.last_dirty = if reflow.escalated || options_active {
             None
         } else {
             diff_dirty_pages(&old_res, &self.res)
         };
-        // 增量路径同样刷新布局诊断（缺图/引用是**树**的性质，改字也可能改掉/新增它们）；
-        // 这里只按节点 kind 与资源表重算，不再排一遍版。
-        let diagnostics = self.default_layout_diagnostics();
-        self.layout_diagnostics = diagnostics;
+        if options_active {
+            // 诊断与全量入口同源（来自最近一次全量建流；文本块编辑不会改变诊断来源）。
+            self.layout_diagnostics = cache_diagnostics;
+        } else {
+            // 默认路径保持改前口径：按节点 kind 与资源表重算缺图/引用两条，不再排版。
+            self.layout_diagnostics = self.default_layout_diagnostics();
+        }
         Ok(())
     }
 
@@ -441,24 +531,18 @@ impl ShellEngine {
     }
 
     /// 重建会话级缓存（成功 = 后续编辑可走增量）。
+    ///
+    /// R-41③ 起含图 / 开页眉页脚文档也走这里：资源表与 furniture 进缓存键，缓存
+    /// 建流入口接资源表、落页后附页眉页脚，结果与 `layout_with_options` 逐字段相同。
+    /// 失败（字体解析 / `PageSetup` 非法 / 分页错误）→ 调用方回退自由函数入口。
     fn rebuild_cache(&mut self) -> Result<(), String> {
-        if self.headers {
-            // 页眉页脚模式不走增量缓存：`LayoutCache` 内部走 `layout()`，接手会把
-            // `PageItem::Furniture` 静默排丢。
-            self.cache = None;
-            return Err("页眉页脚模式不使用增量重排缓存（缓存入口不认识 Furniture）".to_string());
-        }
-        if !self.resources.is_empty() {
-            // 含图文档不走增量缓存：`LayoutCache` 的建流入口不接资源表，接手会静默丢图。
-            self.cache = None;
-            return Err(
-                "含图文档不使用增量重排缓存（资源表需经统一入口 layout_with_options）".to_string(),
-            );
-        }
         let font =
             FontRef::new(&self.font_bytes).map_err(|e| format!("MT-3001 字体解析失败：{e}"))?;
-        let cache =
-            LayoutCache::new(&self.doc.tree, &font, &self.draft).map_err(|e| format!("{e}"))?;
+        let cache = {
+            let options = self.layout_options();
+            LayoutCache::new_with_options(&self.doc.tree, &font, &self.draft, &options)
+                .map_err(|e| format!("{e}"))?
+        };
         self.res = cache.result().clone();
         self.setup = self.draft;
         self.cache = Some(cache);
@@ -1842,6 +1926,276 @@ mod tests {
             engine.diagnostics_summary(),
             None,
             "统一入口下含图 + headers 不得再产出降级说明"
+        );
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // R-41③：含图 / 开页眉页脚文档的增量缓存（正确性 = 全量结果）
+    // ─────────────────────────────────────────────────────────────
+
+    /// R-41③：**含图文档**改末字 → 走缓存增量（只重排 1 块），结果与"统一入口全量"
+    /// (`layout_with_options`) **逐字段相等**，图不丢。
+    #[test]
+    fn test_incremental_with_figure_matches_full() {
+        use matia_core::edit::doc_map::DocMap;
+        use matia_core::edit::layout_cache::DirtySet;
+
+        let Some(font_bytes) = shell_font() else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let font = FontRef::new(&font_bytes).expect("字体解析");
+        let tree = figure_tree("figs/dot.png");
+        let mut resources = ResourceMap::new();
+        resources.insert("figs/dot.png".into(), black_image(96, 48));
+        let mut engine = ShellEngine::new_with_resources(
+            mem_doc(tree.clone()),
+            font_bytes.clone(),
+            "FONT.otf".into(),
+            resources.clone(),
+        )
+        .expect("含图文档首次排版");
+        let setup = *engine.setup();
+        let full = |tree: &Tree| {
+            matia_core::layout::layout_with_options(
+                tree,
+                &font,
+                &setup,
+                &matia_core::layout::LayoutOptions {
+                    resources: Some(&resources),
+                    furniture: None,
+                },
+            )
+            .expect("统一入口全量复算")
+            .0
+        };
+        assert_eq!(
+            engine.res(),
+            &full(&tree),
+            "含图首次排版必须与 layout_with_options 逐字段相等"
+        );
+        let total_blocks: usize = engine
+            .res()
+            .pages
+            .iter()
+            .map(|page| page.blocks.len())
+            .sum();
+        assert!(
+            total_blocks > 1,
+            "夹具必须有多块（实得 {total_blocks}），否则 rebuilt < total 无意义"
+        );
+
+        // 改末段（图后正文）的一个字。
+        let mut edited = tree.clone();
+        let last = edited.nodes.len() - 1;
+        edited.nodes[last].text.push('。');
+        let map = DocMap::build(&edited).expect("DocMap");
+        let dirty = DirtySet::from_changed_nodes(&map, &[last], false);
+        assert!(!dirty.escalated(), "改段落文本不得被 DocMap 升级");
+        engine.set_tree(edited.clone());
+        engine.relayout_dirty(&dirty).expect("含图增量重排");
+        let stats = engine.last_reflow().expect("必须记录增量诊断");
+        assert!(
+            !stats.escalated,
+            "含图文档改一个字不得升级全量（escalated = true 说明缓存键/脏块折算误判）"
+        );
+        assert_eq!(
+            stats.rebuilt_blocks, 1,
+            "只重排脏块：rebuilt_blocks 必须 == 1（实得 {}）",
+            stats.rebuilt_blocks
+        );
+        assert!(
+            stats.rebuilt_blocks < total_blocks,
+            "增量必须只重排少数块：rebuilt={} total={total_blocks}",
+            stats.rebuilt_blocks
+        );
+        assert_eq!(
+            engine.res(),
+            &full(&edited),
+            "含图增量结果必须与全量统一入口逐字段相等（正确性不变量）"
+        );
+        assert!(
+            engine
+                .res()
+                .pages
+                .iter()
+                .flat_map(|page| page.items.iter())
+                .any(|item| matches!(item, PageItem::Image(_))),
+            "增量后图必须还在（不得静默丢图）"
+        );
+    }
+
+    /// R-41③：**开页眉页脚**的文档改末字 → 走缓存增量，结果（含每页 Furniture）与
+    /// "统一入口全量"逐字段相等，页数不变。
+    #[test]
+    fn test_incremental_with_headers_matches_full() {
+        use matia_core::edit::doc_map::DocMap;
+        use matia_core::edit::layout_cache::DirtySet;
+
+        let Some(font_bytes) = shell_font() else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let font = FontRef::new(&font_bytes).expect("字体解析");
+        let tree = two_page_tree();
+        let mut engine = ShellEngine::new_with_resources(
+            mem_doc(tree.clone()),
+            font_bytes.clone(),
+            "FONT.otf".into(),
+            ResourceMap::new(),
+        )
+        .expect("首次排版");
+        engine.set_headers(true).expect("启用页眉页脚");
+        let setup = *engine.setup();
+        let full = |tree: &Tree| {
+            matia_core::layout::layout_with_options(
+                tree,
+                &font,
+                &setup,
+                &matia_core::layout::LayoutOptions {
+                    resources: None,
+                    furniture: Some(matia_core::layout::FurnitureOpts {
+                        doc_title: Some("engine-figure"),
+                        enabled: true,
+                    }),
+                },
+            )
+            .expect("统一入口全量复算")
+            .0
+        };
+        assert_eq!(
+            engine.res(),
+            &full(&tree),
+            "headers 首次全量必须与 layout_with_options 逐字段相等"
+        );
+        assert_eq!(engine.res().pages.len(), 2, "夹具必须恰好排 2 页");
+        let total_blocks: usize = engine
+            .res()
+            .pages
+            .iter()
+            .map(|page| page.blocks.len())
+            .sum();
+
+        // 改末段一个字。
+        let mut edited = tree.clone();
+        let last = edited.nodes.len() - 1;
+        edited.nodes[last].text.push('。');
+        let map = DocMap::build(&edited).expect("DocMap");
+        let dirty = DirtySet::from_changed_nodes(&map, &[last], false);
+        engine.set_tree(edited.clone());
+        engine.relayout_dirty(&dirty).expect("headers 增量重排");
+        let stats = engine.last_reflow().expect("必须记录增量诊断");
+        assert!(
+            !stats.escalated,
+            "开页眉页脚的纯文本编辑不得升级全量（escalated = true 说明键误判）"
+        );
+        assert_eq!(
+            stats.rebuilt_blocks, 1,
+            "只重排脏块：rebuilt_blocks 必须 == 1（实得 {}）",
+            stats.rebuilt_blocks
+        );
+        assert!(
+            stats.rebuilt_blocks < total_blocks,
+            "增量必须只重排少数块：rebuilt={} total={total_blocks}",
+            stats.rebuilt_blocks
+        );
+        assert_eq!(
+            engine.res(),
+            &full(&edited),
+            "headers 增量结果必须与全量逐字段相等（含每页 Furniture）"
+        );
+        // 页眉页脚必须还在（增量落页后按整份结果重算，不是只重排正文）。
+        let page1 = furniture_texts(&engine.res().pages[0]);
+        assert!(
+            page1.contains(&"第一章") && page1.contains(&"1"),
+            "增量后页 1 页眉=章名、页脚=页码：{page1:?}"
+        );
+        assert_eq!(engine.res().pages.len(), 2, "增量不得改页数");
+    }
+
+    /// R-41③：**换资源表** → 缓存键变化 → 必须失效并全量；新图生效且结果 == 全量。
+    #[test]
+    fn test_resource_change_invalidates_cache() {
+        use matia_core::edit::doc_map::DocMap;
+        use matia_core::edit::layout_cache::DirtySet;
+
+        let Some(font_bytes) = shell_font() else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let font = FontRef::new(&font_bytes).expect("字体解析");
+        let tree = figure_tree("figs/dot.png");
+        let mut resources = ResourceMap::new();
+        resources.insert("figs/dot.png".into(), black_image(96, 48));
+        let mut engine = ShellEngine::new_with_resources(
+            mem_doc(tree.clone()),
+            font_bytes.clone(),
+            "FONT.otf".into(),
+            resources.clone(),
+        )
+        .expect("含图首次排版");
+        let setup = *engine.setup();
+        let last = tree.nodes.len() - 1;
+
+        // ① 资源表没变：文本编辑走增量（对照组，证明缓存确实在复用）。
+        let mut edited = tree.clone();
+        edited.nodes[last].text.push('。');
+        let dirty = {
+            let map = DocMap::build(&edited).expect("DocMap");
+            DirtySet::from_changed_nodes(&map, &[last], false)
+        };
+        engine.set_tree(edited.clone());
+        engine.relayout_dirty(&dirty).expect("资源未变时的增量重排");
+        assert!(
+            !engine.last_reflow().expect("增量诊断").escalated,
+            "资源表未变时文本编辑必须走增量（对照组）"
+        );
+
+        // ② 换一张不同尺寸的图（生产路径资源表在打开时固定；这里直接改私有字段
+        //    模拟"文档资源变化"，正是缓存键必须挡住的那类输入）。
+        let mut new_resources = resources.clone();
+        new_resources.insert("figs/dot.png".into(), black_image(32, 64));
+        engine.resources = new_resources.clone();
+        let mut edited_twice = edited.clone();
+        edited_twice.nodes[last].text.push('。');
+        let dirty_twice = {
+            let map = DocMap::build(&edited_twice).expect("DocMap");
+            DirtySet::from_changed_nodes(&map, &[last], false)
+        };
+        engine.set_tree(edited_twice.clone());
+        engine.relayout_dirty(&dirty_twice).expect("换资源后重排");
+        let stats = engine.last_reflow().expect("必须记录增量诊断");
+        assert!(
+            stats.escalated,
+            "资源表内容变化必须失效并全量（escalated=false 说明旧图被误复用）"
+        );
+        let options = matia_core::layout::LayoutOptions {
+            resources: Some(&new_resources),
+            furniture: None,
+        };
+        let expected =
+            matia_core::layout::layout_with_options(&edited_twice, &font, &setup, &options)
+                .expect("统一入口全量复算")
+                .0;
+        assert_eq!(
+            engine.res(),
+            &expected,
+            "换资源后结果必须 == 全量统一入口（新图生效）"
+        );
+        let image = engine
+            .res()
+            .pages
+            .iter()
+            .flat_map(|page| page.items.iter())
+            .find_map(|item| match item {
+                PageItem::Image(image) => Some(image),
+                _ => None,
+            })
+            .expect("换图后必须仍有 PageItem::Image");
+        assert_eq!(
+            (image.px_w, image.px_h),
+            (32, 64),
+            "新资源表必须生效（换资源不得复用旧图的像素尺寸）"
         );
     }
 
