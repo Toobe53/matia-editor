@@ -61,3 +61,8 @@
 - [ ] SVG：`<image` 条数 == Image 项数、`class="furniture"` 分组 == Furniture 项数且同文件共存（test_combo_svg_has_image_and_furniture）
 - [ ] HTML：`<img` 条数 == Image 项数、furniture 分组 == Furniture 项数且同文件共存（test_combo_html_has_image_and_furniture）
 - [ ] Raster：页眉带/页脚带/图目标矩形均有墨；图矩形与 `page_point` 手算差 ≤1px、矩形内像素全有墨；负控制仅 resources→页眉带纯白、仅 furniture→无图像标记（test_combo_raster_has_image_and_header_ink）
+
+## 表题/图目录导出（`619a304`，R-41 后续）
+- [ ] 表题四端：PDF 文本层整行逐字==题注（行号=该块前布局行数）、SVG/HTML 字形路径数==可见字形数且 transform==page_point、raster 题注行带落墨且无题注版纯白、差分墨==全带墨（test_table_caption_exported_in_four_outputs）
+- [ ] 图目录三格式：PDF 文本层第 i 行==第 i 条（顺序+内容等式）、SVG/HTML 逐行字形路径内容等式、负控制（去 FigureList 路径数差分==条目录字形数；无 Figure 不产块）（test_figure_list_exported_in_three_formats）
+- [ ] 图目录 raster：行带落墨、无目录版纯白、差分墨==全带墨、连续墨行段数==条目数且各落自己行带（test_figure_list_raster_has_rows_ink）

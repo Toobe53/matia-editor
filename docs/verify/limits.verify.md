@@ -11,3 +11,9 @@
 - [ ] 合法大文档仍可读：b1 压力书（301153 B / 2363 节点）roundtrip 逐字段相等（test_legal_large_document_still_reads）
 - [ ] `read_entries` 与逐条 `read_entry` 内容相等、顺序一致、失败语义明确（截断→None；坏 CRC 条目整批 None，逐条目语义保留）（test_read_entries_matches_read_entry）
 - [ ] `read_entries` 只解析一次目录：结果逐字节相同且比 N 次 read_entry 快（test_read_entries_parses_directory_once）
+
+## read_entries 聚合上限（`7f44beb`，R-38 残留）
+- [ ] 聚合超限：5×128MiB=640MiB（每条单读合法）→ 整批 None、单条 read_entry 仍 Some、解压前拒绝（耗时上界）（test_read_entries_rejects_aggregate_over_limit）
+- [ ] 聚合边界：恰好 512MiB → Ok 且逐条内容相等；+1B → None（test_read_entries_at_aggregate_boundary）
+- [ ] 单条语义不变：>256MiB → None（inflate 前）；==256MiB → Some（test_read_entry_single_limit_unchanged）
+- [ ] 上限内小容器：逐条内容相等、顺序不变、与 read_entry 一致（test_read_entries_under_limit_roundtrip）

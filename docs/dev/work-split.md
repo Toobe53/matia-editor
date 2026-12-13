@@ -206,6 +206,10 @@ grep -rn 'test_contract_block_height_and_page_fields' crates/        # → 0 命
 | **T-085**（R-23①） | 注区分隔线：`PageItem::RuleSegment`（30% 版心宽/0.5pt/注区顶上方 0.5 行）+ 四端渲染 | `layout.rs`（W-EX）· `render/*`（W-EX）· `raster.rs` · 新 `tests/note_separator.rs` | R-23 | 5 | `cargo test -p matia-core --test note_separator`；默认样张 sha 不变 | — | **已完成（`030198e`，经 `15dd02f` 进 main）** |
 | **T-086**（R-41③） | 含图/页眉页脚文档增量缓存（资源指纹入键、正确性=全量） | `edit/layout_cache.rs`（W-EX）· `desktop/engine.rs` · `layout.rs`（2 个授权包装） | R-41 | 5 | 增量 == 全量；换资源失效；默认路径不变 | — | **已完成（`d898cdb`，经 `3840e19` 进 main）** |
 | **T-087**（R-41④/R-42③） | 组合场景四端 e2e（Image+Furniture 同页）+ 插件错误分类五语言 + gen_tables 漂移修复 | 新 `tests/combo_export.rs` · `i18n/*.toml` · `i18n/gen_tables.py` | R-41/R-42 | 4 | 四端内容等式；五语言 key 集合相等；重生成零 diff | — | **已完成（`14409d5`，经 `5064619` 进 main）** |
+| **T-088**（R-43②） | 含图文档落页增量（Figure 组页级增量、图目录安全阀、增量==全量） | `layout/stack.rs`（W-EX）· `edit/layout_cache.rs`（W-EX）· 新 `tests/figure_incremental.rs` | R-43 | 4 | 增量==全量；`rebuilt_pages<总数`；B1 不退化 | — | **已完成（`5685e4a`，经 `5685e4a` 进 main）** |
+| **T-089**（R-41 后续） | 表题/图目录四端导出 e2e（只新增测试） | 新 `tests/caption_list_export.rs` | R-41 | 3 | 四端内容等式 + 负控制 | — | **已完成（`619a304`，经 `8cfaf3c` 进 main）** |
+| **T-090**（R-38 残留） | `read_entries` 聚合解码上限 512MiB（解压前预检+解码后复核）+ 边界测试 | `container.rs` · 新 `tests/read_entries_limits.rs` | R-38 | 4 | 超限 None/边界 Ok/单条语义不变 | — | **已完成（`7f44beb`，经 `ae08a42` 进 main）** |
+
 
 
 

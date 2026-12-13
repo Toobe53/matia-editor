@@ -97,3 +97,9 @@
 - [ ] 含图文档改 1 字：不升级全量、rebuilt < 总块数、结果 == `layout_with_options` 全量逐字段、Image 仍在（test_incremental_with_figure_matches_full）
 - [ ] headers=1 文档改 1 字：增量 == 全量逐字段、页眉/页脚/页数不变（test_incremental_with_headers_matches_full）
 - [ ] 资源表内容变化：`escalated == true` 全量且新资源生效（test_resource_change_invalidates_cache）
+
+## 含图落页增量（`5685e4a`，R-43②）
+- [ ] 5 步编辑（图前正文/同页正文/跨页下移/回缩/题注）增量结果 == 全量逐字段（页/块/items/glyph_count、Image 逐项）；跨页步骤证明图真的换页（test_figure_document_incremental_matches_full）
+- [ ] 页级增量：改第一页 1 字 → `rebuilt_pages < 总页数`、含图页逐字段复用、`rebuilt_blocks == 1 < total`（test_figure_incremental_rebuilds_only_dirty_pages）
+- [ ] 题注编辑：不升级全量、图与题注同页（原子组）、题注文本内容等式、结果==全量（test_figure_caption_edit_matches_full）
+- [ ] 图目录安全阀：图不换页→增量且标签逐字节不变；图换页/题注文本变→升级全量且标签==全量；无资源表仍增量（test_figure_list_document_escalates_and_matches_full）

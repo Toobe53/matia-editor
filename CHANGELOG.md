@@ -5,6 +5,20 @@
 ## [Unreleased]
 
 ### Added
+- **R-43② 含图文档落页增量（2026-12-13）**：`stack::materialize_incremental` 为 Figure 组实现页级增量
+  落页（图组原子：图 rect+题注行；图目录标签走"图是否换页/题注是否变"安全阀），含图文档改 1 字从
+  "整篇落页"变为"只重画脏页"（release 2.75ms→120µs，约 23×；debug 63.7→1.6ms），且增量结果 ==
+  `layout_with_options` 全量逐字段；B1 全书增量仍 4ms/预算 16ms 不退化。证据：`figure_incremental.rs`
+  4 条（5 步编辑==全量/页级增量/题注编辑/图目录安全阀）+ 负控制（Figure 分支改回全量 → rebuilt_pages==总页数 必红）。
+  已知残留：题注编辑的真实编辑路径仍升级全量（`DocMap` 块空间不含题注节点，R-45①）；含脚注/TOC 文档仍全量。
+- **表题/图目录四端导出 e2e（2026-12-13）**：新增 `caption_list_export.rs` 3 条——表题在 PDF 文本层
+  （整行逐字、行号==该块前布局行数）/SVG/HTML（字形路径数==可见字形数、transform==`page_point`、
+  d 序列==同文本参考导出）/raster（行带落墨、无题注版纯白、差分墨==全带墨）；图目录三格式逐行内容等式 +
+  raster 连续墨行段数==条目数；负控制齐全。零生产代码改动。
+- **容器 `read_entries` 聚合解码上限 512 MiB（2026-12-13）**：解压前用中央目录声明尺寸预检 + 解码后复核，
+  超限整批 `None`（all-or-nothing，不半返回、不 OOM）；`read_entry` 单条语义不变。
+  证据：`read_entries_limits.rs` 4 条（640MiB 超限预检 18.9µs/512MiB 边界/+1B/单条 256MiB）。
+  已知残留：`read_entries` 目前生产无调用方；测试大用例峰值 ~551MB（CI 需 ≥1.5GB 内存，R-45③）。
 - **注区分隔线（2026-12-13，R-23①）**：新增 `PageItem::RuleSegment { left, width, top, thickness }`
   （additive），有脚注页在注区顶部上方 0.5 行画 **30% 版心宽**横线（left=版心左缘、厚度 0.5pt）；
   PDF（描边线段，经 `page_point`）/SVG `<line>`/HTML 元素/GUI raster 四端渲染，局部光栅==整页；
