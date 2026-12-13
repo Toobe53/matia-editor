@@ -34,6 +34,7 @@
 | tmerge | `crates/matia-core/src/layout.rs` · `crates/matia-cli/src/main.rs` | 2026-12-13T21:30+08:00 | — | R-39 入口合并 | **done**（1a944f1，经 1a944f1 进 main） |
 | tsep | `layout.rs` · `render/{pdf,svg,html}.rs` · `raster.rs` | 2026-12-13T22:00+08:00 | 2026-12-14T01:00+08:00 | 注区分隔线 | **open** |
 | tcache | `crates/matia-core/src/edit/layout_cache.rs` | 2026-12-13T22:00+08:00 | 2026-12-14T01:00+08:00 | R-41③ | **open** |
+| tcache（窄域例外） | `crates/matia-core/src/layout.rs` **仅**两个 pub(crate) 包装：`flows_styled_with_resources` / `attach_furniture_with_toc_ids`（不改行为） | 2026-12-13T22:20+08:00 | 2026-12-14T01:00+08:00 | R-41③ | **open**（integrator 批准，与 tsep 已协调；提交信息须列明） |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |
