@@ -117,6 +117,7 @@ html,body{{margin:0;padding:0;background:#222;font-family:system-ui,-apple-syste
             block_index += 1;
         }
         out.push_str("</svg>\n");
+        push_page_images(&mut out, res, page);
         push_page_rules(&mut out, res, page);
         out.push_str("</div>\n");
     }
@@ -128,6 +129,40 @@ html,body{{margin:0;padding:0;background:#222;font-family:system-ui,-apple-syste
         tl.stagger_ms
     ));
     out
+}
+
+/// 一页的 `PageItem::Image` → 绝对定位 `<img>`（T-075 图像通道 v1）。
+///
+/// **单位口径**与 [`push_page_rules`] 完全相同：`style` 里的 left/top/width/height 用
+/// **百分比**（相对 `.slide` 容器），因此与内部 `<svg viewBox>` 同步缩放，任意屏宽都
+/// 不会与字形错位；页面坐标原值（pt，三位小数）另存 `data-*-pt` 属性供测试/诊断逐字符核对。
+/// `src` 是内联 `data:image/png;base64,…`（单文件自包含，无外部请求）。
+fn push_page_images(out: &mut String, res: &LayoutResult, page: &Page) {
+    let s = &res.setup;
+    let page_w = s.width.to_pt_f64();
+    let page_h = s.height.to_pt_f64();
+    for item in &page.items {
+        let PageItem::Image(img) = item else {
+            continue;
+        };
+        let Some(uri) = crate::render::png_data_uri(img.px_w, img.px_h, &img.pixels) else {
+            continue;
+        };
+        let (x, y) = crate::layout::page_point(res, img.left, img.top);
+        let w = img.width.to_pt_f64();
+        let h = img.height.to_pt_f64();
+        let left = x / page_w * 100.0;
+        let top_pct = y / page_h * 100.0;
+        let width = w / page_w * 100.0;
+        let height = h / page_h * 100.0;
+        let _ = writeln!(
+            out,
+            "<img class=\"image\" data-x-pt=\"{x:.3}\" data-page-y=\"{y:.3}\" \
+data-width-pt=\"{w:.3}\" data-ht-pt=\"{h:.3}\" \
+style=\"position:absolute;left:{left:.4}%;top:{top_pct:.4}%;width:{width:.4}%;\
+height:{height:.4}%\" src=\"{uri}\"/>"
+        );
+    }
 }
 
 /// 一页的 `PageItem::Rule` → 绝对定位 `<div>`（R-11 渲染通道 v1）。

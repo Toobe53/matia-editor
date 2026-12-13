@@ -39,12 +39,30 @@
 //!   （Type0 生产路径与 Type3 兜底路径）都写 `/BleedBox [-x -x w+x h+x]`；默认 `None`
 //!   不写，产物与改前**逐字节相同**。产品值 3mm = `Length::from_mm(3)`（精确 8504 毫 pt）。
 //!
+//! ## 图像通道（T-075 / R-11 渲染通道 v1）
+//!
+//! 每条 `PageItem::Image` 写成：
+//! 1. 文档级去重的 image XObject（`/Subtype /Image /ColorSpace /DeviceRGB
+//!    /BitsPerComponent 8`，RGB 数据用本文件既有的自研 zlib 压缩）；
+//! 2. 页内容流里一条 `q {w} 0 0 {h} {x} {y} cm /ImN Do Q`（ImageMatrix 精确映射页内
+//!    矩形，坐标只经 `layout::page_point` 与 `to_pdf_space`）；
+//! 3. 页资源字典 `/XObject << /ImN … >>`（**没有图的页不写这个子句**，页对象字节因此
+//!    与改前逐字节相同）。
+//!
+//! 两条页对象路径（Type0 主路径与 Type3 兜底）共用同一套 `image_channel` /
+//! `image_content_stream` / `write_image_xobject` 实现：纯图文档（无字形）由 Type0
+//! 的 `pairs.is_empty()` 让路给 Type3，兜底路径同样画图（`tests/image_pipeline.rs::
+//! test_image_xobject_emitted` 两条路径都断言了同一份 ImageMatrix）。
+//! **已知缺口（v1 明确记录）**：不写 `/SMask`，alpha 通道丢弃（PNG 半透明像素按不透明
+//! 合成）；`/Interpolate` 不写。这不影响"三格式像素同源"——同一份 RGBA 在 PDF 里是
+//! 去 alpha 的 RGB，在 SVG/HTML 里是完整 RGBA PNG。
+//!
 //! 风格：核心非测试代码禁用 `unwrap` / `expect` / 宏式崩溃 / 标准输出打印（开发规范 §3/§4，G2b R2），
 //! `render/` 内除 `to_pdf_space` 外禁止自己写 y 翻转（G2b R6）。
 #![allow(clippy::doc_markdown)] // 文档里大量 `CharProc`/`TJ`/`gid` 属于 PDF 术语，不逐一双反引号
 
 use crate::geom::Length;
-use crate::layout::{GlyphBox, LayoutResult, Page, PageItem, PageSetup};
+use crate::layout::{GlyphBox, LayoutResult, Page, PageImage, PageItem, PageSetup};
 use crate::outline::{to_pdf_ops, PathCmd, Point};
 use crate::render::pdf_text::TextLayer;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
@@ -298,6 +316,155 @@ fn rule_content_stream(res: &LayoutResult, page: &Page, page_height: f64) -> Str
     c
 }
 
+// ---------------------------------------------------------------------------
+// 图像通道（T-075 / R-11 渲染通道 v1）
+// ---------------------------------------------------------------------------
+
+/// 文档级图像通道规划：页内 `PageItem::Image` → 唯一 XObject 下标 + 每页的引用序列。
+///
+/// 去重键是 `Arc<[u8]>` 的**指针身份**：同一张图在多页出现共享一份像素，
+/// 只写一个 `/XObject`（`/ImN` 编号 = 首次出现的文档序）。遍历顺序固定 →
+/// 编号稳定、产物确定（同一输入两次导出逐字节相同）。
+struct ImageChannel<'a> {
+    /// 文档级唯一图（下标即资源名 `/Im{下标}`）
+    images: Vec<&'a PageImage>,
+    /// 每页按 `items` 顺序的图下标（同一图同页出现多次 → 重复下标）
+    pages: Vec<Vec<usize>>,
+}
+
+/// 扫全文档，建立 [`ImageChannel`]。不适格（像素长度与 `px_w × px_h × 4` 不符）的
+/// 图**跳过**——正常 `decode_png` 路径不可达，这里只是不让坏数据变成错位的 `/XObject`。
+fn image_channel(res: &LayoutResult) -> ImageChannel<'_> {
+    let mut images: Vec<&PageImage> = Vec::new();
+    let mut seen: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut pages: Vec<Vec<usize>> = Vec::with_capacity(res.pages.len());
+    for page in &res.pages {
+        let mut idxs: Vec<usize> = Vec::new();
+        for item in &page.items {
+            let PageItem::Image(img) = item else {
+                continue;
+            };
+            if !image_is_well_formed(img) {
+                continue;
+            }
+            let key = img.pixels.as_ptr() as usize;
+            let idx = match seen.get(&key) {
+                Some(&i) => i,
+                None => {
+                    let i = images.len();
+                    images.push(img);
+                    seen.insert(key, i);
+                    i
+                }
+            };
+            idxs.push(idx);
+        }
+        pages.push(idxs);
+    }
+    ImageChannel { images, pages }
+}
+
+/// `pixels.len() == px_w × px_h × 4`（`doc::resources::decode_png` 的输出保证）。
+fn image_is_well_formed(img: &PageImage) -> bool {
+    let Some(expected) = (img.px_w as usize)
+        .checked_mul(img.px_h as usize)
+        .and_then(|n| n.checked_mul(4))
+    else {
+        return false;
+    };
+    expected > 0 && img.pixels.len() == expected
+}
+
+/// 一页的图片段内容流（**未压缩**，与规则流同一策略：成品可逐字符验收几何）。
+///
+/// 每条图一条 `q {w} 0 0 {h} {x} {y} cm /ImN Do Q`：
+/// - `w/h` = 页内绘制尺寸（pt），来自 `PageImage::width/height`；
+/// - `x` = 矩形左缘的页面坐标（L1→L2 走 [`crate::layout::page_point`]）；
+/// - `y` = 矩形**下边**的 PDF 用户空间坐标（L2→PDF 走 [`to_pdf_space`]，
+///   即 `page_point(left, top + height)` 再翻 y；本文件不自己写 `h - y`）。
+fn image_content_stream(
+    res: &LayoutResult,
+    page_index: usize,
+    page_height: f64,
+    channel: &ImageChannel<'_>,
+) -> String {
+    let mut c = String::new();
+    let Some(idxs) = channel.pages.get(page_index) else {
+        return c;
+    };
+    for &idx in idxs {
+        let Some(img) = channel.images.get(idx) else {
+            continue;
+        };
+        let (x, y_down_bottom_unit) =
+            crate::layout::page_point(res, img.left, img.top + img.height);
+        let (_, y) = to_pdf_space(x, y_down_bottom_unit, page_height);
+        let w = img.width.to_pt_f64();
+        let h = img.height.to_pt_f64();
+        let _ = writeln!(c, "q {w:.3} 0 0 {h:.3} {x:.3} {y:.3} cm /Im{idx} Do Q");
+    }
+    c
+}
+
+/// 一张图 → PDF `/XObject /Image` 流对象号。
+///
+/// 字典固定 `/Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8`，像素数据是
+/// **去掉 alpha 的 RGB**，用本文件既有的自研 zlib 写入器（`deflate::zlib`）压缩。
+/// v1 不写 `/SMask`：透明像素按"alpha 丢弃"处理是明确记录的已知缺口
+/// （`docs/dev/` 与 T-075 报告；PNG 的 alpha 合成不在 v1 范围）。
+fn write_image_xobject(objs: &mut ObjTable, img: &PageImage) -> usize {
+    let mut rgb: Vec<u8> = Vec::with_capacity(img.pixels.len() / 4 * 3);
+    for px in img.pixels.chunks_exact(4) {
+        rgb.extend_from_slice(&px[..3]);
+    }
+    let dict = format!(
+        " /Type /XObject /Subtype /Image /Width {} /Height {} \
+/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
+        img.px_w, img.px_h
+    );
+    objs.stream(dict.as_bytes(), &deflate::zlib(&rgb))
+}
+
+/// 一页资源字典里的 `/XObject << /ImN {obj} 0 R … >>` 子句。
+///
+/// 该页没有图 → 空串（页对象字节与改前**逐字节相同**，I2 黄金判据）；
+/// 同一张图同页出现多次只登记一次资源（内容流里可有多次 `Do`）。
+fn page_xobject_clause(used: &[usize], obj_nos: &[usize]) -> String {
+    let mut body = String::new();
+    let mut seen: BTreeSet<usize> = BTreeSet::new();
+    for &idx in used {
+        if !seen.insert(idx) {
+            continue;
+        }
+        if let Some(&no) = obj_nos.get(idx) {
+            let _ = write!(body, "/Im{idx} {no} 0 R ");
+        }
+    }
+    if body.is_empty() {
+        String::new()
+    } else {
+        format!("/XObject << {body}>>")
+    }
+}
+
+/// `/Contents` 子句：无附加流时保持单值引用（与改前逐字节相同）；
+/// 有规则/图时写成数组（渲染顺序 = 数组顺序：正文 → 规则 → 图）。
+fn contents_clause(content_no: usize, rule_no: Option<usize>, image_no: Option<usize>) -> String {
+    match (rule_no, image_no) {
+        (None, None) => format!("/Contents {content_no} 0 R"),
+        (rule, image) => {
+            let mut refs = format!("{content_no} 0 R");
+            if let Some(no) = rule {
+                let _ = write!(refs, " {no} 0 R");
+            }
+            if let Some(no) = image {
+                let _ = write!(refs, " {no} 0 R");
+            }
+            format!("/Contents [{refs}]")
+        }
+    }
+}
+
 /// 子集前缀的 tag。
 ///
 /// **必须全大写字母**：poppler 的 `FontInfo`（`pdffonts` 的 `sub` 列）判断规则是
@@ -469,6 +636,12 @@ fn layout_to_pdf_type0(
         .map(|page| rule_content_stream(res, page, h))
         .collect();
 
+    // ---- 4c) 图像通道（T-075）：唯一的图各写一个 /XObject，页内容流用 `Do` 引用。
+    let channel = image_channel(res);
+    let image_streams: Vec<String> = (0..res.pages.len())
+        .map(|i| image_content_stream(res, i, h, &channel))
+        .collect();
+
     // ---- 5) 宽度表：`/DW` 取众数，`/W` 只列与众数不同的 CID ----
     let mut hist: BTreeMap<i32, usize> = BTreeMap::new();
     for wv in width_of_cid.values() {
@@ -507,6 +680,25 @@ fn layout_to_pdf_type0(
                 Some(objs.stream(b"", c.as_bytes()))
             }
         })
+        .collect();
+
+    // 图片段流：与规则流同款（未压缩、有图才建）。`None` → 页对象保持单值 `/Contents`。
+    let image_nos: Vec<Option<usize>> = image_streams
+        .iter()
+        .map(|c| {
+            if c.is_empty() {
+                None
+            } else {
+                Some(objs.stream(b"", c.as_bytes()))
+            }
+        })
+        .collect();
+
+    // 图像 XObject（文档级唯一）：`/ImN` 的 N 与 `channel.images` 下标一致。
+    let image_obj_nos: Vec<usize> = channel
+        .images
+        .iter()
+        .map(|img| write_image_xobject(&mut objs, img))
         .collect();
 
     // ToUnicode：2 字节码空间（`<0000> <FFFF>`）。与 Type3 路径一致**不压缩**，
@@ -562,22 +754,31 @@ fn layout_to_pdf_type0(
     );
 
     let mut page_nos: Vec<usize> = Vec::with_capacity(n);
-    for (content_no, rule_no) in content_nos.iter().zip(&rule_nos) {
+    for (pi, (content_no, rule_no)) in content_nos.iter().zip(&rule_nos).enumerate() {
         // `/TrimBox` = 成品裁切框（印刷级，B-09）。今天的成品尺寸就是页面尺寸，
         // 所以与 `/MediaBox` 同值；用同一处 `{w:.3}/{h:.3}` 格式化，避免两处漂移。
         // `/BleedBox` 由 `ExportOpts.bleed` 控制（R-07）：`Some(x)` 时插进来，
         // `None` 时 `bleed_clause` 为空串 → 产物逐字节不变。
         // `/Contents`：有 Rule 的页写数组 `[正文流 规则流]`（渲染顺序 = 数组顺序，
-        // 线因此压在正文之上）；没有 Rule 的页保持单值引用（字节不变）。
-        let contents = match rule_no {
-            Some(no) => format!("/Contents [{content_no} 0 R {no} 0 R]"),
-            None => format!("/Contents {content_no} 0 R"),
+        // 线因此压在正文之上）；T-075 起有图的页再追加图片段流。三者都没有时
+        // 保持单值引用（字节与改前逐字节相同）。
+        let image_no = image_nos.get(pi).copied().flatten();
+        let contents = contents_clause(*content_no, *rule_no, image_no);
+        // 页资源字典：没有图的页保持改前的 `/Resources << /Font << … >> >>` 字节。
+        let xobjects = page_xobject_clause(
+            channel.pages.get(pi).map(Vec::as_slice).unwrap_or(&[]),
+            &image_obj_nos,
+        );
+        let resources = if xobjects.is_empty() {
+            format!("/Resources << /Font << /F0 {type0_no} 0 R >> >>")
+        } else {
+            format!("/Resources << /Font << /F0 {type0_no} 0 R >> {xobjects} >>")
         };
         let no = objs.obj(
             format!(
                 "<< /Type /Page /Parent {pages_no} 0 R /MediaBox [0 0 {w:.3} {h:.3}] \
 /TrimBox [0 0 {w:.3} {h:.3}]{bleed_clause} \
-/Resources << /Font << /F0 {type0_no} 0 R >> >> {contents} >>"
+{resources} {contents} >>"
             )
             .into_bytes(),
         );
@@ -790,6 +991,12 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Len
         .map(|page| rule_content_stream(res, page, h))
         .collect();
 
+    // ---- 4c) 图像通道（T-075，与 Type0 路径同一实现）----
+    let channel = image_channel(res);
+    let image_streams: Vec<String> = (0..res.pages.len())
+        .map(|i| image_content_stream(res, i, h, &channel))
+        .collect();
+
     // ---- 5) 组装对象表 ----
     let n = streams.len();
     let mut objs = ObjTable::new();
@@ -813,6 +1020,25 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Len
                 Some(objs.stream(b"", c.as_bytes()))
             }
         })
+        .collect();
+
+    // 图片段流：有图才建（与 Type0 同款，未压缩）。
+    let image_nos: Vec<Option<usize>> = image_streams
+        .iter()
+        .map(|c| {
+            if c.is_empty() {
+                None
+            } else {
+                Some(objs.stream(b"", c.as_bytes()))
+            }
+        })
+        .collect();
+
+    // 图像 XObject（文档级唯一，/ImN 与 channel.images 下标一致）。
+    let image_obj_nos: Vec<usize> = channel
+        .images
+        .iter()
+        .map(|img| write_image_xobject(&mut objs, img))
         .collect();
 
     // ToUnicode：每仓一份（同仓的各个字号共用码位表，共享同一个 CMap 对象）
@@ -901,19 +1127,26 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Len
 
     // 页对象
     let mut page_nos: Vec<usize> = Vec::with_capacity(n);
-    for (content_no, rule_no) in content_nos.iter().zip(&rule_nos) {
+    for (pi, (content_no, rule_no)) in content_nos.iter().zip(&rule_nos).enumerate() {
         // `/TrimBox` 与 Type0 路径同一语义：成品裁切框（印刷级，B-09）。
         // `/BleedBox` 同 Type0：`ExportOpts.bleed = Some(x)` 时才写（R-07）。
-        // `/Contents`：有 Rule 时写数组（正文流之后接规则流），否则保持单值引用。
-        let contents = match rule_no {
-            Some(no) => format!("/Contents [{content_no} 0 R {no} 0 R]"),
-            None => format!("/Contents {content_no} 0 R"),
+        // `/Contents`：有 Rule/图时写数组（正文流之后接规则流、图片段流），否则单值引用。
+        let image_no = image_nos.get(pi).copied().flatten();
+        let contents = contents_clause(*content_no, *rule_no, image_no);
+        let xobjects = page_xobject_clause(
+            channel.pages.get(pi).map(Vec::as_slice).unwrap_or(&[]),
+            &image_obj_nos,
+        );
+        let resources = if xobjects.is_empty() {
+            format!("/Resources << /Font << {font_res}>> >>")
+        } else {
+            format!("/Resources << /Font << {font_res}>> {xobjects} >>")
         };
         let no = objs.obj(
             format!(
                 "<< /Type /Page /Parent {pages_no} 0 R /MediaBox [0 0 {w:.3} {h:.3}] \
 /TrimBox [0 0 {w:.3} {h:.3}]{bleed_clause} \
-/Resources << /Font << {font_res}>> >> {contents} >>"
+{resources} {contents} >>"
             )
             .into_bytes(),
         );

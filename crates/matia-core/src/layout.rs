@@ -19,6 +19,7 @@ pub(crate) mod stack;
 pub(crate) mod table;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::doc::{NodeProps, Tree};
 use crate::geom::Length;
@@ -453,7 +454,9 @@ pub struct Page {
     /// [`Page::blocks`]，`items` 是给表格/浮动体的通道。**无表格文档的 `items` 恒为空**
     /// （因此产物与改前**逐字节相同**，I2 黄金判据见 `tests/two_pass_identity.rs` 与
     /// `bash scripts/sample.sh` 的三份 sha256）；含表格文档从 T-020 起在表格片段处产
-    /// [`PageItem::Rule`]（三线表框线，D-20 第 15 条），这是 `items` 唯一的构造点。
+    /// [`PageItem::Rule`]（三线表框线，D-20 第 15 条）。T-075 增加了 [`PageItem::Image`]
+    /// 变体与三格式渲染，但**排版侧还没有图的构造点**（图节点进排版是下一批的任务），
+    /// 所以今天 `items` 的生产构造点仍只有 Rule 一处；样张（无图）的 `items` 恒为空。
     ///
     /// 一旦某个构造点开始产非空 `items`，渲染器必须同批消费它（spec §6.3 的
     /// MT-4001 门禁判据：静默丢表/图比报错更坏）。
@@ -482,8 +485,10 @@ pub struct LayoutResult {
 /// 落进页的**非行内容**（P3 通道，`engine-capability-spec.md` §6.3）。
 ///
 /// 坐标系与 [`Block::top`] 完全相同：页内绝对 y、原点 = 版心左上、y 向下（ADR-0002 定点）。
-/// 今天唯一的构造点是 T-020 的表格三线表框线（[`PageItem::Rule`]，由 `layout/stack.rs`
-/// 落页时按 `Placement::rules` 产出）；`Text`/`TableSlice` 仍未构造，将来属图/公式任务。
+/// 今天排版侧唯一的构造点是 T-020 的表格三线表框线（[`PageItem::Rule`]，由
+/// `layout/stack.rs` 落页时按 `Placement::rules` 产出）；`Text`/`TableSlice` 仍未构造。
+/// [`PageItem::Image`]（T-075）已具备完整的解码与三格式渲染通道，但**图节点接入排版**
+/// 是下一批的工作——它由文档/调用方构造后放进来，三个内置导出器已经能真正画出来。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageItem {
     /// 行盒（正文）。今天正文走 [`Page::blocks`]；本变体是"行也走 items"的将来通道，
@@ -498,6 +503,47 @@ pub enum PageItem {
         /// 线宽（也即占高）
         thickness: Length,
     },
+    /// 图（T-075 图像管线 v1）：已解码的 RGBA8 像素 + 页内矩形（与 [`Block::top`] 同口径）。
+    ///
+    /// # 为什么不走 [`Page::blocks`]
+    ///
+    /// `Block` 是**文字流**的载体：它携带行、字形、基线网格，渲染器按 `lines[].glyphs`
+    /// 逐字形出图。图没有行/基线/字形，硬塞进 `Block` 只会让「文字流」与「定位盒子」两种
+    /// 语义混在一张表里（并且 `layout/build.rs` 的断行、`stack.rs` 的孤寡行/回滚都会
+    /// 被迫理解图）。所以图走 `Page::items` 这条**非行内容**通道：
+    /// 排版只负责给它一个页内矩形，三格式渲染器各自把它变成原生图元
+    /// （PDF `/XObject /Image`、SVG `<image>`、HTML `<img>`）。
+    ///
+    /// `pixels` 用 `Arc<[u8]>`：同一页/跨页复用同一张图时只存一份像素，且
+    /// `Debug/Clone/PartialEq/Eq` 全部可派生（`Arc<[u8]>` 的 `PartialEq` 比内容，
+    /// 语义上就是"像素相同"）。
+    Image(PageImage),
+}
+
+/// 一张已解码的图 + 它在页内的目标矩形（T-075）。
+///
+/// 坐标口径与 [`Block::top`] 相同：`left/top` 是**版心左上**为原点的页内绝对坐标、
+/// y 向下、1/1000pt 定点；`width/height` 是页内绘制尺寸（pt），与 `px_w/px_h` 独立——
+/// 排版可以缩放图片。渲染器只允许经 [`page_point`] 做 L1→L2 换算（H3）。
+///
+/// `pixels` 必须是 `px_w × px_h × 4` 字节的 RGBA8（[`crate::doc::resources::decode_png`]
+/// 的输出保证这一点）；不满足时渲染器**跳过**该图（防御性检查，正常解码路径不可达）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageImage {
+    /// 像素宽（1..=4096）
+    pub px_w: u32,
+    /// 像素高（1..=4096）
+    pub px_h: u32,
+    /// RGBA8 像素（`len() == px_w * px_h * 4`），跨页共享
+    pub pixels: Arc<[u8]>,
+    /// 页内矩形左缘（版心坐标，y 向下）
+    pub left: Length,
+    /// 页内矩形顶（与 [`Block::top`] 同口径）
+    pub top: Length,
+    /// 页内绘制宽
+    pub width: Length,
+    /// 页内绘制高
+    pub height: Length,
 }
 
 /// 一段跨页表的切片（spec §6.3）：首片 `fragment == 0`，续片递增。

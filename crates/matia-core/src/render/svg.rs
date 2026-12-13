@@ -45,6 +45,7 @@ pub fn page_to_svg_with(
         push_glyph_paths(&mut out, res, font, &block.lines, cache);
         out.push_str("</g>\n");
     }
+    push_page_images(&mut out, res, page);
     push_page_rules(&mut out, res, page);
     out.push_str("</svg>\n");
     out
@@ -118,9 +119,34 @@ fn page_body(
         push_glyph_paths(&mut out, res, font, &block.lines, cache);
         out.push_str("</g>\n");
     }
+    push_page_images(&mut out, res, page);
     push_page_rules(&mut out, res, page);
     let _ = h;
     out
+}
+
+/// 一页的 `PageItem::Image` → `<image>`（T-075 图像通道 v1）。
+///
+/// `x/y` 是矩形**左上角**的页面坐标（L2：纸张左上、y 向下、pt），与字形路径同一套
+/// `layout::page_point` 换算；`width/height` 是页内绘制尺寸（pt，三位小数）。
+/// `href` 是 `data:image/png;base64,…`：SVG 单文件自包含，不引外部资源
+/// （像素来自 `PageItem::Image`，由 `render::png_data_uri` 确定性重新编码）。
+fn push_page_images(out: &mut String, res: &LayoutResult, page: &Page) {
+    for item in &page.items {
+        let PageItem::Image(img) = item else {
+            continue;
+        };
+        let Some(uri) = crate::render::png_data_uri(img.px_w, img.px_h, &img.pixels) else {
+            continue;
+        };
+        let (x, y) = crate::layout::page_point(res, img.left, img.top);
+        let w = img.width.to_pt_f64();
+        let h = img.height.to_pt_f64();
+        let _ = writeln!(
+            out,
+            "<image x=\"{x:.3}\" y=\"{y:.3}\" width=\"{w:.3}\" height=\"{h:.3}\" href=\"{uri}\"/>"
+        );
+    }
 }
 
 /// 一页的 `PageItem::Rule` → `<line>`（R-11 渲染通道 v1）。
