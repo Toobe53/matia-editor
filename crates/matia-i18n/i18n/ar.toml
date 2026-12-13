@@ -3,7 +3,7 @@
 # 由 i18n/gen_tables.py 生成；手改可以，但必须五份语言表同步改键。
 # 格式："key" = "value"，一行一条，# 开头为注释；转义仅 \\ \" \n \t。
 # 任一语言缺任一必需键 → build.rs 直接失败 → 编译失败（不是运行期回退）。
-# 键数：256（230 命令标题 + 13 错误码 + 5 错误分类 + 8 壳文案）
+# 键数：258（230 命令标题 + 14 错误码 + 6 错误分类 + 8 壳文案）
 
 # ---- 命令标题（230 条；键由 matia-presenter::commands 的 GROUPS 派生） ----
 "file.cmd00.title" = "أمر الملف 00"
@@ -237,7 +237,7 @@
 "help.cmd10.title" = "أمر التعليمات 10"
 "help.cmd11.title" = "أمر التعليمات 11"
 
-# ---- 错误码（13 条；编号与语义见 crates/matia-core/src/error.rs） ----
+# ---- 错误码（14 条；编号与语义见 crates/matia-core/src/error.rs） ----
 "error.MT-1001" = "تعذّرت قراءة الملف: المسار خاطئ أو لا توجد صلاحية وصول"
 "error.MT-1002" = "صيغة المستند غير صحيحة: ليس ملف .mta صالحًا"
 "error.MT-1003" = "إصدار المستند غير مدعوم: أحدث من اللازم أو أقدم من النطاق المدعوم"
@@ -253,12 +253,13 @@
 "error.MT-4002" = "فشلت الكتابة: القرص ممتلئ أو لا توجد صلاحية كتابة"
 "error.MT-5001" = "تم خرق ثابت داخلي (خلل برمجي)"
 
-# ---- 错误分类（5 条；matia-core 的 Code::category_key 使用） ----
+# ---- 错误分类（6 条；matia-core 的 Code::category_key / matia-plugin 的 PluginErrorCode::category_key 使用） ----
 "error.cat.doc" = "إدخال المستند وإخراجه"
 "error.cat.layout" = "التنضيد"
 "error.cat.font" = "الخطوط"
 "error.cat.export" = "التصدير"
 "error.cat.internal" = "خطأ داخلي"
+"error.cat.plugin" = "الإضافات"
 
 # ---- 界面壳文案（8 条；M0 既有键，勿删） ----
 "file.new" = "جديد"
