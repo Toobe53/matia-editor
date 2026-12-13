@@ -8,7 +8,8 @@
 //!   （`COMMAND_COUNT == 230`），插件命令是运行期数据；
 //! - 标题按 locale 回落：`locale → 语言主标签 → en → "*" → id`；
 //! - `when` **只允许声明式谓词**（无 `eval`）：本模块给最小文法与解析器，
-//!   不做求值——求值是宿主接线后的事。
+//!   以及配套的**纯函数求值器**（[`eval_when`] / [`when_visible`]，R-28③）；
+//!   求值上下文由宿主（桌面壳）每帧构造后传入，本模块不访问文档、不做 IO。
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -595,4 +596,95 @@ fn is_path_start(byte: u8) -> bool {
 
 fn is_path_byte(byte: u8) -> bool {
     byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+}
+
+// ---------------------------------------------------------------- when 求值 (R-28③)
+//
+// 规格：`plugin-ui-extension.md` §2.2（v1 只允许 3 种单谓词）与 §4.3（可见性）。
+//
+// 求值是**纯函数**：不 eval 代码、不访问文档、不做 IO；真值来源（当前选中的节点类型 /
+// 文档里存在的类型 / 当前导出格式）由宿主每帧构造进 [`WhenContext`]。UI 校验器
+// （[`crate::ui_desc::parse_ui_when`]）在**解析期**就把 AST 收窄到这 3 种形态，所以本
+// 求值器只认这 3 种形态；其它形态（`and`/`or`/`not`/裸路径/`!=`）没有对应的宿主真值
+// 来源，按 §2.2 末尾「求值失败按 false 处理」返回 `false`——不 panic、不猜。
+
+/// `selection.kind == "<Kind>"` 的左值路径（§2.2 第 1 行）。
+const WHEN_PATH_SELECTION_KIND: &str = "selection.kind";
+/// `doc.has_kind("<Kind>")` 的谓词路径（§2.2 第 2 行）。
+const WHEN_PATH_DOC_HAS_KIND: &str = "doc.has_kind";
+/// `export.format == "<format>"` 的左值路径（§2.2 第 3 行）。
+const WHEN_PATH_EXPORT_FORMAT: &str = "export.format";
+
+/// `when` 求值上下文：**宿主提供的纯数据**（求值器因此保持纯函数、不碰文档/不做 IO）。
+///
+/// 每个字段是 §2.2 一种单谓词的"真值来源"；取不到时是 `None`/空切片，对应谓词求值为
+/// `false`（§2.2："求值失败（例如当前没有导出任务）按 false 处理，不 panic、不报错"）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WhenContext<'a> {
+    /// 当前选区（或光标所在块）的节点类型（`selection.kind == "…"` 的真值来源）。
+    ///
+    /// `None` = 没有选区/没有编辑层/光标不在任何块上 → 该谓词为 `false`。
+    pub selection_kind: Option<&'a str>,
+    /// 文档里**存在**的节点类型（`doc.has_kind("…")` 的真值来源）。
+    ///
+    /// 无序、允许重复（求值只做"包含"查询）；空切片 = 文档里没有任何类型 → `false`。
+    pub doc_kinds: &'a [&'a str],
+    /// 当前导出目标格式（`export.format == "…"` 的真值来源），如 `"pdf"`。
+    ///
+    /// `None` = 当前没有导出目标 → 该谓词为 `false`。
+    pub export_format: Option<&'a str>,
+}
+
+/// 求值一个**已解析**的 `when` 谓词（§2.2 的 3 种单谓词）：
+///
+/// | AST | 为 `true` 的条件 |
+/// |---|---|
+/// | `selection.kind == "<Kind>"` | [`WhenContext::selection_kind`] `== Some("<Kind>")` |
+/// | `doc.has_kind("<Kind>")` | [`WhenContext::doc_kinds`] 包含 `"<Kind>"` |
+/// | `export.format == "<format>"` | [`WhenContext::export_format`] `== Some("<format>")` |
+///
+/// 其余 AST 形态（`and`/`or`/`not`/裸路径/`!=`/整数或布尔右值）在 UI 校验期已被
+/// [`crate::ui_desc::parse_ui_when`] 拒掉；万一从别处进来（例如命令表的宽文法），本函数
+/// 按 §2.2「求值失败按 false 处理」返回 `false`。**不 panic、无分配、无代码执行。**
+pub fn eval_when(expr: &WhenExpr, ctx: &WhenContext<'_>) -> bool {
+    match expr {
+        WhenExpr::Call { path, arg } if path == WHEN_PATH_DOC_HAS_KIND => {
+            ctx.doc_kinds.contains(&arg.as_str())
+        }
+        WhenExpr::Compare {
+            path,
+            op: WhenCompareOp::Eq,
+            value: WhenValue::Str(want),
+        } => match path.as_str() {
+            WHEN_PATH_SELECTION_KIND => ctx.selection_kind == Some(want.as_str()),
+            WHEN_PATH_EXPORT_FORMAT => ctx.export_format == Some(want.as_str()),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// 菜单/工具栏过滤入口：`when` **原文** → 是否可见/可用（§2.2 + §4.3）。
+///
+/// - `None`（描述符里没有 `when` 字段）→ **永远 `true`**（无条件 = 恒可见）；
+/// - 空串/全空白 → 同 `None`（纵深防御：UI 校验器本就会拒空串条目、命令表解析器也会把
+///   空串判 `Empty`；这里不 panic、不报错，按"没有条件"处理）；
+/// - 解析失败 → `false`（纵深防御：坏数据不该 panic，也不该把条目当"恒可见"放出去）；
+/// - 解析成功 → [`eval_when`]。
+///
+/// 解析器与求值器都是本模块的**同一实现**（无第二套）：UI 校验器在加载期用
+/// [`parse_ui_when`](crate::ui_desc::parse_ui_when) 验过语法，运行期再做一次
+/// [`parse_when`] 属于小表达式（UI 上限 256 字节 / 解析器上限 1024 字节）的廉价
+/// 纵深防御，不在求值器里缓存 AST。
+pub fn when_visible(when: Option<&str>, ctx: &WhenContext<'_>) -> bool {
+    let Some(text) = when else {
+        return true;
+    };
+    if text.trim().is_empty() {
+        return true;
+    }
+    match parse_when(text) {
+        Ok(expr) => eval_when(&expr, ctx),
+        Err(_) => false,
+    }
 }

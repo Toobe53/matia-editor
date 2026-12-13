@@ -88,6 +88,13 @@
 //!   回退亮色并在状态栏说明。
 //! - **命令面板**：插件命令追加在内置候选之后（可搜索）；执行它们**不静默**——
 //!   面板关闭 + 状态栏"插件运行时未接入（S-20）"，不假装成功。
+//! - **`when` 谓词**（R-28③）：菜单/工具栏条目在**构造行数据时**按
+//!   `plugin-ui-extension.md` §2.2 求值——复用 presenter 的**同一套**声明式解析器/求值器
+//!   （`plugin_cmds::when_visible`，不 eval 代码、不碰文档）；上下文由
+//!   [`MatiaApp::plugin_when_context`] 从当前 app 状态构造（光标所在块类型 / 文档里存在的
+//!   节点类型 / 当前导出格式）。可见性口径按 §4.3 **写死**：菜单项 `when=false` → **隐藏**
+//!   （不占位）；工具栏按钮 `when=false` → **灰显禁用**（占位、不可点，避免布局跳动）。
+//!   没有 `when` 字段 → 恒可见。
 //! - **启用/禁用热更新**（第二阶段）：「插件」菜单 →「已安装插件」子菜单每个插件一行勾选；
 //!   切换立即生效（菜单/命令面板按新状态重算），若当前插件主题属于被禁用插件 → 立即回退
 //!   内置亮色并写回 `ui.conf`；禁用名单持久化成 `plugins_disabled=id1,id2`（空则不写）。
@@ -104,7 +111,7 @@ use matia_core::raster::{CanvasGeometry, RasterImage, RasterRect};
 use matia_i18n::{t, Lang};
 use matia_plugin::PluginBundle;
 use matia_presenter::commands::{registry, GROUPS};
-use matia_presenter::plugin_cmds::PluginCommand;
+use matia_presenter::plugin_cmds::{when_visible, PluginCommand, WhenContext};
 use matia_presenter::ui_desc::ThemeContribution;
 
 use crate::edit_view::{next_blink_wait_ms, CanvasMap};
@@ -118,6 +125,17 @@ use crate::ui_theme::{PluginThemeRef, Theme, ThemeKind, UiConfig};
 
 /// 窗口标题（`product-boundary.md` §2.1 只要求一个 `Matia`）。
 pub(crate) const APP_TITLE: &str = "Matia";
+
+/// 插件 `when` 求值里的"当前导出格式"（`export.format == "…"` 的真值来源，§2.2）。
+///
+/// 本壳今天**只有一个导出目标**：`file.export.pdf`（core 的 render registry 虽然注册了
+/// PDF/SVG/HTML 三种 exporter，但桌面壳只接了 PDF）。所以菜单/工具栏上下文里的"当前导出
+/// 目标格式"恒为 `"pdf"`；将来壳里加导出格式选择时，改这里从**当前导出目标**取，
+/// 不要让各调用点自己猜（那是"宿主各自解释一套"的入口）。
+const PLUGIN_WHEN_EXPORT_FORMAT: &str = "pdf";
+
+/// 工具栏按钮 `when=false` 时的禁用态悬停提示（§4.3 写死："当前上下文不可用"）。
+const PLUGIN_WHEN_DISABLED_HOVER: &str = "当前上下文不可用";
 
 /// 局部重绘允许的最大脏矩形面积（**页面**面积的千分比）：超过就整页重光栅化。
 ///
@@ -276,6 +294,32 @@ struct PluginToolbarEntry {
     label: String,
     /// 点击要执行的命令 id（插件命令或内置命令）
     command: String,
+    /// `when` 求值结果（§4.3：`false` = **灰显禁用**，工具栏不隐藏，避免布局跳动）
+    when_satisfied: bool,
+}
+
+/// 插件 `when` 求值上下文的**装配结果**（借当前文档树里的 kind 字符串）。
+///
+/// 拆成两步（[`Self::as_when_context`]）是因为 [`WhenContext`] 里的 `doc_kinds` 是切片，
+/// 必须借用一块活着的 `Vec`；把 `Vec` 与切片拆开就能"一次扫描、多条谓词复用"。
+struct PluginWhenContext<'a> {
+    /// 文档里存在的节点 kind（去重；`doc.has_kind` 的包含查询集）
+    doc_kinds: Vec<&'a str>,
+    /// 当前光标所在块的节点 kind（`selection.kind == "…"` 的真值来源）
+    selection_kind: Option<&'a str>,
+    /// 当前导出格式（`export.format == "…"` 的真值来源）
+    export_format: Option<&'a str>,
+}
+
+impl PluginWhenContext<'_> {
+    /// 转成 presenter 的求值上下文（不复制 kind 字符串，只借用本结构里的 `Vec`）。
+    fn as_when_context(&self) -> WhenContext<'_> {
+        WhenContext {
+            selection_kind: self.selection_kind,
+            doc_kinds: &self.doc_kinds,
+            export_format: self.export_format,
+        }
+    }
 }
 
 /// 「已安装插件」子菜单的一行：每个插件一个勾选框（启用/禁用热更新的唯一 UI 入口）。
@@ -845,12 +889,27 @@ impl MatiaApp {
     /// 顺序，即任务书的"同 order 保持插件发现序→描述符序"（**不**用 plugin_id 字典序
     /// 做 tie-break，那是 spec §4.2 的旧口径，本批任务书明确改为稳定序）。
     /// 只含启用插件：禁用 → 该插件的条目立即从所有宿主菜单消失。
+    ///
+    /// **`when` 过滤（§2.2/§4.3，R-28③）**：`when` 求值为 `false` 的菜单项**不出现**在
+    /// 返回清单里——`plugin_menu_items` 因此不画它、不占位，点击也不可达（"隐藏"口径；
+    /// 与工具栏的"灰显禁用"不同：§4.3 对菜单项写死的就是隐藏，让菜单里只剩当前真正
+    /// 可用的动作；命令面板列的是**命令表**条目（命令自身的 `when`，另接），不是菜单项，
+    /// 所以本批不按菜单项 `when` 去裁剪面板候选）。
+    /// 求值上下文**按需装配**：只有当启用插件里真有 `when` 时才扫描一次文档树
+    /// （无 `when` 的插件目录/无插件场景 = 与旧版逐字节相同的零开销路径）。
     fn plugin_menu_entries_for(&self, target: HostMenu) -> Vec<PluginMenuEntry> {
         let mut collected: Vec<(i32, PluginMenuEntry)> = Vec::new();
+        let mut when_ctx: Option<PluginWhenContext<'_>> = None;
         for bundle in self.enabled_bundles() {
             for menu in &bundle.ui.menus {
                 if host_menu_for_slot(menu.slot.as_str()) != target {
                     continue;
+                }
+                if let Some(when) = menu.when.as_deref() {
+                    let context = when_ctx.get_or_insert_with(|| self.plugin_when_context());
+                    if !when_visible(Some(when), &context.as_when_context()) {
+                        continue;
+                    }
                 }
                 collected.push((
                     menu.order,
@@ -879,19 +938,78 @@ impl MatiaApp {
     /// 同一插件内描述符顺序（任务书口径；工具栏扩展区不按 `order` 重排）。
     ///
     /// 禁用插件 → 按钮立即消失（与菜单同一启用/禁用热更新口径）。
+    ///
+    /// **`when` 求值（§4.3，R-28③）**：`false` 的按钮**保留在清单里**、只把
+    /// [`PluginToolbarEntry::when_satisfied`] 置 `false`——渲染层据此 `add_enabled(false)`
+    /// 灰显（占位但不可点，tooltip "当前上下文不可用"），避免可用态每帧变化时工具栏按钮
+    /// 位置跳动。注意与菜单项的区别：菜单 `when=false` 是**隐藏**（不占位）。
+    /// 上下文同样按需装配（无 `when` 时零扫描）。
     fn plugin_toolbar_entries(&self) -> Vec<PluginToolbarEntry> {
         let mut entries = Vec::new();
+        let mut when_ctx: Option<PluginWhenContext<'_>> = None;
         for bundle in self.enabled_bundles() {
             for button in &bundle.ui.toolbar {
+                let when_satisfied = match button.when.as_deref() {
+                    None => true,
+                    Some(when) => {
+                        let context = when_ctx.get_or_insert_with(|| self.plugin_when_context());
+                        when_visible(Some(when), &context.as_when_context())
+                    }
+                };
                 entries.push(PluginToolbarEntry {
                     plugin_id: bundle.manifest.id.as_str().to_string(),
                     plugin_name: bundle.manifest.name.clone(),
                     label: toolbar_title(button, self.lang).to_string(),
                     command: button.command.clone(),
+                    when_satisfied,
                 });
             }
         }
         entries
+    }
+
+    /// 装配当前 `when` 求值上下文（§2.2 的真值来源；**取不到的字段留 `None`**）。
+    ///
+    /// 数据来源（全部来自 app 现有状态，不新增文档扫描通道）：
+    ///
+    /// - `doc_kinds`：**编辑树**的节点 `kind` 去重集（`self.editor.tree()` 是编辑后的真值）；
+    ///   没有编辑层（文档没有可排块 / `DocMap` 建不起来）时退回引擎文档树
+    ///   （`self.engine.doc().tree`，排版用的那份）。只做一次线性扫描、只存 `&str`，
+    ///   不复制字符串、不碰节点文本。
+    /// - `selection_kind`：当前插入点（`selection.focus`）经 `DocMap` 换算到块 → 取块
+    ///   **归属节点**的 `kind`（`selection.kind == "…"` 的"光标所在块的节点类型"口径）。
+    ///   没有编辑层/插入点不在任何块上 → `None`（该谓词求值 `false`，§2.2）。
+    /// - `export_format`：本壳只有一个导出目标 → 恒
+    ///   [`PLUGIN_WHEN_EXPORT_FORMAT`]（`"pdf"`）；不是"取不到"。
+    fn plugin_when_context(&self) -> PluginWhenContext<'_> {
+        let tree = match &self.editor {
+            Some(editor) => editor.tree(),
+            None => &self.engine.doc().tree,
+        };
+        let mut doc_kinds: Vec<&str> = Vec::new();
+        for node in &tree.nodes {
+            let kind = node.kind.as_str();
+            if !doc_kinds.contains(&kind) {
+                doc_kinds.push(kind);
+            }
+        }
+        PluginWhenContext {
+            doc_kinds,
+            selection_kind: self.plugin_selection_kind(tree),
+            export_format: Some(PLUGIN_WHEN_EXPORT_FORMAT),
+        }
+    }
+
+    /// 当前插入点所在块的**归属节点 kind**（`selection.kind == "…"` 的真值来源）。
+    ///
+    /// 走 `DocMap::block_byte` → `BlockEntry::owner`（`paragraphs_indexed` 的节点下标）→
+    /// `Tree.nodes[owner].kind`；任何一步取不到（无编辑层/映射失效/下标越界）都返回
+    /// `None`，绝不 panic、不猜。
+    fn plugin_selection_kind<'a>(&self, tree: &'a matia_core::doc::Tree) -> Option<&'a str> {
+        let editor = self.editor.as_ref()?;
+        let (block, _byte) = editor.map().block_byte(editor.caret())?;
+        let owner = editor.map().block(block)?.owner;
+        tree.nodes.get(owner).map(|node| node.kind.as_str())
     }
 
     /// 在菜单里画一组插件条目（点击写进 `clicked`；关菜单由调用方负责）。
@@ -1346,10 +1464,22 @@ impl MatiaApp {
             if !toolbar.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     for entry in &toolbar {
-                        let response = ui.button(entry.label.as_str()).on_hover_text(format!(
-                            "{}（{}）· {}",
-                            entry.plugin_name, entry.plugin_id, entry.command
-                        ));
+                        // §4.3：`when=false` 的按钮**灰显禁用**（占位、不可点、tooltip
+                        // "当前上下文不可用"），不隐藏——工具栏位置固定，避免可用态变化
+                        // 时按钮跳动。菜单项的 `when=false` 则是隐藏（见
+                        // [`Self::plugin_menu_entries_for`]）。
+                        let response = ui.add_enabled(
+                            entry.when_satisfied,
+                            egui::Button::new(entry.label.as_str()),
+                        );
+                        let response = if entry.when_satisfied {
+                            response.on_hover_text(format!(
+                                "{}（{}）· {}",
+                                entry.plugin_name, entry.plugin_id, entry.command
+                            ))
+                        } else {
+                            response.on_disabled_hover_text(PLUGIN_WHEN_DISABLED_HOVER)
+                        };
                         if response.clicked() {
                             clicked = Some(entry.command.clone());
                         }
@@ -4773,6 +4903,226 @@ mod tests {
             "禁用甲插件后兜底菜单必须只剩乙的条目"
         );
         app.set_plugin_enabled("com.example.zeta", true);
+        let _ = std::fs::remove_file(&conf);
+    }
+
+    // ───────────────────────── R-28③：插件 `when` 按上下文过滤（§2.2/§4.3） ─────────────────────────
+
+    /// 菜单/工具栏按 `when` 求值过滤（R-28③）：同一份夹具在**两种上下文**下菜单条目
+    /// 内容等式变化；工具栏 `when=false` 灰显（`when_satisfied=false`）而不消失。
+    ///
+    /// 上下文来源（真实 app 状态，不 mock）：
+    /// - `selection.kind == "…"` ← 光标所在块的归属节点 kind（a10 样张首块 = `Heading`、
+    ///   末块 = `Paragraph`）；这里注入点击 + Ctrl/Cmd+End，真的把插入点从首块移到末块；
+    /// - `doc.has_kind("…")` ← 文档里存在的节点 kind 集（a10 有 `Heading`/`Paragraph`，
+    ///   没有 `Table`）；
+    /// - `export.format == "…"` ← 本壳唯一导出目标（PDF，见 `PLUGIN_WHEN_EXPORT_FORMAT`）。
+    #[test]
+    fn test_plugin_menu_when_filters_by_context() {
+        use crate::plugins::test_fixtures::PluginFixture;
+
+        let plugin_id = "com.example.whenctx";
+        let fixture = PluginFixture::new("plugin-when-ctx");
+        fixture.write(
+            "whenctx/plugin.toml",
+            r#"[plugin]
+id = "com.example.whenctx"
+name = "上下文插件"
+version = "1.0.0"
+plugin_spec_version = 1
+api_version = "1.0"
+runtime = "python"
+entry = "main.py"
+permissions = ["doc.read", "ui.menu"]
+
+[[commands]]
+name = "always"
+title = { "zh-Hans" = "始终可见", "en" = "Always" }
+group = "exercise"
+
+[[commands]]
+name = "heading_only"
+title = { "zh-Hans" = "标题专用", "en" = "Heading only" }
+group = "exercise"
+
+[[commands]]
+name = "paragraph_only"
+title = { "zh-Hans" = "段落专用", "en" = "Paragraph only" }
+group = "exercise"
+
+[[commands]]
+name = "table_only"
+title = { "zh-Hans" = "表格专用", "en" = "Table only" }
+group = "exercise"
+
+[[commands]]
+name = "pdf_only"
+title = { "zh-Hans" = "导出 PDF", "en" = "Export PDF" }
+group = "exercise"
+
+[[commands]]
+name = "html_only"
+title = { "zh-Hans" = "导出 HTML", "en" = "Export HTML" }
+group = "exercise"
+
+[[commands]]
+name = "pdf_button"
+title = { "zh-Hans" = "导出PDF", "en" = "Export PDF" }
+group = "exercise"
+
+[[commands]]
+name = "table_button"
+title = { "zh-Hans" = "表格工具", "en" = "Table tools" }
+group = "exercise"
+
+[ui]
+menus = "ui/menus.json"
+toolbar = "ui/toolbar.json"
+"#,
+        );
+        // 菜单：无 when（恒可见）+ 5 条单谓词（selection 正/反、doc.has_kind 假、
+        // export.format 真/假）。order 升序 = 期望可见顺序的数据来源。
+        fixture.write(
+            "whenctx/ui/menus.json",
+            r#"{ "schema": "matia.ui/1", "menus": [
+  { "id": "plugin.com.example.whenctx.menu.always", "title": { "zh-Hans": "始终可见", "en": "Always" }, "command": "plugin.com.example.whenctx.always", "slot": "tools", "order": 0 },
+  { "id": "plugin.com.example.whenctx.menu.heading", "title": { "zh-Hans": "标题专用", "en": "Heading only" }, "command": "plugin.com.example.whenctx.heading_only", "slot": "tools", "order": 10, "when": "selection.kind == \"Heading\"" },
+  { "id": "plugin.com.example.whenctx.menu.paragraph", "title": { "zh-Hans": "段落专用", "en": "Paragraph only" }, "command": "plugin.com.example.whenctx.paragraph_only", "slot": "tools", "order": 20, "when": "selection.kind == \"Paragraph\"" },
+  { "id": "plugin.com.example.whenctx.menu.table", "title": { "zh-Hans": "表格专用", "en": "Table only" }, "command": "plugin.com.example.whenctx.table_only", "slot": "tools", "order": 30, "when": "doc.has_kind(\"Table\")" },
+  { "id": "plugin.com.example.whenctx.menu.pdf", "title": { "zh-Hans": "导出 PDF", "en": "Export PDF" }, "command": "plugin.com.example.whenctx.pdf_only", "slot": "tools", "order": 40, "when": "export.format == \"pdf\"" },
+  { "id": "plugin.com.example.whenctx.menu.html", "title": { "zh-Hans": "导出 HTML", "en": "Export HTML" }, "command": "plugin.com.example.whenctx.html_only", "slot": "tools", "order": 50, "when": "export.format == \"html\"" }
+] }"#,
+        );
+        // 工具栏：一条 when 恒真（可用）+ 一条 when 恒假（灰显占位，§4.3 不隐藏）。
+        fixture.write(
+            "whenctx/ui/toolbar.json",
+            r#"{ "schema": "matia.ui/1", "toolbar": [
+  { "id": "plugin.com.example.whenctx.toolbar.pdf", "title": { "zh-Hans": "导出PDF", "en": "Export PDF" }, "command": "plugin.com.example.whenctx.pdf_button", "icon": "export", "order": 0, "when": "export.format == \"pdf\"" },
+  { "id": "plugin.com.example.whenctx.toolbar.table", "title": { "zh-Hans": "表格工具", "en": "Table tools" }, "command": "plugin.com.example.whenctx.table_button", "icon": "table", "order": 10, "when": "doc.has_kind(\"Table\")" }
+] }"#,
+        );
+        let Some((mut app, ctx, mut painter)) = open_sample_at(Some(fixture.root())) else {
+            return;
+        };
+        let conf = test_conf_path("plugin-when-ctx");
+        reset_ui(&mut app, &conf);
+
+        /// 当前可见菜单项的 (label, command) 序列（内容等式用）。
+        fn visible_menu(app: &MatiaApp) -> Vec<(String, String)> {
+            app.plugin_menu_entries()
+                .iter()
+                .map(|entry| (entry.label.clone(), entry.command.clone()))
+                .collect()
+        }
+        let command = |name: &str| format!("plugin.{plugin_id}.{name}");
+
+        // ① 初始上下文：插入点在首块（a10 首块 = `Heading`）→ selection 谓词放行"标题专用"；
+        //    文档里没有 Table、导出目标 = pdf → 隐藏"表格专用"与"导出 HTML"。
+        //    判据是**条目内容等式**（label + 命令 id 逐条相等），不是只数条数。
+        assert_eq!(
+            visible_menu(&app),
+            vec![
+                ("始终可见".to_string(), command("always")),
+                ("标题专用".to_string(), command("heading_only")),
+                ("导出 PDF".to_string(), command("pdf_only")),
+            ],
+            "初始上下文下可见菜单项 = 无 when 项 + selection=Heading + export=pdf（order 升序）"
+        );
+
+        // 工具栏口径（§4.3）：`when=false` **不消失**（占位），只把 `when_satisfied` 置 false
+        // （渲染层据此 `add_enabled(false)` 灰显 + 禁用态 tooltip）。判据是内容等式。
+        let toolbar = |app: &MatiaApp| -> Vec<(String, bool)> {
+            app.plugin_toolbar_entries()
+                .iter()
+                .map(|entry| (entry.label.clone(), entry.when_satisfied))
+                .collect()
+        };
+        assert_eq!(
+            toolbar(&app),
+            vec![
+                ("导出PDF".to_string(), true),
+                ("表格工具".to_string(), false),
+            ],
+            "工具栏 when 求值：export=pdf 可用、doc.has_kind(Table) 灰显（不隐藏，§4.3）"
+        );
+
+        // ② 切换上下文：走真实画布事件链——点画布拿键盘焦点，再 Ctrl/Cmd+End 把插入点移到
+        //    文档末尾（末块 = `Paragraph`）。上下文不是测试直接塞的常量。
+        run_frame(&ctx, &mut app, &mut painter, Vec::new());
+        let pos = egui::pos2(640.0, 400.0);
+        for pressed in [true, false] {
+            run_frame(
+                &ctx,
+                &mut app,
+                &mut painter,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        run_frame(
+            &ctx,
+            &mut app,
+            &mut painter,
+            vec![key_event(egui::Key::End, egui::Modifiers::COMMAND)],
+        );
+
+        // ③ 切换后：光标所在块变 `Paragraph` → "标题专用"消失、"段落专用"出现；其它上下文位
+        //    （doc.has_kind / export.format）没变 → 那两条维持原结果。判据仍是内容等式。
+        assert_eq!(
+            visible_menu(&app),
+            vec![
+                ("始终可见".to_string(), command("always")),
+                ("段落专用".to_string(), command("paragraph_only")),
+                ("导出 PDF".to_string(), command("pdf_only")),
+            ],
+            "光标移到 Paragraph 后可见菜单项必须变化（同一份 when / 不同上下文）"
+        );
+
+        // ④ 工具栏在这两次上下文切换里不变（两个 when 的真值来源都没被这次切换改动）：
+        //    内容相等证明工具栏求值不是被菜单路径顺带改写的。
+        assert_eq!(
+            toolbar(&app),
+            vec![
+                ("导出PDF".to_string(), true),
+                ("表格工具".to_string(), false),
+            ],
+            "工具栏按钮的 when 结果不得随 selection 上下文变化（真值来源不同）"
+        );
+
+        // ⑤ 性能：菜单行数据每帧构造（菜单开着时），批量实测后打印（不设阈值断言，避免机器
+        //    噪声假红；`when` 存在时每次调用只扫描一次文档树）。
+        let rounds = 200u32;
+        let started = std::time::Instant::now();
+        for _ in 0..rounds {
+            assert_eq!(
+                app.plugin_menu_entries().len(),
+                3,
+                "批量求值期间可见菜单项数必须稳定为 3"
+            );
+        }
+        println!(
+            "插件菜单 when 过滤耗时：{:?}/次（a10 样张 {} 节点、3 条可见/6 条描述符）",
+            started.elapsed() / rounds,
+            app.engine().doc().tree.nodes.len()
+        );
+        // 上下文装配单独计时：它只在"启用插件里真出现 when"时才发生，复杂度 O(文档节点数)。
+        let started = std::time::Instant::now();
+        for _ in 0..rounds {
+            let context = app.plugin_when_context();
+            assert!(
+                !context.doc_kinds.is_empty(),
+                "a10 样张的上下文装配必须产出非空 kind 集"
+            );
+        }
+        println!(
+            "when 上下文装配耗时：{:?}/次（a10 样张 {} 节点）",
+            started.elapsed() / rounds,
+            app.engine().doc().tree.nodes.len()
+        );
         let _ = std::fs::remove_file(&conf);
     }
 }
