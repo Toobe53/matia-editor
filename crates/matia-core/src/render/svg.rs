@@ -47,6 +47,7 @@ pub fn page_to_svg_with(
     }
     push_page_images(&mut out, res, page);
     push_page_rules(&mut out, res, page);
+    push_page_furniture(&mut out, res, page, font, cache);
     out.push_str("</svg>\n");
     out
 }
@@ -121,8 +122,44 @@ fn page_body(
     }
     push_page_images(&mut out, res, page);
     push_page_rules(&mut out, res, page);
+    push_page_furniture(&mut out, res, page, font, cache);
     let _ = h;
     out
+}
+
+/// 一页的 `PageItem::Furniture` → `<g class="furniture">` 里的字形路径（TD-16 / T-077）。
+///
+/// 页眉页脚与正文**同一套字形绘制路径**：轮廓来自共享 `cache`，落点经
+/// [`crate::layout::page_point`]（H3；负 y / 超版心不做裁剪——页眉页脚本来就在版心外）。
+/// 它不参与块分组/动效：页眉页脚不是正文流，所以只给一个静态 `<g>`，不带 `data-block`
+/// 之外的隐喻（两个保留 `BlockId` 见 `layout::FURNITURE_HEADER_ID/FOOTER_ID`）。
+fn push_page_furniture(
+    out: &mut String,
+    res: &LayoutResult,
+    page: &Page,
+    font: &FontRef<'_>,
+    cache: &mut GlyphPathCache,
+) {
+    for item in &page.items {
+        let PageItem::Furniture(block) = item else {
+            continue;
+        };
+        let _ = writeln!(out, "<g class=\"furniture\" data-block=\"{}\">", block.id.0);
+        for line in &block.lines {
+            for g in &line.glyphs {
+                let d = cache.svg_d(font, g.gid, g.size);
+                if d.is_empty() {
+                    continue;
+                }
+                let (x, y) = crate::layout::page_point(res, g.x, line.baseline);
+                let _ = writeln!(
+                    out,
+                    "<path transform=\"translate({x:.3} {y:.3}) scale(1 -1)\" d=\"{d}\"/>"
+                );
+            }
+        }
+        out.push_str("</g>\n");
+    }
 }
 
 /// 一页的 `PageItem::Image` → `<image>`（T-075 图像通道 v1）。

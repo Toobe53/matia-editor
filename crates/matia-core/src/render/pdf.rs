@@ -487,6 +487,72 @@ fn rule_content_stream(res: &LayoutResult, page: &Page, page_height: f64) -> Str
 }
 
 // ---------------------------------------------------------------------------
+// 页眉页脚通道（TD-16 / T-077）
+// ---------------------------------------------------------------------------
+
+/// 一页的 `PageItem::Furniture` 字形 → **未压缩**的 PDF 内容流（TD-16）。
+///
+/// 页眉页脚画成**字形轮廓填充**（与 Type3 `/CharProcs` 同一份 `glyph_path` →
+/// `to_glyph_space` → `to_pdf_ops` 管线），不写 `BT/Tf/TJ` 文本对象：
+///
+/// - **不进正文文本层**（规格 §2）：`to_pdf_text` 只走 `Page.blocks`，且这里没有
+///   `ToUnicode` 映射，所以 `pdftotext` 抽不到页眉页脚——它们不是正文；
+/// - **与正文同一字形几何**：轮廓坐标先按 (gid, 字号) 归一化到字形空间（1/1000 em），
+///   页内容流用 `cm [S 0 0 S x y]`（`S = 字号pt/1000`）放回字号，再经
+///   [`crate::layout::page_point`]（L1→L2）与 [`to_pdf_space`]（L2→PDF，全文件唯一翻 y 处）
+///   定位——H3 的同一套纪律，页眉页脚的**负 y / 超版心**坐标不做任何裁剪；
+/// - 单独一条内容流（`/Contents` 数组尾部）与 Rule/Image 同一模式：`Page.items` 为空
+///   时调用方不建这条流，页对象字节与改前逐字节相同（I2 黄金判据）。
+///
+/// 几何（与 SVG/HTML/光栅器同口径）：每行基线 = `line.baseline`，字号 = `g.size`
+/// （页眉页脚恒 9pt）；同一 (gid, 字号) 的轮廓在本函数内只算一次。
+fn furniture_content_stream(
+    res: &LayoutResult,
+    page: &Page,
+    font: &FontRef<'_>,
+    page_height: f64,
+) -> String {
+    let mut c = String::new();
+    // (gid, 字号) → 字形空间路径算子串（与 Type3 `/CharProcs` 同一个去重键与同一套换算）
+    let mut paths: BTreeMap<(u32, i32), String> = BTreeMap::new();
+    for item in &page.items {
+        let PageItem::Furniture(block) = item else {
+            continue;
+        };
+        for line in &block.lines {
+            for g in &line.glyphs {
+                let key = (g.gid.to_u32(), g.size.milli());
+                let path = paths.entry(key).or_insert_with(|| {
+                    let cmds = crate::outline::glyph_path(font, g.gid, g.size);
+                    if cmds.is_empty() {
+                        return String::new();
+                    }
+                    let scaled = to_glyph_space(&cmds, key.1);
+                    let mut ops = String::new();
+                    to_pdf_ops(&scaled, Length::ZERO, Length::ZERO, &mut ops);
+                    squash_zeros(&ops)
+                });
+                if path.is_empty() {
+                    continue;
+                }
+                // L1（版心左上、y 向下）→ L2（纸张左上、y 向下）→ PDF（左下、y 向上）。
+                let (x_pt, y_down) = crate::layout::page_point(res, g.x, line.baseline);
+                let (_, y_pdf) = to_pdf_space(x_pt, y_down, page_height);
+                // 字形空间 1 单位 = 1/1000 em → 用户空间 pt 的缩放 = 字号pt / 1000。
+                let scale = g.size.to_pt_f64() / 1000.0;
+                let _ = write!(
+                    c,
+                    "q 0 g {scale:.6} 0 0 {scale:.6} {x_pt:.3} {y_pdf:.3} cm "
+                );
+                c.push_str(path);
+                c.push_str(" f Q\n");
+            }
+        }
+    }
+    c
+}
+
+// ---------------------------------------------------------------------------
 // 图像通道（T-075 / R-11 渲染通道 v1）
 // ---------------------------------------------------------------------------
 
@@ -619,15 +685,23 @@ fn page_xobject_clause(used: &[usize], obj_nos: &[usize]) -> String {
 
 /// `/Contents` 子句：无附加流时保持单值引用（与改前逐字节相同）；
 /// 有规则/图时写成数组（渲染顺序 = 数组顺序：正文 → 规则 → 图）。
-fn contents_clause(content_no: usize, rule_no: Option<usize>, image_no: Option<usize>) -> String {
-    match (rule_no, image_no) {
-        (None, None) => format!("/Contents {content_no} 0 R"),
-        (rule, image) => {
+fn contents_clause(
+    content_no: usize,
+    rule_no: Option<usize>,
+    image_no: Option<usize>,
+    furniture_no: Option<usize>,
+) -> String {
+    match (rule_no, image_no, furniture_no) {
+        (None, None, None) => format!("/Contents {content_no} 0 R"),
+        (rule, image, furniture) => {
             let mut refs = format!("{content_no} 0 R");
             if let Some(no) = rule {
                 let _ = write!(refs, " {no} 0 R");
             }
             if let Some(no) = image {
+                let _ = write!(refs, " {no} 0 R");
+            }
+            if let Some(no) = furniture {
                 let _ = write!(refs, " {no} 0 R");
             }
             format!("/Contents [{refs}]")
@@ -826,6 +900,14 @@ fn layout_to_pdf_type0(
         .map(|i| image_content_stream(res, i, h, &channel))
         .collect();
 
+    // ---- 4d) 页眉页脚通道（TD-16）：有 Furniture 的页才建一条未压缩内容流，
+    //          几何 = 字形轮廓填充（不进文本层）；无页眉页脚的文档这条流为空。
+    let furniture_streams: Vec<String> = res
+        .pages
+        .iter()
+        .map(|page| furniture_content_stream(res, page, font, h))
+        .collect();
+
     // ---- 5) 宽度表：`/DW` 取众数，`/W` 只列与众数不同的 CID ----
     let mut hist: BTreeMap<i32, usize> = BTreeMap::new();
     for wv in width_of_cid.values() {
@@ -868,6 +950,19 @@ fn layout_to_pdf_type0(
 
     // 图片段流：与规则流同款（未压缩、有图才建）。`None` → 页对象保持单值 `/Contents`。
     let image_nos: Vec<Option<usize>> = image_streams
+        .iter()
+        .map(|c| {
+            if c.is_empty() {
+                None
+            } else {
+                Some(objs.stream(b"", c.as_bytes()))
+            }
+        })
+        .collect();
+
+    // 页眉页脚流：与规则/图片段流同款（未压缩、有 Furniture 才建）。
+    // `None` → 页对象保持原来的 `/Contents` 写法，无页眉页脚文档字节不变。
+    let furniture_nos: Vec<Option<usize>> = furniture_streams
         .iter()
         .map(|c| {
             if c.is_empty() {
@@ -947,7 +1042,8 @@ fn layout_to_pdf_type0(
         // 线因此压在正文之上）；T-075 起有图的页再追加图片段流。三者都没有时
         // 保持单值引用（字节与改前逐字节相同）。
         let image_no = image_nos.get(pi).copied().flatten();
-        let contents = contents_clause(*content_no, *rule_no, image_no);
+        let furniture_no = furniture_nos.get(pi).copied().flatten();
+        let contents = contents_clause(*content_no, *rule_no, image_no, furniture_no);
         // 页资源字典：没有图的页保持改前的 `/Resources << /Font << … >> >>` 字节。
         let xobjects = page_xobject_clause(
             channel.pages.get(pi).map(Vec::as_slice).unwrap_or(&[]),
@@ -1216,6 +1312,14 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Len
         .map(|i| image_content_stream(res, i, h, &channel))
         .collect();
 
+    // ---- 4d) 页眉页脚通道（TD-16）：有 Furniture 的页才建一条未压缩内容流，
+    //          几何 = 字形轮廓填充（不进文本层）；无页眉页脚的文档这条流为空。
+    let furniture_streams: Vec<String> = res
+        .pages
+        .iter()
+        .map(|page| furniture_content_stream(res, page, font, h))
+        .collect();
+
     // ---- 5) 组装对象表 ----
     let n = streams.len();
     let mut objs = ObjTable::new();
@@ -1243,6 +1347,19 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Len
 
     // 图片段流：有图才建（与 Type0 同款，未压缩）。
     let image_nos: Vec<Option<usize>> = image_streams
+        .iter()
+        .map(|c| {
+            if c.is_empty() {
+                None
+            } else {
+                Some(objs.stream(b"", c.as_bytes()))
+            }
+        })
+        .collect();
+
+    // 页眉页脚流：与规则/图片段流同款（未压缩、有 Furniture 才建）。
+    // `None` → 页对象保持原来的 `/Contents` 写法，无页眉页脚文档字节不变。
+    let furniture_nos: Vec<Option<usize>> = furniture_streams
         .iter()
         .map(|c| {
             if c.is_empty() {
@@ -1351,7 +1468,8 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Len
         // `/BleedBox` 同 Type0：`ExportOpts.bleed = Some(x)` 时才写（R-07）。
         // `/Contents`：有 Rule/图时写数组（正文流之后接规则流、图片段流），否则单值引用。
         let image_no = image_nos.get(pi).copied().flatten();
-        let contents = contents_clause(*content_no, *rule_no, image_no);
+        let furniture_no = furniture_nos.get(pi).copied().flatten();
+        let contents = contents_clause(*content_no, *rule_no, image_no, furniture_no);
         let xobjects = page_xobject_clause(
             channel.pages.get(pi).map(Vec::as_slice).unwrap_or(&[]),
             &image_obj_nos,
