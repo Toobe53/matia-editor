@@ -174,6 +174,18 @@ pub struct PluginCommand {
 }
 
 impl PluginCommand {
+    /// 命令级 `when` 的求值入口（R-28 收口，plugin-ui-extension §4.3 括号语义）。
+    ///
+    /// 复用唯一实现 [`when_visible`]（= [`parse_when`] + [`eval_when`]，没有第二套解析/
+    /// 求值）：`when` 为 `None` → 恒 `true`（负控制）；求值上下文由宿主构造后传入，
+    /// 本方法不访问文档、不做 IO、不执行代码。
+    ///
+    /// 命令菜单项/工具栏按钮各有自己的 `when`；这里是**命令自身**的可用性
+    /// （`plugin-spec.md` §8.1），命令面板候选按它过滤（§4.3：不满足 → **隐藏**）。
+    pub fn when_satisfied(&self, ctx: &WhenContext<'_>) -> bool {
+        when_visible(self.when.as_deref(), ctx)
+    }
+
     /// 按 locale 回落取标题：`locale → 语言主标签 → en → "*" → id`（§8.1）。
     ///
     /// 永不落空：最后一级回落到命令 ID，保证 UI 永远有可显示文本。
@@ -260,6 +272,21 @@ impl PluginCommandTable {
     /// 表是否为空。
     pub fn is_empty(&self) -> bool {
         self.commands.is_empty()
+    }
+
+    /// 按当前上下文过滤命令表（R-28 收口）：只返回 `when` 求值为 `true` 的命令，
+    /// 顺序不变（= 注册顺序）。
+    ///
+    /// 语义（plugin-ui-extension §4.3）：命令级 `when=false` **隐藏**（不出现在返回值里，
+    /// 因此命令面板/快捷键都不可达），而不是灰显。无 `when` 的命令**恒在**（负控制）。
+    /// 每条命令走 [`PluginCommand::when_satisfied`]（同一个 [`when_visible`] 实现）；
+    /// 上下文由宿主构造——菜单、工具栏、命令面板必须传**同一份** [`WhenContext`]，
+    /// 否则同一条 `when` 在不同 UI 落点会得到不同结果。
+    pub fn visible_commands(&self, ctx: &WhenContext<'_>) -> Vec<&PluginCommand> {
+        self.commands
+            .iter()
+            .filter(|command| command.when_satisfied(ctx))
+            .collect()
     }
 
     /// 按 locale 回落取某条命令的标题；命令不存在返回 `None`。

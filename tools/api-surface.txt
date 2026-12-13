@@ -530,6 +530,8 @@ matia-presenter/plugin_cmds.rs	register_all	非契约
 matia-presenter/plugin_cmds.rs	remove_plugin	非契约
 matia-presenter/plugin_cmds.rs	title_for	非契约
 matia-presenter/plugin_cmds.rs	titles	非契约
+matia-presenter/plugin_cmds.rs	visible_commands	非契约
+matia-presenter/plugin_cmds.rs	when_satisfied	非契约
 matia-presenter/plugin_cmds.rs	when_visible	非契约
 matia-presenter/plugin_desc.rs	command_id	非契约
 matia-presenter/ui_desc.rs	as_str	非契约

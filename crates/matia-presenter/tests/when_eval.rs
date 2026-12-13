@@ -279,3 +279,120 @@ fn test_plugin_when_empty_always_true() {
         "解析失败的 when 必须按求值失败处理（false），不得 panic 或当恒可见"
     );
 }
+
+/// 命令表级 `when` 求值（R-28 收口）：`PluginCommandTable::visible_commands` 按上下文
+/// 过滤命令、`PluginCommand::when_satisfied` 逐条求值；判据一律是**命令 id 内容等式**。
+///
+/// 语义按 plugin-ui-extension §4.3 的括号写法：**命令级 `when=false` → 隐藏**
+/// （不出现在 `visible_commands` 里，因此命令面板/快捷键都不可达）。
+/// 负控制：**无 `when` 的命令在任何上下文下恒在**（不是"恰好都为真"）。
+#[test]
+fn test_plugin_command_table_when_evaluation() {
+    use matia_presenter::plugin_cmds::PluginCommandTable;
+    use matia_presenter::plugin_desc::PluginCommandDecl;
+    use std::collections::BTreeMap;
+
+    /// 一条 `[[commands]]` 夹具（`when` = 原文；`None` = 无条件）。
+    fn decl(name: &str, title: &str, when: Option<&str>) -> PluginCommandDecl {
+        PluginCommandDecl {
+            plugin_id: "com.example.when_cmd".to_string(),
+            name: name.to_string(),
+            title: BTreeMap::from([("zh-Hans".to_string(), title.to_string())]),
+            group: None,
+            icon: None,
+            shortcut: None,
+            when: when.map(str::to_string),
+        }
+    }
+
+    let mut table = PluginCommandTable::new();
+    for declaration in [
+        decl("always", "始终可见", None),
+        decl(
+            "heading_only",
+            "标题专用",
+            Some("selection.kind == \"Heading\""),
+        ),
+        decl("table_only", "表格专用", Some("doc.has_kind(\"Table\")")),
+        decl("pdf_only", "导出 PDF", Some("export.format == \"pdf\"")),
+    ] {
+        table
+            .register(&declaration)
+            .expect("夹具命令必须能注册（ID 形状与 when 语法均合法）");
+    }
+    let id = |name: &str| format!("plugin.com.example.when_cmd.{name}");
+    let visible_ids = |ctx: &WhenContext<'_>| -> Vec<String> {
+        table
+            .visible_commands(ctx)
+            .iter()
+            .map(|command| command.id.clone())
+            .collect()
+    };
+    let command = |name: &str| -> &matia_presenter::plugin_cmds::PluginCommand {
+        table.get(&id(name)).expect("夹具命令已注册")
+    };
+
+    // 上下文 A：光标在 Heading、文档无 Table、导出目标 = pdf。
+    let kinds_a: &[&str] = &["Document", "Heading", "Paragraph"];
+    let ctx_a = WhenContext {
+        selection_kind: Some("Heading"),
+        doc_kinds: kinds_a,
+        export_format: Some("pdf"),
+    };
+    assert_eq!(
+        visible_ids(&ctx_a),
+        vec![id("always"), id("heading_only"), id("pdf_only")],
+        "上下文 A：无 when 恒在；selection=Heading 放行、doc.has_kind(Table) 隐藏、export=pdf 放行"
+    );
+
+    // 上下文 B：光标在 Paragraph、文档含 Table、导出目标 = html（三条谓词整体翻面）。
+    let kinds_b: &[&str] = &["Document", "Paragraph", "Table"];
+    let ctx_b = WhenContext {
+        selection_kind: Some("Paragraph"),
+        doc_kinds: kinds_b,
+        export_format: Some("html"),
+    };
+    assert_eq!(
+        visible_ids(&ctx_b),
+        vec![id("always"), id("table_only")],
+        "上下文 B：同一命令表的可见集必须整体变化（heading/pdf 隐藏、table 出现）"
+    );
+
+    // 逐条求值入口内容等式：三种单谓词 × 两个上下文，无 when 恒 true。
+    for (name, expected) in [
+        ("always", [true, true]),
+        ("heading_only", [true, false]),
+        ("table_only", [false, true]),
+        ("pdf_only", [true, false]),
+    ] {
+        assert_eq!(
+            [
+                command(name).when_satisfied(&ctx_a),
+                command(name).when_satisfied(&ctx_b)
+            ],
+            expected,
+            "命令 `{name}` 的 when 在上下文 A/B 下必须等于 {expected:?}"
+        );
+    }
+
+    // 负控制：无 `when` 的命令在**任何**上下文（含全缺上下文）都恒在。
+    for ctx in [WhenContext::default(), ctx_a, ctx_b] {
+        assert!(
+            command("always").when_satisfied(&ctx),
+            "无 when 的插件命令在任何上下文下都必须恒可见（§2.2）"
+        );
+    }
+    // 全缺上下文（Default）：三种谓词都取不到真值来源 → 恒假；无 when 仍恒真。
+    assert_eq!(
+        visible_ids(&WhenContext::default()),
+        vec![id("always")],
+        "全缺上下文下只剩无 when 的命令（三种谓词按 §2.2 求值为 false）"
+    );
+
+    // 空表：任何上下文都没有可执行命令（不 panic、不回落成内置命令）。
+    let empty = PluginCommandTable::new();
+    assert!(
+        empty.visible_commands(&ctx_a).is_empty(),
+        "空命令表不得凭空产生命令"
+    );
+}
