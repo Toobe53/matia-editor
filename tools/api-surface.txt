@@ -354,6 +354,8 @@ matia-desktop/app.rs	dispatch_activity	非契约
 matia-desktop/app.rs	execute_palette_selected	非契约
 matia-desktop/app.rs	open_command_palette	非契约
 matia-desktop/app.rs	regions_visible	非契约
+matia-desktop/app.rs	maybe_autosave	非契约
+matia-desktop/app.rs	recover_journal	非契约
 matia-desktop/edit_view.rs	canvas_to_screen	非契约
 matia-desktop/edit_view.rs	draw_caret	非契约
 matia-desktop/edit_view.rs	next_blink_wait_ms	非契约
@@ -406,6 +408,11 @@ matia-desktop/engine.rs	setup	非契约
 matia-desktop/engine.rs	set_headers	非契约
 matia-desktop/engine.rs	status_text	非契约
 matia-desktop/engine.rs	set_tree	非契约
+matia-desktop/engine.rs	journal_path	非契约
+matia-desktop/engine.rs	write_journal	非契约
+matia-desktop/engine.rs	journal_state	非契约
+matia-desktop/engine.rs	recover_journal	非契约
+matia-desktop/engine.rs	discard_journal	非契约
 matia-desktop/headless.rs	frames	非契约
 matia-desktop/headless.rs	new	非契约
 matia-desktop/headless.rs	paint	非契约

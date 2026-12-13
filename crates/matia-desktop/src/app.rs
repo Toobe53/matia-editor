@@ -31,7 +31,8 @@
 //!
 //! 状态机与过滤在 `crate::palette`（纯逻辑），本模块负责快捷键（`handle_shortcuts`）、
 //! 顶部居中浮层绘制（`command_palette`）与执行（`execute_palette_selected`）。
-//! 已实现命令（`file.open` / `file.export.pdf`）真的执行；230 条占位命令**不静默失败**：
+//! 已实现命令（`file.open` / `file.export.pdf` / `file.save` / `file.save_as`）真的执行；
+//! 230 条占位命令**不静默失败**：
 //! 面板关闭 + 状态栏"未实现（占位命令）"。
 //!
 //! # 与窗口的关系
@@ -117,7 +118,7 @@ use matia_presenter::ui_desc::ThemeContribution;
 
 use crate::edit_view::{next_blink_wait_ms, CanvasMap};
 use crate::editor::{draw_edit_overlay, Editor, InputInfo};
-use crate::engine::{length_from_pt, ShellEngine};
+use crate::engine::{length_from_pt, JournalState, ShellEngine};
 use crate::palette::{
     self, CommandAction, CommandPalette, NOT_IMPLEMENTED_NOTICE, PLUGIN_RUNTIME_UNAVAILABLE_NOTICE,
 };
@@ -427,6 +428,17 @@ pub(crate) struct MatiaApp {
     /// 另存为对话框里的路径（`Some` = 对话框显示中；无 rfd 依赖，最小实现见
     /// [`MatiaApp::save_window`]）。
     save_dialog: Option<String>,
+    /// 崩溃恢复（R-50②）：启动/打开文档时发现 journal 比原文件新 → `Some(journal 路径)`，
+    /// 画恢复对话框；用户选「恢复」或「丢弃」后清空。`None` = 没有待处理恢复。
+    pending_recovery: Option<std::path::PathBuf>,
+    /// 自动保存（R-50①）计时起点 = **第一次未保存编辑**的时刻。
+    ///
+    /// 只在无计时时置位（连续打字不重置，否则永远到不了 30s）；保存成功/失败重试时更新。
+    /// `None` = 当前没有在计时的未保存编辑。
+    autosave_armed_at: Option<std::time::Instant>,
+    /// 崩溃恢复 journal 的写开关（R-50②）：生产默认开；无头测试夹具默认关
+    /// （不在仓库样张目录留下隐藏文件），journal 用例显式打开。
+    journal_enabled: bool,
     /// 最近一次实际发到窗口的标题（变了才发 `ViewportCommand::Title`，不每帧发命令）
     last_window_title: Option<String>,
     /// 六个区域本轮是否都处理到了（折叠态也算"处理"；可见性见 `regions_visible`）
@@ -518,6 +530,9 @@ impl MatiaApp {
             note: None,
             dirty: false,
             save_dialog: None,
+            pending_recovery: None,
+            autosave_armed_at: None,
+            journal_enabled: true,
             last_window_title: None,
             regions_drawn: [false; 6],
             theme: Theme::for_kind(ui_config.theme),
@@ -536,6 +551,8 @@ impl MatiaApp {
         };
         app.reset_edit_state();
         app.restore_startup_state();
+        // R-50②：启动时检测崩溃恢复 journal（只读；坏 journal 只进状态栏，不阻塞启动）。
+        app.detect_journal();
         if let Some(error) = headers_error {
             let note = format!("页眉页脚启用失败：{error}");
             app.note = match app.note.take() {
@@ -883,6 +900,8 @@ impl MatiaApp {
         match self.engine.save_to(path) {
             Ok(report) => {
                 self.dirty = false;
+                // R-50①：手动保存也算"已落盘"，自动保存计时器作废（下次编辑重新计时）。
+                self.autosave_armed_at = None;
                 let mut note = format!(
                     "已保存 {}（{} 条 / {} 字节）",
                     path.display(),
@@ -900,6 +919,162 @@ impl MatiaApp {
                 self.note = Some(e.clone());
                 Err(e)
             }
+        }
+    }
+
+    /// 自动保存间隔（R-50①：外部审查要求 30s 级；测试用 `maybe_autosave(fake_now)` 注入）。
+    pub(crate) const AUTOSAVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// **自动保存（R-50①）**：距第一次未保存编辑 ≥ [`Self::AUTOSAVE_INTERVAL`] 且仍脏
+    /// → 原子写回当前文档路径。
+    ///
+    /// 返回 `true` = 本次真的保存成功（脏状态清、状态栏 `已自动保存 …`）；
+    /// `false` = 未到点 / 不脏 / 文档没有可写路径 / 写失败。
+    ///
+    /// 失败语义（任务卡）：**脏状态保留**（改动还在内存）+ 状态栏点名失败原因；
+    /// 计时器重臂，30s 后重试——不静默放弃。`now` 是注入时钟：窗口路径每帧传
+    /// `Instant::now()`，测试传构造出来的时刻，不需要真的等 30s。
+    pub(crate) fn maybe_autosave(&mut self, now: std::time::Instant) -> bool {
+        let Some(armed) = self.autosave_armed_at else {
+            return false;
+        };
+        if !self.is_dirty() {
+            // 脏状态已被别的路径清掉（手动保存/丢弃）：计时器没有意义。
+            self.autosave_armed_at = None;
+            return false;
+        }
+        if now.saturating_duration_since(armed) < Self::AUTOSAVE_INTERVAL {
+            return false;
+        }
+        let path = self.engine.doc_path().to_string();
+        if path.is_empty() || path.starts_with("mem://") {
+            // 内存文档没有保存落点：明确提示一次，等"另存为"之后重新计时。
+            self.autosave_armed_at = None;
+            self.note = Some("自动保存跳过：当前文档没有可写路径（另存为之后启用）".to_string());
+            return false;
+        }
+        match self.engine.save_to(std::path::Path::new(&path)) {
+            Ok(report) => {
+                self.dirty = false;
+                self.autosave_armed_at = None;
+                let mut note = format!(
+                    "已自动保存 {}（{} 条 / {} 字节）",
+                    path, report.entries, report.bytes
+                );
+                for diagnostic in &report.diagnostics {
+                    note.push_str("；警告：");
+                    note.push_str(diagnostic);
+                }
+                self.note = Some(note);
+                true
+            }
+            Err(e) => {
+                // 写失败：脏状态保留；重臂 → 30s 后重试（状态栏明确，不静默）。
+                self.autosave_armed_at = Some(now);
+                self.note = Some(format!("自动保存失败：{e}（未保存改动仍在内存，稍后重试）"));
+                false
+            }
+        }
+    }
+
+    /// 每帧驱动自动保存。**只在真窗口路径**（`eframe::App::ui`）调用：无头 `draw` 路径
+    /// 不跑，测试用 [`MatiaApp::maybe_autosave`] 注入时钟——测试不会因跑得久意外写盘。
+    fn tick_autosave(&mut self) {
+        let _ = self.maybe_autosave(std::time::Instant::now());
+    }
+
+    /// 编辑成功后的崩溃防护（R-50②）：把未保存内容写进同目录 journal + 臂上自动保存计时。
+    ///
+    /// journal 写失败只进状态栏、**不清脏**：它只是崩溃防护，不影响用户继续编辑/手动保存。
+    fn journal_after_edit(&mut self) {
+        if self.journal_enabled {
+            if let Err(e) = self.engine.write_journal() {
+                self.note = Some(e);
+            }
+        }
+        if self.autosave_armed_at.is_none() {
+            self.autosave_armed_at = Some(std::time::Instant::now());
+        }
+    }
+
+    /// 检测崩溃恢复 journal（启动 / 打开另一个文档时调用；只读，不阻塞启动）。
+    ///
+    /// - 可恢复 → `pending_recovery` + 状态栏提示 + 恢复对话框；
+    /// - 陈旧（内容与当前树一致 / 比原文件旧）→ 安全清理 + 状态栏说明；
+    /// - 损坏 → **明确忽略 + 诊断，原文件与 journal 都不动**（留给人工排查）。
+    fn detect_journal(&mut self) {
+        if !self.journal_enabled {
+            return;
+        }
+        match self.engine.journal_state() {
+            JournalState::None => {}
+            JournalState::Recoverable { path } => {
+                self.pending_recovery = Some(path.clone());
+                self.append_note(format!(
+                    "检测到崩溃前的未保存修改（journal：{}）——可恢复或丢弃（原文件未改动）",
+                    path.display()
+                ));
+            }
+            JournalState::Stale { reason, .. } => {
+                let cleanup = self.engine.discard_journal();
+                let text = match cleanup {
+                    Ok(()) => format!("已忽略并清理陈旧崩溃恢复 journal：{reason}"),
+                    Err(e) => format!("已忽略陈旧崩溃恢复 journal：{reason}；清理失败：{e}"),
+                };
+                self.append_note(text);
+            }
+            JournalState::Corrupt { path, reason } => {
+                self.append_note(format!(
+                    "检测到损坏的崩溃恢复 journal {}：{reason}；已忽略，原文件未改动",
+                    path.display()
+                ));
+            }
+        }
+    }
+
+    /// 状态栏 note 追加一条（多条信息用 `；` 连接，不覆盖已有反馈）。
+    fn append_note(&mut self, text: String) {
+        self.note = Some(match self.note.take() {
+            Some(previous) if !previous.is_empty() => format!("{previous}；{text}"),
+            _ => text,
+        });
+    }
+
+    /// 应用崩溃恢复 journal（R-50②，用户点「恢复」/测试直接调）：
+    /// 换树 → 全量重排 → 重建编辑层 → 标记脏（保存后才写回原文件）。
+    ///
+    /// 恢复失败（journal 在检测后被删/损坏）返回 `Err`：**原文件不动**，journal 保留。
+    pub(crate) fn recover_journal(&mut self) -> Result<(), String> {
+        match self.engine.recover_journal() {
+            Ok(nodes) => {
+                self.pending_recovery = None;
+                self.reset_edit_state();
+                self.tex = None;
+                self.tex_key = (usize::MAX, 0, 0);
+                self.last_ink = 0;
+                // 恢复出来的内容是"未保存修改"：脏状态 + 窗口标题星号 + 自动保存计时。
+                self.dirty = true;
+                self.autosave_armed_at = None;
+                self.note = Some(format!(
+                    "已恢复崩溃前的未保存修改（{nodes} 个节点）；保存（Ctrl/Cmd+S）后写回原文件"
+                ));
+                Ok(())
+            }
+            Err(e) => {
+                self.note = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    /// 丢弃崩溃恢复 journal（用户点「丢弃」）：只删 journal，原文件不动。
+    fn discard_recovery(&mut self) {
+        match self.engine.discard_journal() {
+            Ok(()) => {
+                self.pending_recovery = None;
+                self.note = Some("已丢弃崩溃恢复 journal（原文件未改动）".to_string());
+            }
+            Err(e) => self.note = Some(e),
         }
     }
 
@@ -1398,7 +1573,7 @@ impl MatiaApp {
 
     /// 执行命令面板当前高亮项（窗口 / 无头 / 测试共用的唯一执行入口）。
     ///
-    /// 已实现命令（`file.open` / `file.export.pdf`）执行真实动作（`record_only_actions`
+    /// 已实现命令（open / export / save / save_as）执行真实动作（`record_only_actions`
     /// 时只记账）；占位命令**不执行**、关闭面板并给出 [`NOT_IMPLEMENTED_NOTICE`]；
     /// 插件命令**运行时未接入**（S-20）：同样关面板，但提示逐字是
     /// [`PLUGIN_RUNTIME_UNAVAILABLE_NOTICE`]，**不假装执行成功**。
@@ -1424,6 +1599,8 @@ impl MatiaApp {
         match action {
             CommandAction::OpenDocument => self.dispatch_open(),
             CommandAction::ExportPdf => self.dispatch_export(),
+            CommandAction::Save => self.dispatch_save(),
+            CommandAction::SaveAs => self.dispatch_save_as(),
             CommandAction::NotImplemented => {
                 self.note = Some(NOT_IMPLEMENTED_NOTICE.to_string());
             }
@@ -1542,10 +1719,14 @@ impl MatiaApp {
                 self.open_dialog = None;
                 // V-5：打开新文档 = 内存内容与磁盘一致，脏状态清零。
                 self.dirty = false;
+                self.autosave_armed_at = None;
                 self.note = Some(match headers_error {
                     Some(error) => format!("已打开 {path}；页眉页脚启用失败：{error}"),
                     None => format!("已打开 {path}"),
                 });
+                // R-50②：打开另一个文档也要检测它的崩溃恢复 journal。
+                self.pending_recovery = None;
+                self.detect_journal();
             }
             Err(e) => self.note = Some(e),
         }
@@ -1602,6 +1783,7 @@ impl MatiaApp {
         self.command_palette(ui);
         self.open_window(ui);
         self.save_window(ui);
+        self.recovery_window(ui);
         // V-5：脏状态变化 → 窗口标题（`*书名 - Matia`）同步；只在变化时发命令。
         self.sync_window_title(ui);
     }
@@ -2460,6 +2642,9 @@ impl MatiaApp {
         self.engine.set_tree(tree);
         // V-5 脏状态：文档内容确实变了（不管重排是否成功——树变了就是"未保存"）。
         self.dirty = true;
+        // R-50②：编辑后立刻把未保存内容写进 journal（原子写），在重排之前完成——
+        // 即使紧接着重排失败/进程崩掉，未保存内容也已经可恢复。
+        self.journal_after_edit();
         let reflow = match dirty {
             Some(dirty) => self.engine.relayout_dirty(&dirty),
             None => self.engine.relayout(),
@@ -2624,11 +2809,14 @@ impl MatiaApp {
                         ui.colored_label(tokens.fg_secondary, "没有匹配的命令");
                     }
                     for (index, cmd) in results.iter().enumerate() {
-                        // 只有已实现的 2 条内置命令不是灰色；占位命令与插件命令
-                        // 都还没有真实执行路径（插件命令的提示见 §S-20）。
+                        // 只有已实现的 4 条内置命令（open/export/save/save_as）不是灰色；
+                        // 占位命令与插件命令都还没有真实执行路径（插件命令的提示见 §S-20）。
                         let available = matches!(
                             cmd.action(),
-                            CommandAction::OpenDocument | CommandAction::ExportPdf
+                            CommandAction::OpenDocument
+                                | CommandAction::ExportPdf
+                                | CommandAction::Save
+                                | CommandAction::SaveAs
                         );
                         let color = if index == selected {
                             tokens.accent
@@ -2751,6 +2939,46 @@ impl MatiaApp {
         }
     }
 
+    /// 崩溃恢复对话框（R-50②）：**发现未保存修改时显式询问**，不自动覆盖、不静默丢弃。
+    ///
+    /// 「恢复」= 把 journal 的树换进内存并重排（原文件不动，保存后才写回）；
+    /// 「丢弃」= 只删 journal，原文件不动。恢复失败（journal 被删/损坏）只进状态栏。
+    fn recovery_window(&mut self, ui: &mut egui::Ui) {
+        let Some(journal) = self.pending_recovery.clone() else {
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        let mut choice: Option<bool> = None;
+        egui::Window::new("发现未保存的修改（崩溃恢复）")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(&ctx, |ui| {
+                ui.label(format!(
+                    "上次退出前有未保存的修改（journal：{}）。",
+                    journal.display()
+                ));
+                ui.label(
+                    "「恢复」把修改读回编辑器（原文件不动，保存后才写回）；「丢弃」只删日志。",
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("恢复未保存修改").clicked() {
+                        choice = Some(true);
+                    }
+                    if ui.button("丢弃").clicked() {
+                        choice = Some(false);
+                    }
+                });
+            });
+        match choice {
+            Some(true) => {
+                let _ = self.recover_journal();
+            }
+            Some(false) => self.discard_recovery(),
+            None => {}
+        }
+    }
+
     /// 把当前窗口标题（含 `*` 脏标记）同步到真实窗口；**只在变化时**发命令。
     ///
     /// 无头路径（测试/冒烟）里 `ViewportCommand` 只是被 egui 收下，无副作用；
@@ -2773,6 +3001,8 @@ impl MatiaApp {
 /// `#[deprecated]`，用它 `clippy -D warnings` 当场红。
 impl eframe::App for MatiaApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // R-50①：真窗口路径每帧驱动自动保存（无头 `draw` 路径不跑，测试用注入时钟）。
+        self.tick_autosave();
         self.draw(ui);
         let ctx = ui.ctx().clone();
         self.window_tick(&ctx);
@@ -2905,6 +3135,9 @@ mod tests {
         let engine = crate::open_document(&doc.to_string_lossy(), Some(&font.to_string_lossy()))
             .expect("A-10 样张必须能打开");
         let mut app = MatiaApp::new(engine, font.to_string_lossy().to_string());
+        // R-50②：本用例编辑的是**仓库样张**——崩溃恢复 journal 是文档同目录隐藏文件，
+        // 写进 bench/ 会污染仓库树并影响其它用例；此处关闭（journal 用例在临时目录里测）。
+        app.journal_enabled = false;
         let ctx = egui::Context::default();
         MatiaApp::install_context(&ctx, app.engine().font_bytes());
         let mut painter = crate::headless::FramePainter::new();
@@ -3063,6 +3296,10 @@ mod tests {
         app.theme = Theme::for_kind(app.ui_config.theme);
         app.applied_theme = None;
         app.ui_conf_path = None;
+        // R-50②：无头夹具默认不写崩溃恢复 journal（不在仓库样张目录留隐藏文件）；
+        // 测 journal 的用例显式打开并断言文件内容/时间线。
+        app.journal_enabled = false;
+        app.pending_recovery = None;
         let ctx = egui::Context::default();
         MatiaApp::install_context(&ctx, app.engine().font_bytes());
         let painter = crate::headless::FramePainter::new();
@@ -3097,6 +3334,8 @@ mod tests {
         app.dispatch = DispatchCounts::default();
         app.palette.close();
         app.record_only_actions = true;
+        app.journal_enabled = false;
+        app.pending_recovery = None;
     }
 
     /// 一个"按下"的键盘事件（修饰键随事件走，与 winit 一致）。
@@ -3503,7 +3742,9 @@ mod tests {
         assert_eq!(upper, lower, "过滤必须大小写不敏感");
         assert_eq!(upper, vec!["file.export.pdf"]);
 
-        // 空输入 = 前 12 条（已实现 2 条 + registry 前 10 条，顺序确定）。
+        // 空输入 = 前 12 条（已实现 4 条 + registry 前 8 条，顺序确定）。
+        // R-50③：save/save_as 进入已实现命令表（palette.rs 的 IMPLEMENTED_COMMANDS
+        // 由 2 条扩到 4 条），面板候选序列按"已实现命令在前"的既有规则前移。
         app.palette.set_query("");
         let first12: Vec<&str> = app
             .palette
@@ -3513,9 +3754,22 @@ mod tests {
             .collect();
         assert_eq!(first12.len(), 12, "空输入必须正好 12 条");
         assert_eq!(
-            &first12[..3],
-            &["file.open", "file.export.pdf", "file.cmd00"],
-            "前 3 条必须是已实现 2 条 + registry 首条"
+            first12,
+            vec![
+                "file.open",
+                "file.export.pdf",
+                "file.save",
+                "file.save_as",
+                "file.cmd00",
+                "file.cmd01",
+                "file.cmd02",
+                "file.cmd03",
+                "file.cmd04",
+                "file.cmd05",
+                "file.cmd06",
+                "file.cmd07",
+            ],
+            "空输入前 12 条必须是已实现 4 条 + registry 前 8 条（顺序确定）"
         );
 
         // Esc 关闭（真实键盘事件路径，不是直接调 close）。
@@ -4121,6 +4375,9 @@ mod tests {
         )
         .expect("b1 样张必须能排版");
         let mut app = MatiaApp::new(engine, font.to_string_lossy().to_string());
+        // R-50②：b1 的 path 指向仓库样张（manifest 为空，journal 写不出去但会白试）；
+        // 性能用例不测 journal，显式关闭避免无关 IO/状态栏噪声。
+        app.journal_enabled = false;
         let ctx = egui::Context::default();
         MatiaApp::install_context(&ctx, app.engine().font_bytes());
         let mut painter = crate::headless::FramePainter::new();
@@ -5570,7 +5827,7 @@ menus = "ui/menus.json"
     ///
     /// 夹具插件的命令全部 `when=false`（a10 上下文里恒假：无 Table、导出目标是 pdf），
     /// 用来证明：① 插件命令被隐藏时**不会**连带裁掉内置候选；② 内置 230 条注册表 +
-    /// 今天已实现的 2 条保持原样（空输入 = 已实现 2 条 + file 组前 10 条，与 `palette.rs`
+    /// 今天已实现的 4 条保持原样（空输入 = 已实现 4 条 + file 组前 8 条，与 `palette.rs`
     /// 钉死的序列逐条相等）；③ 隐藏的插件命令按 id / 标题都搜不到。
     #[test]
     fn test_palette_keeps_builtin_commands() {
@@ -5622,12 +5879,14 @@ when = "export.format == \"html\""
                 .map(|candidate| candidate.id().to_string())
                 .collect()
         };
-        // ② 空输入 = 已实现 2 条 + registry 前 10 条（与 palette.rs 的钉死序列逐条相等）。
+        // ② 空输入 = 已实现 4 条 + registry 前 8 条（与 palette.rs 的钉死序列逐条相等）。
         assert_eq!(
             builtin_ids(""),
             vec![
                 "file.open",
                 "file.export.pdf",
+                "file.save",
+                "file.save_as",
                 "file.cmd00",
                 "file.cmd01",
                 "file.cmd02",
@@ -5636,12 +5895,10 @@ when = "export.format == \"html\""
                 "file.cmd05",
                 "file.cmd06",
                 "file.cmd07",
-                "file.cmd08",
-                "file.cmd09",
             ],
-            "插件 when 过滤不得改变内置候选序列（已实现 2 条 + file 组前 10 条）"
+            "插件 when 过滤不得改变内置候选序列（已实现 4 条 + file 组前 8 条）"
         );
-        // ③ 230 条内置注册表与已实现 2 条本身不受影响。
+        // ③ 230 条内置注册表与已实现命令表本身不受影响（R-50③：2 → 4 条）。
         assert_eq!(
             registry().len(),
             matia_presenter::commands::COMMAND_COUNT,
@@ -5654,8 +5911,8 @@ when = "export.format == \"html\""
         );
         assert_eq!(
             palette::IMPLEMENTED_COMMANDS.len(),
-            2,
-            "今天已实现的命令必须仍是 2 条（file.open / file.export.pdf）"
+            4,
+            "已实现命令表 = 4 条（file.open / file.export.pdf / file.save / file.save_as）"
         );
         assert_eq!(
             builtin_ids("导出"),
@@ -6186,6 +6443,380 @@ when = "export.format == \"html\""
             names,
             vec!["doc.mta".to_string()],
             "保存失败后不得留临时文件：{names:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // R-50 保存收尾：自动保存 / 崩溃恢复 / 命令面板保存
+    // ─────────────────────────────────────────────────────────────────────
+
+    /// R-50 测试夹具：把 A-10 样张复制到临时目录，返回 `(临时目录, 临时样张路径)`。
+    ///
+    /// 保存/journal 测试**不能**碰 `bench/` 里的样张：保存会原地改文件，journal 是
+    /// 同目录隐藏文件——写进仓库树会变成测试污染（也会让并行的其它测试看到异常文件）。
+    fn copy_sample_for_save(tag: &str) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        let src = repo_path("bench/a10-minimal/book.mta");
+        let font = repo_path("assets/fonts/SourceHanSerifSC-Regular.otf");
+        if !src.exists() || !font.exists() {
+            eprintln!("跳过：样张/字体缺失（scripts/bootstrap.sh 未拉）");
+            return None;
+        }
+        let dir = app_test_dir(tag);
+        let target = dir.join("doc.mta");
+        std::fs::write(&target, std::fs::read(&src).expect("读样张")).expect("写临时样张");
+        Some((dir, target))
+    }
+
+    /// 从磁盘上的 `.mta` 建一个无头 app（不读真实 HOME/ui.conf；R-50 测试共用）。
+    fn headless_app_for_doc(
+        target: &std::path::Path,
+        tag: &str,
+    ) -> (MatiaApp, egui::Context, crate::headless::FramePainter) {
+        let font = repo_path("assets/fonts/SourceHanSerifSC-Regular.otf");
+        let engine = crate::open_document(&target.to_string_lossy(), Some(&font.to_string_lossy()))
+            .expect("临时样张必须能打开");
+        let mut app = MatiaApp::new_with_plugins(
+            engine,
+            font.to_string_lossy().to_string(),
+            Some(&empty_plugin_dir()),
+            None,
+        );
+        let _ = tag;
+        app.ui_config = UiConfig::default();
+        app.theme = Theme::for_kind(app.ui_config.theme);
+        app.applied_theme = None;
+        app.ui_conf_path = None;
+        let ctx = egui::Context::default();
+        MatiaApp::install_context(&ctx, app.engine().font_bytes());
+        let painter = crate::headless::FramePainter::new();
+        (app, ctx, painter)
+    }
+
+    /// **R-50① 自动保存（30s 间隔，注入时钟）**：
+    ///
+    /// 时间线：编辑 → 脏 + journal 落盘 → 29s 不写 → 30s 自动保存成功（清脏 + 删 journal
+    /// + 磁盘内容 == 编辑后的树）→ 再编辑 → 目标不可写（目标路径变成目录，确定性失败）
+    ///   → 30s 后自动保存**失败**：脏状态保留、状态栏点名、原文件不被破坏。
+    #[test]
+    fn test_autosave_after_edit_interval() {
+        let Some((dir, target)) = copy_sample_for_save("autosave") else {
+            return;
+        };
+        let (mut app, ctx, mut painter) = headless_app_for_doc(&target, "autosave");
+        app.journal_enabled = true;
+        focus_and_type_one_char(&mut app, &ctx, &mut painter);
+        assert!(app.is_dirty(), "编辑后必须变脏");
+        let edited_canonical = app.engine().doc().tree.to_canonical();
+        let journal = app
+            .engine()
+            .journal_path()
+            .expect("临时文档必须有 journal 路径");
+        assert!(
+            journal.exists(),
+            "编辑后必须立刻写崩溃恢复 journal：{journal:?}"
+        );
+        let saved_before = std::fs::read(&target).expect("读原文件");
+        let armed = app
+            .autosave_armed_at
+            .expect("第一次未保存编辑必须臂上自动保存计时");
+
+        // 未到 30s：不写盘、脏状态保留（负控制：不能"一编辑就自动保存"）。
+        assert!(
+            !app.maybe_autosave(armed + std::time::Duration::from_secs(29)),
+            "29s 时不得触发自动保存"
+        );
+        assert!(app.is_dirty(), "未到点自动保存不得清脏");
+        assert_eq!(
+            std::fs::read(&target).expect("读原文件"),
+            saved_before,
+            "未到 30s 时磁盘内容必须一个字节都不变"
+        );
+
+        // 到 30s：自动保存成功 → 清脏 + 内容 == 编辑后的树 + journal 清理。
+        assert!(
+            app.maybe_autosave(armed + MatiaApp::AUTOSAVE_INTERVAL),
+            "距第一次编辑 30s 必须自动保存"
+        );
+        assert!(!app.is_dirty(), "自动保存成功必须清脏");
+        assert!(
+            !journal.exists(),
+            "自动保存成功后必须清理 journal：{journal:?}"
+        );
+        let saved = std::fs::read(&target).expect("读自动保存结果");
+        let archive =
+            matia_core::container::MtaArchive::open(&saved).expect("自动保存结果必须能打开");
+        assert_eq!(
+            archive.canonical(),
+            Some(edited_canonical.as_bytes()),
+            "自动保存写出的 canonical 必须等于编辑后的树（内容等式）"
+        );
+        let note = app.status_note().expect("自动保存必须有状态栏反馈");
+        assert!(
+            note.contains("已自动保存") && note.contains("条 /") && note.contains("字节"),
+            "状态栏必须报告自动保存结果：{note}"
+        );
+
+        // 再编辑 → 目标不可写（把目标文件换成目录：原子 rename 必然失败，确定性注入）。
+        focus_and_type_one_char(&mut app, &ctx, &mut painter);
+        assert!(app.is_dirty(), "第二次编辑后必须再次变脏");
+        std::fs::remove_file(&target).expect("移除目标文件");
+        std::fs::create_dir(&target).expect("目标路径改成目录（注入写失败）");
+        let armed = app
+            .autosave_armed_at
+            .expect("第二次未保存编辑必须重新臂上计时");
+        assert!(
+            !app.maybe_autosave(armed + MatiaApp::AUTOSAVE_INTERVAL),
+            "目标不可写时自动保存必须返回 false"
+        );
+        assert!(app.is_dirty(), "自动保存失败后脏状态必须保留");
+        let note = app.status_note().expect("自动保存失败必须有状态栏反馈");
+        assert!(
+            note.contains("自动保存失败") && note.contains("MT-4002"),
+            "状态栏必须点名自动保存失败与 MT 码：{note}"
+        );
+        assert!(
+            app.autosave_armed_at.is_some(),
+            "自动保存失败后必须重臂（30s 后重试，不静默放弃）"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **R-50② 崩溃恢复（内容等式 + 原文件不被破坏 + 损坏 journal 明确忽略）**：
+    ///
+    /// 时间线：编辑（journal 落盘）→ 模拟 kill -9（不保存、丢弃进程内状态）→
+    /// 重开同一文件 → 启动检测到可恢复 journal（原文件字节仍不变）→ 恢复 →
+    /// 内存内容 == 崩溃前未保存内容 → 保存后写回、journal 清理。
+    #[test]
+    fn test_crash_recovery_restores_unsaved_changes() {
+        let Some((dir, target)) = copy_sample_for_save("crash-recovery") else {
+            return;
+        };
+        let font = repo_path("assets/fonts/SourceHanSerifSC-Regular.otf");
+        // ① 打开 + 编辑：journal 必须含"未保存内容"（不是空壳）。
+        let (mut app, ctx, mut painter) = headless_app_for_doc(&target, "crash-a");
+        app.journal_enabled = true;
+        focus_and_type_one_char(&mut app, &ctx, &mut painter);
+        assert!(app.is_dirty(), "编辑后必须变脏");
+        let edited_tree = app.engine().doc().tree.clone();
+        let edited_canonical = edited_tree.to_canonical();
+        let original_bytes = std::fs::read(&target).expect("读原文件");
+        let journal = app.engine().journal_path().expect("临时文档必须有 journal");
+        let journal_bytes = std::fs::read(&journal).expect("编辑后 journal 必须已落盘");
+        let journal_archive = matia_core::container::MtaArchive::open(&journal_bytes)
+            .expect("journal 必须是合法容器");
+        assert_eq!(
+            journal_archive.canonical(),
+            Some(edited_canonical.as_bytes()),
+            "journal 里的 canonical 必须等于崩溃前未保存的树（内容等式）"
+        );
+        drop(app); // 模拟 kill -9：不保存、进程内状态全丢，只剩磁盘上的原文件 + journal。
+
+        // ② 重开同一文件：启动检测到可恢复 journal，且**原文件字节不变**。
+        let server_font = font.to_string_lossy().to_string();
+        let engine = crate::open_document(&target.to_string_lossy(), Some(&server_font))
+            .expect("原文件必须仍可打开（journal 不破坏原文件）");
+        let mut app =
+            MatiaApp::new_with_plugins(engine, server_font, Some(&empty_plugin_dir()), None);
+        app.ui_config = UiConfig::default();
+        app.theme = Theme::for_kind(app.ui_config.theme);
+        app.applied_theme = None;
+        app.ui_conf_path = None;
+        assert!(
+            app.pending_recovery.is_some(),
+            "启动时必须检测到可恢复 journal"
+        );
+        let note = app.status_note().expect("检测到 journal 必须有状态栏提示");
+        assert!(
+            note.contains("检测到崩溃前的未保存修改"),
+            "状态栏必须明确提示可恢复：{note}"
+        );
+        assert!(!app.is_dirty(), "刚打开的原文件必须是干净态");
+        assert_eq!(
+            std::fs::read(&target).expect("原文件必须还在"),
+            original_bytes,
+            "检测 journal 不得改动原文件"
+        );
+
+        // ③ 恢复：内存内容 == 崩溃前未保存内容；保存前原文件仍不变。
+        app.recover_journal().expect("恢复必须成功");
+        assert!(app.is_dirty(), "恢复出来的内容是未保存修改，必须标记脏");
+        assert_eq!(
+            app.engine().doc().tree.to_canonical(),
+            edited_canonical,
+            "恢复后的树必须逐字节等于崩溃前的未保存内容（内容等式）"
+        );
+        assert_eq!(
+            app.editor
+                .as_ref()
+                .expect("恢复后编辑层必须重建")
+                .tree()
+                .to_canonical(),
+            edited_canonical,
+            "编辑层也必须拿到恢复后的树（否则无法继续编辑）"
+        );
+        assert_eq!(
+            std::fs::read(&target).expect("原文件必须还在"),
+            original_bytes,
+            "恢复只改内存，保存前不得改动原文件"
+        );
+
+        // ④ 保存 → 写回 + journal 清理。
+        app.save_to(&target).expect("恢复后保存必须成功");
+        assert!(!app.is_dirty(), "保存成功必须清脏");
+        assert!(!journal.exists(), "保存成功后必须清理 journal");
+        let saved = std::fs::read(&target).expect("读保存结果");
+        let archive = matia_core::container::MtaArchive::open(&saved).expect("保存结果必须能打开");
+        assert_eq!(
+            archive.canonical(),
+            Some(edited_canonical.as_bytes()),
+            "保存结果必须包含恢复出来的未保存内容"
+        );
+
+        // ⑤ 损坏 journal：明确忽略 + 诊断，原文件一个字节都不动。
+        std::fs::write(&journal, b"this is not a matia container").expect("写损坏 journal");
+        let bytes_before_corrupt = std::fs::read(&target).expect("读原文件");
+        let font = repo_path("assets/fonts/SourceHanSerifSC-Regular.otf");
+        let engine = crate::open_document(&target.to_string_lossy(), Some(&font.to_string_lossy()))
+            .expect("原文件必须仍可打开");
+        let app_corrupt = MatiaApp::new_with_plugins(
+            engine,
+            font.to_string_lossy().to_string(),
+            Some(&empty_plugin_dir()),
+            None,
+        );
+        assert!(
+            app_corrupt.pending_recovery.is_none(),
+            "损坏 journal 不得被当成可恢复内容"
+        );
+        let note = app_corrupt.status_note().expect("损坏 journal 必须有诊断");
+        assert!(
+            note.contains("损坏") && note.contains("已忽略") && note.contains("原文件未改动"),
+            "损坏 journal 必须明确忽略并说明原文件未动：{note}"
+        );
+        assert_eq!(
+            std::fs::read(&target).expect("原文件必须还在"),
+            bytes_before_corrupt,
+            "损坏 journal 不得改动原文件"
+        );
+        let _ = std::fs::remove_file(&journal);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **R-50③ 命令面板执行 file.save / file.save_as**（整条链：候选 → 选中 → 执行 → 清脏）。
+    ///
+    /// 非测试注入 dispatch：走真实的命令面板过滤 + `execute_palette_selected` 执行入口；
+    /// 断言保存结果的内容等式（磁盘 canonical == 编辑后的树）与状态栏反馈。
+    /// 另测"未命名/内存文档"：file.save 明确打开另存为对话框（不静默丢弃）。
+    #[test]
+    fn test_palette_executes_file_save() {
+        use crate::palette::CommandAction;
+
+        let Some((dir, target)) = copy_sample_for_save("palette-save") else {
+            return;
+        };
+        let (mut app, ctx, mut painter) = headless_app_for_doc(&target, "palette-save");
+        focus_and_type_one_char(&mut app, &ctx, &mut painter);
+        assert!(app.is_dirty(), "编辑后必须变脏（保存前的前提）");
+        let edited_canonical = app.engine().doc().tree.to_canonical();
+
+        // ① 候选里真的有 file.save（过滤链与执行链是同一个面板候选表）。
+        app.open_command_palette();
+        app.palette.set_query("file.save");
+        let ids: Vec<String> = app
+            .palette
+            .results(app.lang, &[])
+            .iter()
+            .map(|candidate| candidate.id().to_string())
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["file.save".to_string(), "file.save_as".to_string()],
+            "按 id 过滤必须命中 file.save 与 file.save_as（顺序确定）"
+        );
+        app.palette.set_selected(0);
+        assert_eq!(
+            app.execute_palette_selected(),
+            Some(CommandAction::Save),
+            "高亮 file.save 必须解析成 Save 动作"
+        );
+        assert!(!app.palette.is_open(), "执行后面板必须关闭");
+        assert!(!app.is_dirty(), "file.save 执行成功必须清脏");
+        let note = app.status_note().expect("保存必须有状态栏反馈");
+        assert!(
+            note.contains("已保存") && note.contains(&target.to_string_lossy()[..]),
+            "状态栏必须点名保存路径：{note}"
+        );
+        let saved = std::fs::read(&target).expect("读保存结果");
+        let archive = matia_core::container::MtaArchive::open(&saved).expect("保存结果必须能打开");
+        assert_eq!(
+            archive.canonical(),
+            Some(edited_canonical.as_bytes()),
+            "命令面板保存写出的 canonical 必须等于编辑后的树（内容等式）"
+        );
+
+        // ② file.save_as：执行后打开壳内路径输入框（保存落点与 Ctrl/Cmd+S 相同）。
+        app.open_command_palette();
+        app.palette.set_query("file.save_as");
+        app.palette.set_selected(0);
+        assert_eq!(
+            app.execute_palette_selected(),
+            Some(CommandAction::SaveAs),
+            "高亮 file.save_as 必须解析成 SaveAs 动作"
+        );
+        assert!(
+            app.save_dialog.is_some(),
+            "file.save_as 必须打开另存为对话框（不静默）"
+        );
+        assert!(!app.palette.is_open(), "执行后面板必须关闭");
+        app.save_dialog = None;
+
+        // ③ 未命名/内存文档：file.save 没有可写路径 → 明确退化为另存为对话框，不静默。
+        let font_path = repo_path("assets/fonts/SourceHanSerifSC-Regular.otf");
+        let font_bytes = std::fs::read(&font_path).expect("读字体");
+        let fixture_tree = {
+            let fixture = std::fs::read(&target).expect("读临时样张");
+            let archive =
+                matia_core::container::MtaArchive::open(&fixture).expect("样张必须能打开");
+            matia_core::doc::Tree::from_canonical_bytes(
+                archive.canonical().expect("样张必须有 canonical"),
+            )
+            .expect("canonical 必须可解析")
+        };
+        let engine = ShellEngine::new(
+            crate::mtafile::MtaDoc {
+                path: "mem://未命名".to_string(),
+                title: "未命名".to_string(),
+                tree: fixture_tree,
+                manifest: Vec::new(),
+                passthrough: Vec::new(),
+            },
+            font_bytes,
+            font_path.to_string_lossy().to_string(),
+        )
+        .expect("内存文档必须能排版");
+        let mut mem_app = MatiaApp::new_with_plugins(
+            engine,
+            font_path.to_string_lossy().to_string(),
+            Some(&empty_plugin_dir()),
+            None,
+        );
+        mem_app.ui_config = UiConfig::default();
+        mem_app.theme = Theme::for_kind(mem_app.ui_config.theme);
+        mem_app.applied_theme = None;
+        mem_app.ui_conf_path = None;
+        mem_app.journal_enabled = false;
+        mem_app.open_command_palette();
+        mem_app.palette.set_query("file.save");
+        mem_app.palette.set_selected(0);
+        assert_eq!(
+            mem_app.execute_palette_selected(),
+            Some(CommandAction::Save),
+            "内存文档 file.save 仍是 Save 动作"
+        );
+        assert!(
+            mem_app.save_dialog.is_some(),
+            "内存文档 file.save 必须打开另存为对话框（明确提示，不静默丢弃改动）"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

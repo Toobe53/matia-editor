@@ -16,11 +16,26 @@
 //! |---|---|---|
 //! | `manifest.json` | 调用方给，或从目标文件原容器透传 | ✅（缺 → `MT-1004`，**不静默生成假 manifest**） |
 //! | `content.canonical` | `Tree::to_canonical()`（引擎写侧的唯一序列化） | ✅ |
-//! | 其余条目（`content.json` / `resources/**` / `meta/**` / 未知条目） | 调用方透传的原始字节，**逐字节不变** | ❌ |
+//! | 其余条目（`resources/**` / `meta/**` / 未知条目） | 调用方透传的原始字节，**逐字节不变** | ❌ |
+//! | `content.json` | 透传，**但过期时删除**（见下） | ❌ |
 //!
 //! 其它条目**原样透传**是有意的：`.mta` 里今天已有 `meta/checksums.txt` 这类引擎不解读、
 //! 但外部工具要用的附属条目（`bench/a10-minimal` 实测）。保存不得把它们悄悄丢掉——
 //! 那会让"改一个字"变成"删一批元数据"。
+//!
+//! # `content.json` 一致性（R-50④）
+//!
+//! 规范（`docs/mta-spec.md` §0/§3）写明：引擎**只读不写** `content.json`——它是同一棵树的
+//! JSON 形态，给作者/第三方工具用，本仓没有 JSON 序列化器。于是编辑后 `content.canonical`
+//! 变了而 `content.json` 还是旧的，容器里会同时存在两份**互相矛盾**的内容表示；外部工具
+//! 读到哪份都对不上用户刚保存的东西。
+//!
+//! 本仓的选择（不做静默）：**能证明过期就删除，并写进 [`SaveReport::diagnostics`]**。
+//! 判据 = 目标文件现有容器的 `content.canonical` 与本次新 canonical 不同——即这次保存
+//! 真的改了内容，而容器里躺着的 `content.json` 只可能描述旧内容。无法证明（目标文件
+//! 不存在/读不出，例如另存为新文件）时**原样保留**：删除一份可能仍然正确的 JSON 形态
+//! 同样是丢作者数据（壳层知道"打开后树是否改过"，在调用本函数前用基线判据处理，
+//! 见 `matia-desktop` 的 `ShellEngine::save_to`）。
 //!
 //! # 原子写盘（外部审查 P0 要求）
 //!
@@ -101,6 +116,9 @@ pub fn passthrough_entries(container_bytes: &[u8]) -> Result<Vec<(String, Vec<u8
         .filter(|(name, _)| name != MANIFEST_ENTRY && name != CANONICAL_ENTRY)
         .collect())
 }
+
+/// `content.json` 条目名（规范 §1；引擎不重写它，只在证明过期时删除）。
+const CONTENT_JSON_ENTRY: &str = "content.json";
 
 /// 把语义树保存成 `.mta` 容器（原子写盘）。
 ///
@@ -186,7 +204,13 @@ pub fn save_book(
         Some(bytes) => Some(bytes.clone()),
         None => std::fs::read(path).ok(),
     };
-    let extras: Vec<(String, Vec<u8>)> = if extra_entries.is_empty() {
+    // 目标文件现有容器的 canonical：`content.json` 过期判据的数据源（见模块文档）。
+    // 复用 `extras_source` 的字节，不额外读盘；目标不存在/解不开 → None（无法证明过期）。
+    let existing_canonical: Option<Vec<u8>> = extras_source
+        .as_deref()
+        .and_then(|bytes| container::MtaArchive::open(bytes).ok())
+        .and_then(|archive| archive.canonical().map(<[u8]>::to_vec));
+    let mut extras: Vec<(String, Vec<u8>)> = if extra_entries.is_empty() {
         extras_source
             .as_deref()
             .and_then(|bytes| passthrough_entries(bytes).ok())
@@ -194,13 +218,28 @@ pub fn save_book(
     } else {
         extra_entries.to_vec()
     };
+    let mut diagnostics: Vec<String> = Vec::new();
+    // 2b. `content.json` 一致性（R-50④）：证明过期 → 删除 + 诊断，绝不静默保留矛盾内容。
+    if let Some(index) = extras
+        .iter()
+        .position(|(name, _)| name == CONTENT_JSON_ENTRY)
+    {
+        if let Some(old_canonical) = existing_canonical.as_deref() {
+            if old_canonical != canonical.as_slice() {
+                extras.remove(index);
+                diagnostics.push(format!(
+                    "已删除 {CONTENT_JSON_ENTRY}：其内容对应旧的 content.canonical，与本次保存的内容不一致\
+                     （引擎不重写 JSON 形态；如需 JSON 请由外部工具重新生成）"
+                ));
+            }
+        }
+    }
 
     // 3. 组装条目（顺序确定：两个必需条目在前，其余按调用方顺序）。
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut entries: Vec<(&str, &[u8])> = Vec::with_capacity(2 + extras.len());
     entries.push((MANIFEST_ENTRY, manifest.as_slice()));
     entries.push((CANONICAL_ENTRY, canonical.as_slice()));
-    let mut diagnostics: Vec<String> = Vec::new();
     for (name, data) in &extras {
         // 必需条目以本次参数为准（透传进来的旧内容没有意义）。
         if name == MANIFEST_ENTRY || name == CANONICAL_ENTRY {
@@ -335,4 +374,155 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<Vec<String>> {
         }
     }
     Ok(diagnostics)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+    use crate::container::{self, MtaArchive, CANONICAL_ENTRY, MANIFEST_ENTRY};
+
+    const MANIFEST: &[u8] = b"{\"format_version\": 3, \"title\": \"content-json\"}\n";
+    const CANONICAL: &[u8] =
+        b"format_version\t3\ndoc-0001\tDocument\t-\t0\t\npar-0002\tParagraph\t0\t0\t\xe6\x97\xa7\xe5\x86\x85\xe5\xae\xb9\n";
+    const CONTENT_JSON: &[u8] = br#"{"root":{"id":"doc-0001","type":"Document","children":[]}}"#;
+    const CHECKSUMS: &[u8] = b"sha256  00  manifest.json\n";
+
+    /// 按进程 + 时间戳唯一的临时目录（测试自清理，不碰仓库/真实配置）。
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "matia-mtafile-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("建测试临时目录");
+        dir
+    }
+
+    /// 造一个带 `content.json` + `meta/**` 的容器（测试侧用 core 编码器，够用：
+    /// 本用例的被测对象是 `save_book` 的条目筛选，不是编解码互操作）。
+    fn fixture(with_content_json: bool) -> Vec<u8> {
+        let mut entries: Vec<(&str, &[u8])> = vec![
+            (MANIFEST_ENTRY, MANIFEST),
+            (CANONICAL_ENTRY, CANONICAL),
+            ("meta/checksums.txt", CHECKSUMS),
+        ];
+        if with_content_json {
+            entries.push((CONTENT_JSON_ENTRY, CONTENT_JSON));
+        }
+        container::encode(&entries).expect("造夹具容器")
+    }
+
+    fn read_entry_bytes(path: &Path, name: &str) -> Option<Vec<u8>> {
+        let bytes = std::fs::read(path).expect("读保存结果");
+        container::read_entry(&bytes, name)
+    }
+
+    /// **R-50④ `content.json` 一致性**（内容等式 + 负控制）：
+    ///
+    /// 1. 树没变（目标容器 canonical == 新 canonical）→ `content.json` 逐字节保留、
+    ///    无诊断（负控制：不得把一致的数据也删掉）；
+    /// 2. 树变了（原地保存）→ `content.json` 被删除、`SaveReport::diagnostics` 点名，
+    ///    其余透传条目（`meta/**`）逐字节保留、canonical == 新树序列化；
+    /// 3. 没有 `content.json` 的文档 → 保存后诊断为空（不得凭空多出诊断）。
+    #[test]
+    fn test_save_removes_stale_content_json_or_keeps_consistent() {
+        let dir = temp_dir("content-json");
+        let path = dir.join("book.mta");
+        std::fs::write(&path, fixture(true)).expect("写原始容器");
+        let tree = Tree::from_canonical_bytes(CANONICAL).expect("canonical 必须可解析");
+        let extras = passthrough_entries(&std::fs::read(&path).expect("读原始容器"))
+            .expect("附属条目必须可读");
+        assert_eq!(
+            extras.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            vec!["meta/checksums.txt", CONTENT_JSON_ENTRY],
+            "夹具必须含 content.json 与 meta/checksums.txt"
+        );
+
+        // ① 树没变：内容一致 → content.json 原样保留，无诊断。
+        let report = save_book(&path, &tree, Some(MANIFEST), &extras).expect("原地保存必须成功");
+        assert!(
+            report.diagnostics.is_empty(),
+            "内容一致时不得有诊断（负控制）：{:?}",
+            report.diagnostics
+        );
+        assert_eq!(
+            read_entry_bytes(&path, CONTENT_JSON_ENTRY).as_deref(),
+            Some(CONTENT_JSON),
+            "树没变时 content.json 必须逐字节保留"
+        );
+        assert_eq!(
+            read_entry_bytes(&path, CANONICAL_ENTRY).as_deref(),
+            Some(CANONICAL),
+            "canonical 必须逐字节不变"
+        );
+
+        // ② 树变了：content.json 证明过期 → 删除 + 诊断；其余条目与 canonical 正确。
+        let mut edited = tree.clone();
+        edited.nodes[1].text = "新内容".to_string();
+        let edited_canonical = edited.to_canonical().into_bytes();
+        assert_ne!(edited_canonical, CANONICAL, "前提：编辑必须改变 canonical");
+        let report =
+            save_book(&path, &edited, Some(MANIFEST), &extras).expect("编辑后原地保存必须成功");
+        assert_eq!(
+            report.diagnostics.len(),
+            1,
+            "过期 content.json 必须恰好一条诊断：{:?}",
+            report.diagnostics
+        );
+        assert!(
+            report.diagnostics[0].contains(CONTENT_JSON_ENTRY)
+                && report.diagnostics[0].contains("已删除"),
+            "诊断必须点名 content.json 且说明已删除：{}",
+            report.diagnostics[0]
+        );
+        assert_eq!(
+            read_entry_bytes(&path, CONTENT_JSON_ENTRY),
+            None,
+            "过期的 content.json 必须从保存结果里删除（不做静默保留）"
+        );
+        assert_eq!(
+            read_entry_bytes(&path, CANONICAL_ENTRY).as_deref(),
+            Some(edited_canonical.as_slice()),
+            "canonical 必须等于编辑后的树序列化（内容等式）"
+        );
+        assert_eq!(
+            read_entry_bytes(&path, "meta/checksums.txt").as_deref(),
+            Some(CHECKSUMS),
+            "与 content.json 无关的透传条目必须逐字节保留"
+        );
+        let names: Vec<String> = MtaArchive::open(&std::fs::read(&path).expect("读保存结果"))
+            .expect("保存结果必须能打开")
+            .entries()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                MANIFEST_ENTRY.to_string(),
+                CANONICAL_ENTRY.to_string(),
+                "meta/checksums.txt".to_string()
+            ],
+            "过期 content.json 删除后条目必须只剩必需条目 + meta"
+        );
+
+        // ③ 负控制：本来就没有 content.json 的文档，保存不得凭空多出诊断。
+        let path_without = dir.join("without-content-json.mta");
+        std::fs::write(&path_without, fixture(false)).expect("写不含 content.json 的容器");
+        let extras_without = passthrough_entries(&fixture(false)).expect("读附属条目");
+        let report = save_book(&path_without, &edited, Some(MANIFEST), &extras_without)
+            .expect("不含 content.json 的文档保存必须成功");
+        assert!(
+            report.diagnostics.is_empty(),
+            "没有 content.json 时不得有诊断：{:?}",
+            report.diagnostics
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

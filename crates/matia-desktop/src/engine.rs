@@ -75,9 +75,51 @@ pub(crate) struct DirtyPage {
     pub(crate) height: Length,
 }
 
+/// 启动时对**崩溃恢复 journal** 的判定结果（R-50②）。
+///
+/// journal 是文档同目录的隐藏文件 `.<文件名>.matia-journal`，内容是一个**完整 `.mta`
+/// 容器**（只有 `manifest.json` + `content.canonical` 两个必需条目）：复用 core
+/// `save_book` 的原子写盘（临时文件 → fsync → rename），所以"写盘中断不产生半截 journal"
+/// 与正式保存是同一套保证；恢复侧也能用本仓唯一解码器校验，坏文件不会当成内容。
+///
+/// 为什么存完整容器而不是裸 canonical：容器自描述（magic + CRC），坏/截断能明确判出来；
+/// 恢复逻辑只需读 `content.canonical`，不需要重建 manifest/资源（编辑改的是树，
+/// manifest 与 `resources/**` 打开时就已读进内存，恢复后原文件仍是它们的所有者）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum JournalState {
+    /// 没有 journal（或文档没有可写路径：内存文档不写 journal）。
+    None,
+    /// 有 journal 且比原文件新 → 可恢复。
+    Recoverable {
+        /// journal 路径（状态栏/对话框展示与"丢弃"用）。
+        path: std::path::PathBuf,
+    },
+    /// 有 journal 但已无需恢复（内容与当前树一致，或比原文件旧）→ 安全忽略。
+    Stale {
+        /// journal 路径（决定是否清理）。
+        path: std::path::PathBuf,
+        /// 忽略原因（状态栏诊断用，明确、不静默）。
+        reason: String,
+    },
+    /// journal 损坏（读不出/解不开/不是合法 canonical）→ **忽略并诊断，原文件不动**。
+    Corrupt {
+        /// journal 路径（留给人工排查，不删）。
+        path: std::path::PathBuf,
+        /// 损坏原因（状态栏诊断用）。
+        reason: String,
+    },
+}
+
 /// 壳层的引擎句柄：持有文档、字体、当前页面设置与排版结果。
 pub(crate) struct ShellEngine {
     doc: MtaDoc,
+    /// **打开时/上次成功保存时**的 `content.canonical` 字节（R-50④ 一致性基线）。
+    ///
+    /// 用途：保存时判断"打开后树是否真的改过"。改过 → 容器里从原文件透传的
+    /// `content.json` 一定与新的 canonical 不一致（引擎不重写 JSON 形态），
+    /// [`ShellEngine::save_to`] 会删掉它并在诊断里说明（见 `matia_core::mtafile`
+    /// 的模块文档）。守恒真值只有一份：每次成功保存后更新为本 tree 的序列化。
+    baseline_canonical: Vec<u8>,
     /// `.mta` 里 `resources/**` 解码出的图像资源表（V-1 图的生产接线）。
     ///
     /// `new` 打开文档时从 `doc.path` 读容器建表；编辑/增量重排路径不重建它
@@ -178,8 +220,11 @@ impl ShellEngine {
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| font_path.clone());
+        // 一致性基线必须在 `doc` 被搬进结构体之前取（R-50④）。
+        let baseline_canonical = doc.tree.to_canonical().into_bytes();
         let mut me = Self {
             doc,
+            baseline_canonical,
             resources,
             headers: false,
             resource_issues,
@@ -813,11 +858,217 @@ impl ShellEngine {
     /// 实现在 [`crate::mtafile::save`] → `matia_core::mtafile::save_book`：
     /// 同目录临时文件 → fsync → rename → fsync 目录；失败时原文件不变。
     /// 成功后 `doc.path` 更新为 `path`（另存为后继续保存写新文件）。
+    ///
+    /// R-50 起额外做三件收尾（**保存成功才算数**）：
+    /// ① `content.json` 一致性：打开后树真的改过 → 删掉透传的旧 JSON 条目并进诊断
+    ///    （不做静默；理由见 `matia_core::mtafile` 模块文档）。保存失败时把条目**放回**
+    ///    内存里的 passthrough，不因一次失败丢作者数据；
+    /// ② 保存成功 → 删除崩溃恢复 journal（新的磁盘内容 = 内存内容，journal 已无意义）；
+    /// ③ 更新 `content.canonical` 基线（下次保存重新判断"改没改"）。
     pub(crate) fn save_to(
         &mut self,
         path: &std::path::Path,
     ) -> Result<matia_core::mtafile::SaveReport, String> {
-        crate::mtafile::save(&mut self.doc, path)
+        // ① content.json 一致性：基线 vs 当前树。改过 → 旧 JSON 必然过期。
+        let current_canonical = self.doc.tree.to_canonical().into_bytes();
+        let stale_content_json = current_canonical != self.baseline_canonical;
+        let removed_content_json = if stale_content_json {
+            self.doc
+                .passthrough
+                .iter()
+                .position(|(name, _)| name == "content.json")
+                .map(|index| self.doc.passthrough.remove(index))
+        } else {
+            None
+        };
+        let saved = crate::mtafile::save(&mut self.doc, path);
+        let mut report = match saved {
+            Ok(report) => report,
+            Err(e) => {
+                // 保存失败：把删掉的条目放回内存（磁盘与原文件都没变，内存也不该变）。
+                if let Some(entry) = removed_content_json {
+                    self.doc.passthrough.push(entry);
+                }
+                return Err(e);
+            }
+        };
+        if removed_content_json.is_some() {
+            report.diagnostics.push(
+                "已删除 content.json：内容对应打开时的旧 canonical（与本次保存不一致）；\
+                 引擎不重写 JSON 形态，如需 JSON 请由外部工具重新生成"
+                    .to_string(),
+            );
+        }
+        // ② 保存成功 → journal 已无存在意义；清理失败只记诊断（不能反过来报保存失败）。
+        if let Some(journal) = self.journal_path() {
+            match std::fs::remove_file(&journal) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => report.diagnostics.push(format!(
+                    "崩溃恢复 journal 清理失败 {journal:?}：{e}（文件已写出）"
+                )),
+            }
+        }
+        // ③ 新基线 = 刚写出的内容。
+        self.baseline_canonical = current_canonical;
+        Ok(report)
+    }
+
+    /// 崩溃恢复 journal 的路径（R-50②）：同目录隐藏文件 `.<文件名>.matia-journal`。
+    ///
+    /// `None` = 文档没有可写路径（内存文档/占位路径）：这类文档不写 journal——
+    /// 没有"同目录"可放，恢复后也没有落点。保存到真实路径后（另存为）自然有了。
+    pub(crate) fn journal_path(&self) -> Option<std::path::PathBuf> {
+        let raw = self.doc.path.as_str();
+        if raw.is_empty() || raw.starts_with("mem://") {
+            return None;
+        }
+        let path = std::path::Path::new(raw);
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        let parent = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => std::path::Path::new("."),
+        };
+        Some(parent.join(format!(".{name}.matia-journal")))
+    }
+
+    /// 把当前树（未保存内容）写进 journal（R-50②，**原子写**）。
+    ///
+    /// 内容 = 完整 `.mta` 容器（manifest + 当前 canonical），复用 core `save_book`
+    /// 的临时文件 → fsync → rename 保证：写盘中断不会留下半截 journal（要么旧要么新）。
+    /// 返回 `Ok(false)` = 文档没有可写路径（内存文档），不写也不报错（保存路径出现前的
+    /// 已知限制，状态栏在 app 层说明一次）。
+    pub(crate) fn write_journal(&self) -> Result<bool, String> {
+        let Some(path) = self.journal_path() else {
+            return Ok(false);
+        };
+        if self.doc.manifest.is_empty() {
+            return Err(format!(
+                "崩溃恢复 journal 写入失败：manifest.json 原始字节为空（{path:?}），拒绝写假 manifest"
+            ));
+        }
+        matia_core::mtafile::save_book(&path, &self.doc.tree, Some(&self.doc.manifest), &[])
+            .map_err(|e| format!("崩溃恢复 journal 写入失败 {path:?}：{e}"))?;
+        Ok(true)
+    }
+
+    /// 启动时判定 journal 状态（R-50②；只读：不删、不改、不 panic）。
+    ///
+    /// 判定顺序：
+    /// 1. 没有 journal / 文档无路径 → [`JournalState::None`]；
+    /// 2. 读不出/解不开/没有 canonical / canonical 解析失败 → [`JournalState::Corrupt`]
+    ///    （原文件一个字节都不改，状态栏明确报"已忽略"）；
+    /// 3. journal 的 canonical **等于**当前树序列化 → [`JournalState::Stale`]（保存后
+    ///    清理 journal 的删除失败等场景，恢复没有意义）；
+    /// 4. journal 的文件 mtime **早于**原文件 → [`JournalState::Stale`]（原文件在 journal
+    ///    之后被保存过：journal 已过期）；时间戳不可读时宁可信其新（可恢复）。
+    ///
+    /// 4 的保守取向：误报可恢复只是多问用户一次；漏报才是丢未保存内容。
+    pub(crate) fn journal_state(&self) -> JournalState {
+        let Some(path) = self.journal_path() else {
+            return JournalState::None;
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return JournalState::None,
+            Err(e) => {
+                return JournalState::Corrupt {
+                    path,
+                    reason: format!("读不出：{e}"),
+                }
+            }
+        };
+        let canonical = match matia_core::container::MtaArchive::open(&bytes) {
+            Ok(archive) => match archive.canonical() {
+                Some(canonical) => canonical.to_vec(),
+                None => {
+                    return JournalState::Corrupt {
+                        path,
+                        reason: "容器里没有 content.canonical".to_string(),
+                    }
+                }
+            },
+            Err(e) => {
+                return JournalState::Corrupt {
+                    path,
+                    reason: format!("容器解不开：{e}"),
+                }
+            }
+        };
+        if matia_core::doc::Tree::from_canonical_bytes(&canonical).is_err() {
+            return JournalState::Corrupt {
+                path,
+                reason: "content.canonical 不是合法语义树".to_string(),
+            };
+        }
+        // 内容与当前树一致 = 上次保存已写盘，journal 只是没删掉（无恢复价值）。
+        if canonical == self.doc.tree.to_canonical().into_bytes() {
+            return JournalState::Stale {
+                path,
+                reason: "内容与当前文档一致（上次保存后未清理）".to_string(),
+            };
+        }
+        let journal_mtime = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        let doc_mtime = std::fs::metadata(self.doc.path.as_str())
+            .ok()
+            .and_then(|m| m.modified().ok());
+        if let (Some(journal_time), Some(doc_time)) = (journal_mtime, doc_mtime) {
+            if journal_time < doc_time {
+                return JournalState::Stale {
+                    path,
+                    reason: "journal 比原文件旧（原文件在 journal 之后保存过）".to_string(),
+                };
+            }
+        }
+        JournalState::Recoverable { path }
+    }
+
+    /// 应用 journal 里的未保存内容（R-50②）：读 journal → 解 canonical → 换树 → 重排。
+    ///
+    /// **恢复失败不破坏原文件**：本函数只读 journal、只改内存（`doc.tree` 是编辑器副本的
+    /// 来源，磁盘上的原文件在下次保存前一个字节都不动）。重排失败时把旧树放回去再重排，
+    /// 不让"恢复失败"留下排版与树不一致的半状态。
+    ///
+    /// 成功后 journal **保留**：恢复的内容还没落盘，再崩一次仍然可恢复；正式保存成功时
+    /// 才由 [`ShellEngine::save_to`] 删除。
+    pub(crate) fn recover_journal(&mut self) -> Result<usize, String> {
+        let Some(path) = self.journal_path() else {
+            return Err("当前文档没有可写路径，没有崩溃恢复 journal".to_string());
+        };
+        let bytes = std::fs::read(&path)
+            .map_err(|e| format!("恢复失败：读不出 journal {path:?}：{e}（原文件未改动）"))?;
+        let archive = matia_core::container::MtaArchive::open(&bytes)
+            .map_err(|e| format!("恢复失败：journal 容器解不开：{e}（原文件未改动）"))?;
+        let canonical = archive
+            .canonical()
+            .ok_or_else(|| "恢复失败：journal 缺 content.canonical（原文件未改动）".to_string())?;
+        let tree = matia_core::doc::Tree::from_canonical_bytes(canonical)
+            .map_err(|e| format!("恢复失败：journal 的 canonical 解析失败：{e}（原文件未改动）"))?;
+        let nodes = tree.nodes.len();
+        let previous = self.doc.tree.clone();
+        self.set_tree(tree);
+        if let Err(e) = self.relayout() {
+            self.set_tree(previous);
+            let _ = self.relayout();
+            return Err(format!("恢复失败：恢复后的树排不出来：{e}（原文件未改动）"));
+        }
+        Ok(nodes)
+    }
+
+    /// 丢弃 journal（用户明确选择"不恢复"；R-50②）。
+    ///
+    /// 只删 journal 文件，原文件不动。`NotFound` 视为成功（已经被清理过）。
+    pub(crate) fn discard_journal(&self) -> Result<(), String> {
+        let Some(path) = self.journal_path() else {
+            return Ok(());
+        };
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("删除 journal {path:?} 失败：{e}")),
+        }
     }
 
     /// 排版结果
@@ -1061,6 +1312,7 @@ mod tests {
     fn test_status_text_carries_page_and_glyph_counts() {
         // 状态栏是 R5 的唯一出口：页数与字形数必须出现在文本里（冒烟断言的对象）
         let me = ShellEngine {
+            baseline_canonical: Vec::new(),
             doc: MtaDoc {
                 path: "mem://x".into(),
                 title: "t".into(),
@@ -1246,6 +1498,7 @@ mod tests {
             format_version: matia_core::doc::SUPPORTED_FORMAT,
         };
         let me = ShellEngine {
+            baseline_canonical: Vec::new(),
             doc: MtaDoc {
                 path: "mem://x".into(),
                 title: "t".into(),
