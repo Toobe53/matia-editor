@@ -1,0 +1,13 @@
+[package]
+name = "matia-export3"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "v1 验收辅助：把 .mta 按与 matia-cli 相同的 core 入口导出 PDF/SVG/HTML 三格式并输出结构化统计"
+
+# 独立工作区：本包在 bench/ 下，不属于根 workspace 的 crates/* 成员。
+[workspace]
+
+[dependencies]
+matia-core = { path = "../../../crates/matia-core" }
+skrifa = "0.50"
