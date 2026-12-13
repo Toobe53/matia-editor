@@ -44,6 +44,7 @@ gates:
 	bash tools/fixtures/r3-continuation/run.sh
 	cargo test --workspace
 	bash tools/check-verify-list.sh
+	bash tools/fixtures/g5-cache-negative.sh
 	python3 tools/check-standards.py
 	python3 tools/check-dead-code.py
 	bash tools/fixtures/r7-negative.sh
