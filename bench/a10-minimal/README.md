@@ -28,7 +28,7 @@ python3 bench/a10-minimal/make_book.py     # 写 book.mta（字节可复现）
 
 ```bash
 matia build bench/a10-minimal/book.mta -o /tmp/a10.pdf
-# → 已导出 /tmp/a10.pdf（2 页 / 19 块 / 1568 字形 / ... 字节）
+# → 已导出 /tmp/a10.pdf（2 页 / 19 块 / 1573 字形（T-072 编号默认后 +5） / ... 字节）
 pdfinfo /tmp/a10.pdf | grep Pages          # Pages: 2
 pdftotext /tmp/a10.pdf - | head -3         # 文本层可提取
 ```

@@ -5,6 +5,30 @@
 ## [Unreleased]
 
 ### Added
+- **T-072 自动编号默认启用（D-21，2026-12-13）**。
+  默认 `layout()`（含 `layout_with_toc_report`/门面 `layout_tree`/编辑缓存/`layout_blocks`/`layout_slides`）
+  现在走编号路径：Heading `1 / 1.2 / 1.2.3`、图/表按章编号、CrossRef 解析默认生效。
+  **明确基线变更**：样张三形态字节变化（PDF `175883f9…`/169150B、SVG `2157bec7…`、HTML `9965415a…`），
+  字形 4843→4844（标题多编号字形），页数 3 不变；A-10 1568→1573；`raster_rule` 像素指纹按新行为重采一次
+  （判据未放宽）。有据更新：`props_channel`/`toc`/`numbering`/`render_outlines`/cli/ffi 等测试期望。
+  顺带修编号入口暴露的 O(n²)（CrossRef 父节点预计算）：B1 846 块增量重排 21ms→3ms（16ms 预算内）。
+- **T-073 S-19 文本层 100% + 书签标题按块文本（D-21，2026-12-13）**。
+  `LayoutResult` 通道：`Block.text` 携带源文本（跨页片段各带完整文本、生成块为空串；ADR-0024 Proposed）；
+  PDF `/Outlines` 标题改用块文本（空格/连字多码点不丢，UTF-16BE+BOM 规则不变）；ToUnicode 支持多码点簇、
+  空白回填到前一簇末字形，`pdf_size` 码数不变量保持。证据：`test_block_text_channel_is_source_text`、
+  `test_pdf_outlines_title_from_block_text`（负控制证明旧字形反推会丢 `office flow` 空格与 `ffi/fl`）、
+  `test_text_layer_sequence_roundtrip_100pct`（中英混排+连字，抽取序列逐字节相等、空格 171 个不丢）。
+  已知残留：表格/目录/页码/注区等生成块仍走字形反推（其内部空格可能丢，R-33）、RTL 簇序回旧路径。
+- **GUI 光栅器画表格框线（R-29①，2026-12-13）**。
+  `raster.rs` 整页与局部矩形光栅化都消费 `PageItem::Rule`（与 PDF/SVG/HTML 同几何口径；线宽 round 到整数像素、
+  保底 1px、不做抗锯齿）；局部结果与整页逐字节相同；items 为空时像素零变化（ink 各档/灰度总和/FNV-1a64 指纹基线）。
+  证据：`tests/raster_rule.rs` 4 条；无头 GUI 三线表截图 `progress/assets/2026-12-13-batch14-table-gui.png`。
+  已知残留：`PageItem::Image` GUI 仍不画（R-30）、真窗口 GPU 未人眼验证（R-34）。
+- **插件 when 谓词求值 + 菜单/工具栏按上下文过滤（R-28③，2026-12-13）**。
+  复用 T-064 的 `parse_when` AST，新增纯函数求值（三种单谓词，未知形态 false，不 eval 代码）；桌面插件菜单
+  `when=false` **隐藏**、工具栏按钮**灰显禁用**（spec §4.3 口径）；上下文取自当前光标节点 kind/文档 kind 集合/
+  当前导出格式 pdf。证据：presenter `when_eval` 3 条 + desktop `test_plugin_menu_when_filters_by_context`；
+  每帧菜单过滤 ~10.7µs（无 when 时零开销）。已知残留：命令面板未按命令级 when 过滤、ArkTS 侧未接（R-28）。
 - **T-075 图像管线 v1：PNG 解码 + `PageItem::Image` + 三格式渲染（D-21/S-21，2026-12-13）**。
   workspace 引入纯 Rust `png` 依赖；新增 `doc/resources.rs`：`decode_png` 支持 8-bit RGB/RGBA/灰度/灰度+alpha
   （统一转 RGBA），限制输入 ≤8 MiB、单边 ≤4096px、RGBA ≤64 MiB，非法/超限返回明确 `MatiaError`（不 panic）。

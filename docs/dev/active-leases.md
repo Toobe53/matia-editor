@@ -23,7 +23,7 @@
 | tnum | `crates/matia-core/src/layout.rs` | 2026-12-13T06:40+08:00 | — | T-071 | **done**（cafa3f7，经 1a711ae 进 main） |
 | trule | `crates/matia-core/src/layout.rs` · `crates/matia-core/src/doc/mod.rs` | 2026-12-13T11:10+08:00 | — | R-17 三线表 | **done**（0fab1d0，经 44d755a 进 main） |
 | tpng | `crates/matia-core/src/layout.rs` · `doc/mod.rs` · `render/{pdf,svg,html}.rs` | 2026-12-13T12:05+08:00 | — | T-075 图像管线 | **done**（99528fb，经 ea554a5 进 main） |
-| tnumber | `crates/matia-core/src/layout.rs` · `crates/matia-core/src/render/pdf.rs` | 2026-12-13T13:10+08:00 | 2026-12-13T16:00+08:00 | T-072/T-073 | **open** |
+| tnumber | `crates/matia-core/src/layout.rs` · `crates/matia-core/src/render/pdf.rs` | 2026-12-13T13:10+08:00 | — | T-072/T-073 | **done**（80e14a9，经 557a7c3 进 main） |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |

@@ -3,6 +3,7 @@ test_app_ime_commit_roundtrip_headless	docs/verify/edit.verify.md
 test_arrow_up_down_keep_column	docs/verify/edit.verify.md
 test_backspace_deletes_char_or_selection	docs/verify/edit.verify.md
 test_block_carries_vertical_metrics	docs/verify/typeset.verify.md
+test_block_text_channel_is_source_text	docs/verify/render.verify.md
 test_break_to_line_identity_on_production_corpora	docs/verify/typeset.verify.md
 test_break_to_line_zero_height_break	docs/verify/typeset.verify.md
 test_budget_limits_match_prd	docs/verify/verify.verify.md
@@ -194,6 +195,7 @@ test_pdf_is_ascii_only	docs/verify/cli.verify.md
 test_pdf_outlines_count_matches_headings	docs/verify/render.verify.md
 test_pdf_outlines_dest_and_title_match_heading	docs/verify/render.verify.md
 test_pdf_outlines_nesting_matches_heading_levels	docs/verify/render.verify.md
+test_pdf_outlines_title_from_block_text	docs/verify/render.verify.md
 test_pdf_output_is_deterministic	docs/verify/cli.verify.md
 test_pdf_page_has_trimbox	docs/verify/render.verify.md
 test_plugin_api_27_doc_methods_round_trip	docs/verify/plugin.verify.md
@@ -226,6 +228,7 @@ test_plugin_manifest_rejects_non_declarative_when	docs/verify/plugin.verify.md
 test_plugin_manifest_rejects_unknown_permission	docs/verify/plugin.verify.md
 test_plugin_manifest_rejects_unknown_runtime	docs/verify/plugin.verify.md
 test_plugin_menu_slot_mapping_and_order	docs/verify/ui.verify.md
+test_plugin_menu_when_filters_by_context	docs/verify/plugin.verify.md
 test_plugin_menus_rendered	docs/verify/ui.verify.md
 test_plugin_permission_denied_without_grant	docs/verify/plugin.verify.md
 test_plugin_reload_discovers_new_plugin	docs/verify/ui.verify.md
@@ -242,7 +245,10 @@ test_plugin_theme_persist	docs/verify/ui.verify.md
 test_plugin_toolbar_buttons_rendered	docs/verify/ui.verify.md
 test_plugin_unload_removes_commands	docs/verify/plugin.verify.md
 test_plugin_when_accepts_declarative_predicates	docs/verify/plugin.verify.md
+test_plugin_when_empty_always_true	docs/verify/plugin.verify.md
+test_plugin_when_filters_menu_items	docs/verify/plugin.verify.md
 test_plugin_when_rejects_non_declarative_predicates	docs/verify/plugin.verify.md
+test_plugin_when_unknown_predicate_is_rejected	docs/verify/plugin.verify.md
 test_png_decode_roundtrip	docs/verify/image.verify.md
 test_preedit_lines_first_available_monotonic	docs/verify/edit.verify.md
 test_preedit_lines_kinsoku_not_at_line_start	docs/verify/edit.verify.md
@@ -264,6 +270,10 @@ test_prop_paginate_never_overflows	docs/verify/page.verify.md
 test_punct_compress_consecutive	docs/verify/line.verify.md
 test_px_to_layout_inverts_page_point	docs/verify/edit.verify.md
 test_px_to_layout_roundtrip_bounded_at_each_zoom	docs/verify/edit.verify.md
+test_raster_partial_equals_full_with_rules	docs/verify/raster.verify.md
+test_raster_rule_is_drawn	docs/verify/raster.verify.md
+test_raster_rule_matches_export_geometry	docs/verify/raster.verify.md
+test_raster_without_items_unchanged	docs/verify/raster.verify.md
 test_redo_routes_patch_back_to_own_bucket	docs/verify/plugin.verify.md
 test_registry_has_three_builtin_exporters	docs/verify/render.verify.md
 test_relayout_dirty_uses_incremental_cache	docs/verify/edit.verify.md
@@ -307,6 +317,7 @@ test_table_split_points_are_legal	docs/verify/table.verify.md
 test_table_three_line_rules_emitted	docs/verify/table.verify.md
 test_table_without_span_still_loads	docs/verify/table.verify.md
 test_text_edit_yields_dirty_blocks	docs/verify/edit.verify.md
+test_text_layer_sequence_roundtrip_100pct	docs/verify/render.verify.md
 test_theme_persist_roundtrip	docs/verify/ui.verify.md
 test_theme_switch_does_not_rerasterize_paper	docs/verify/ui.verify.md
 test_theme_tokens_light_dark_differ	docs/verify/ui.verify.md

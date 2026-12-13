@@ -73,3 +73,9 @@
 - [ ] 升级/重复：同 id 同版本 → `Err`；升版本 → list 指向新版本且旧版本目录保留（test_plugin_store_upgrade_and_duplicate）
 - [ ] 移除未知 id / 非法 id → `Err` 且不越界（test_plugin_store_remove_unknown）
 - [ ] 总量 >32MiB 拒绝且根未创建（test_plugin_store_rejects_oversized_total）
+
+## 插件 when 求值（R-28③，`bba7e32`）
+- [ ] 三种单谓词（selection.kind== / doc.has_kind() / export.format==）真值 = 宿主上下文：同一菜单在两组上下文下的可见 label 内容等式（test_plugin_when_filters_menu_items）
+- [ ] 未知谓词/and/or/not/裸路径/!= 在 UI 解析期被拒（原样携带 T-064 的错误），求值器对未知形态返回 false 不 panic（test_plugin_when_unknown_predicate_is_rejected）
+- [ ] 无 when / 空串 / 空白串恒可见（test_plugin_when_empty_always_true）
+- [ ] 桌面菜单按上下文过滤 + 工具栏 false 灰显：真实画布事件切上下文后可见项内容等式（test_plugin_menu_when_filters_by_context）

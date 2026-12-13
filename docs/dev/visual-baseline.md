@@ -253,6 +253,12 @@ bash tools/fixtures/pixel-diff-negative.sh     # 6 组全对才 exit 0
 `crates/matia-core/tests/export_cache.rs` 的两条 SHA-256 金标与字节数已同步重 bless
 （那里比的是 `dense_text()` 的 SVG/HTML，SVG 值与上表同源）。
 
+**2026-12-13 T-072 四次变更（编号默认启用）**：默认 layout 现在给标题加自动编号（如 `1　第一章`），
+样张 PDF/SVG/HTML 字节全部变化：PDF `175883f94883…` / 169 150 B、SVG `2157bec76f44…` / 4 257 712 B、
+HTML `9965415ad7b9…` / 4 259 248 B；**字形数 4 843 → 4 844**（标题多一个编号字形；全角空格 U+3000 是 KP 胶不产字形）、
+页数 3 不变。`bench/a10-minimal` 同步 1 568 → 1 573 字形；`raster_rule` 的像素指纹按新行为重采一次
+（判据未放宽）。**这是 D-21 批准的明确基线变更**，不是回归。
+
 ### 9.3 像素判据实测（`tools/pixel-diff.py`，`pdftoppm -gray -r 100`，旧 PDF vs 新 PDF）
 
 | 页 | 几何判据（墨迹包围盒端点差 ≤1px） | 视觉判据（σ=3 模糊后 `Δ>32` 占比 ≤0.05%） | 模糊后最大 Δ |

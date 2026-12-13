@@ -44,3 +44,8 @@
 - [ ] Rule 三格式真渲染：PDF 内容流算子手算精确逐字符（含 y 翻转与线宽）、SVG `<line>` 与 HTML rule div 几何内容等式；两页对象路径（Type0/Type3）同批覆盖；多页时只有含 Rule 的页写规则流（test_render_rule_items_are_drawn）
 - [ ] Rule 不产生字形/不改文本层：带 Rule 与不带 Rule 的 PDF 正文流逐字节相同、glyph_count 相等；负控制：0 条 Rule 规则流为 0、2 条恰 2（test_rule_items_do_not_change_text_layer）
 - [ ] 越界 Rule 确定性不 panic：top 为负/超页高 → 两次导出逐字节相同、PDF 照画（策略=照画不裁剪）（test_rule_outside_content_box_does_not_panic）
+
+## 文本层 100% / 书签标题按块文本（T-073，`80e14a9`）
+- [ ] 块文本通道：`Block.text` 逐字节等于源文本（跨页片段各带完整块文本；生成块为空串）（test_block_text_channel_is_source_text）
+- [ ] PDF `/Outlines` 标题按块文本：中文+空格+连字标题解码后逐字相等（UTF-16BE），负控制证明旧字形反推会丢空格/连字多码点（test_pdf_outlines_title_from_block_text）
+- [ ] 文本层序列 100% 保真：中英混排+连字多码点抽取序列逐字节等于源文本（空格一个不少）（test_text_layer_sequence_roundtrip_100pct）
