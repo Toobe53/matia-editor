@@ -203,6 +203,10 @@ test_note_area_height_within_limit	docs/verify/notes.verify.md
 test_numbered_toc_entries_match_heading_numbers	docs/verify/page.verify.md
 test_numbering_does_not_affect_documents_without_numbers	docs/verify/page.verify.md
 test_numbering_is_contiguous_per_chapter	docs/verify/verify.verify.md
+test_options_combined_image_and_furniture	docs/verify/layout_options.verify.md
+test_options_furniture_equals_furniture_entry	docs/verify/layout_options.verify.md
+test_options_none_equals_layout	docs/verify/layout_options.verify.md
+test_options_resources_equals_resources_entry	docs/verify/layout_options.verify.md
 test_orphan_levels	docs/verify/page.verify.md
 test_orphan_rule_pushes_whole_paragraph	docs/verify/page.verify.md
 test_outline_coordinates_are_fixed_point	docs/verify/render.verify.md
@@ -245,6 +249,9 @@ test_plugin_command_title_fallback	docs/verify/plugin.verify.md
 test_plugin_commands_in_palette	docs/verify/ui.verify.md
 test_plugin_commands_never_enter_builtin_registry	docs/verify/plugin.verify.md
 test_plugin_disable_hides_menus_and_falls_back_theme	docs/verify/ui.verify.md
+test_plugin_examples_load_and_validate	docs/verify/plugin.verify.md
+test_plugin_examples_negative_control_rejects_broken_manifest	docs/verify/plugin.verify.md
+test_plugin_examples_tree_has_three_packages	docs/verify/plugin.verify.md
 test_plugin_lifecycle_rejects_illegal_transition	docs/verify/plugin.verify.md
 test_plugin_loader_absent_ui_is_backwards_compatible	docs/verify/plugin.verify.md
 test_plugin_loader_rejects_invalid_theme_json	docs/verify/plugin.verify.md

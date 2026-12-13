@@ -200,6 +200,10 @@ grep -rn 'test_contract_block_height_and_page_fields' crates/        # → 0 命
 | **T-079**（TD-17） | 表题 TableCaption（表上方/0.5 行/9pt/按章编号/同页不拆）+ 图目录 FigureList（两 pass 条目/页码） | `layout.rs`（W-EX）· `layout/{table,stack,build}.rs` · 新 `tests/{table_caption,figure_list}.rs` | TD-17 | 6 | `cargo test -p matia-core --test table_caption --test figure_list`；known-missing 清零 | — | **已完成（`9d31f9a`，经 `baccbe6` 进 main）** |
 | **T-080**（R-38） | 版本门一致（v0 拒）+ canonical 资源上限（节点/行/字段/总字节）+ `read_entries` 一次解析 | `doc/mod.rs`（W-EX）· `container.rs` · 新 `tests/canonical_limits.rs` | R-38 | 4 | `cargo test -p matia-core --test canonical_limits`；b1 仍可读 | — | **已完成（`ad5260a`，经 `ad5260a` 进 main）** |
 | **T-081**（V-2） | 页眉页脚生产接线：CLI `--headers`、桌面 `headers=1`、GUI 诊断通道、R-38 lossy UTF-8 调用点 | `cli/main.rs`（W-EX）· `desktop/**` · `ffi/lib.rs` · 新 `cli/tests/e2e_header_footer.rs` | T-077 | 5 | `cargo test -p matia-cli -p matia-desktop`；无开关字节不变 | — | **已完成（`38d78eb`，经 `d71424d` 进 main）** |
+| **T-082**（R-39） | 统一排版入口 `LayoutOptions`（resources+furniture 同时生效）+ CLI/桌面接线 | `layout.rs`（W-EX）· `cli/main.rs`（W-EX）· `desktop/engine.rs` · 新 `tests/layout_options.rs` | R-39 | 5 | `cargo test -p matia-core --test layout_options` + 组合 e2e；默认字节不变 | — | **已完成（`1a944f1`，经 `1a944f1` 进 main）** |
+| **T-083**（T-067 部分） | 示例插件包 3 个（编号/GB-T 7714/Excel 映射）+ 加载校验测试；一个含 Tier B 规则级变体 | `plugins/`（新）· 新 `plugin_examples_validate.rs` | T-064/T-066 | 6 | `cargo test -p matia-plugin --test plugin_examples_validate`；三个包 load 成功 | — | **数据/校验部分已完成（`5139a7e`，经 `212dd22` 进 main）**；执行需 S-20 Tier A（待拍板） |
+| **T-084** | 决策材料：页眉页脚默认开启 + Tier A 分发方案（供用户拍板） | `progress/待你拍板-*.md` · ADR-0023 附录 | — | 1 | `make gates` 22/22；文档过 standards | — | **已完成（`f3189f8`，经 `7e6af5f` 进 main），等待用户裁决** |
+
 
 
 

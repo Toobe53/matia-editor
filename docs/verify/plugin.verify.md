@@ -84,3 +84,9 @@
 - [ ] 插件命令表按 when 求值：同一张表在两组上下文下可见命令集内容等式、逐条真值、无 when 恒 true、空表为空（test_plugin_command_table_when_evaluation）
 - [ ] 桌面命令面板候选 = when 求值为 true 的插件命令（隐藏 false 项）；真实事件切上下文后集合变化；菜单与面板候选 id 集合相等（同一份上下文）（test_palette_filters_plugin_commands_by_when）
 - [ ] 内置 230 条 + 已实现 2 条候选逐条不变；插件命令全隐藏时面板仍含内置候选；过滤语义不受影响（test_palette_keeps_builtin_commands）
+
+## 示例插件包（T-067 数据/校验，`5139a7e`）
+- [ ] `plugins/` 恰好 3 个示例包，每个含 manifest/ui/python 入口与 README 前提说明；Tier B 规则文件含 `matia.compute.sum_by/group_by` 语义与 `TIER_B_NODE_LIMIT`（test_plugin_examples_tree_has_three_packages）
+- [ ] 三个示例 `PluginBundle::load` 全部成功、`ui.rejected` 为空、命令 id 内容等式且都在 `plugin.<plugin_id>.` 命名空间、权限为最小集（无 net/exec/fs.write）（test_plugin_examples_load_and_validate）
+- [ ] 示例逻辑确定性（Rust 复刻期望内容等式）：编号/GB/T 7714/CSV 映射各一条（test_plugin_example_numbering_is_deterministic / _gbt7714_formatting_is_deterministic / _excel_mapping_is_deterministic）
+- [ ] 负控制：改坏 manifest（plugin_spec_version=2）→ load 必须 Err（7001），还原后成功（test_plugin_examples_negative_control_rejects_broken_manifest）

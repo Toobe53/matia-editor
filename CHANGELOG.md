@@ -5,6 +5,23 @@
 ## [Unreleased]
 
 ### Added
+- **R-39 统一排版入口 `LayoutOptions`（2026-12-13）**：新增 `LayoutOptions { resources, furniture }` +
+  `layout_with_options`，图资源与页眉页脚**可同时生效**（含图文档 `--headers` 不再"保图舍页眉页脚"）；
+  既有 `layout`/`layout_with_resources`/`layout_with_furniture` 改为薄包装、行为逐字段不变；
+  CLI/桌面统一走新入口（默认无选项路径仍走增量缓存，字节不变）。证据：`layout_options.rs` 6 条
+  （三入口等价 + 组合 + 双负控制）、`e2e_figure` 组合 e2e（PDF 同时含 `/Subtype /Image` 与 9pt 页眉字形、
+  无 `--headers` 时字节与旧入口相同）、desktop 组合测试；组合入口耗时≈单入口（release 1.70ms/4 页）。
+  已知残留：headers/含图文档仍禁用增量缓存、组合场景四端只对 PDF 做 e2e（R-41）。
+- **T-067 示例插件包（数据/校验部分，2026-12-13）**：`plugins/` 下 3 个示例插件包（题目编号 /
+  GB/T 7714 / Excel 映射），含合法 manifest、UI 菜单描述符、纯 Python 逻辑文件与 README；
+  excelmap 附 **Tier B 规则级变体说明**（只给规则、数据留宿主，`matia.compute.sum_by/group_by` 语义、
+  `TIER_B_NODE_LIMIT=128`）。证据：`plugin_examples_validate.rs` 6 条（目录结构/三个包 load 成功且
+  命令 id 命名空间/最小权限/确定性逻辑/坏 manifest 负控制）。**运行前提：S-20 Tier A 真实运行时未接，
+  当前只能加载/校验、不能执行**；i18n 文案与插件自测目录未做（R-42）。
+- **决策材料（docs，2026-12-13）**：新增 `progress/待你拍板-页眉页脚默认开启.md`（默认开 A vs 保持 opt-in B，
+  推荐 A + 9 步落地清单；含 D-12"章首页不印页眉"口径冲突发现）与
+  `progress/待你拍板-插件运行时分发方案.md`（Tier A 分发 a/b/c/d 四方案 + 推荐 a + 三平台打包 spike 熔断建议）；
+  ADR-0023 追加"分发方案选项"附录；v1 报告 V-3/V-4 行指向决策材料。**等待用户拍板**。
 - **V-2 页眉页脚生产接线（2026-12-13）**：CLI `matia build --headers` 与桌面 `ui.conf headers=1`（默认关）
   接入 `layout_with_furniture`（书名取自 manifest title）：页眉页脚进 PDF/SVG/HTML/GUI；无开关时
   产物与旧入口**逐字节相同**、页数/块/字形统计不变。R-38：CLI/桌面/FFI 的 canonical 解码改用
