@@ -10,6 +10,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with: { lfs: true }
+        # R-49 ①：nightly 的 cargo test 里有中文排版测试，字体缺失时它们会 SKIP，
+        # 趋势表就会把「没测」当「通过」。checkout 拉 LFS 失败即红。
+      - name: 字体 preflight（R-49 ①）
+        run: bash tools/font-preflight.sh
       - uses: dtolnay/rust-toolchain@1.92.0
       - uses: Swatinem/rust-cache@v2
       - name: 跑测试与门禁

@@ -1,6 +1,9 @@
 name: fuzz
 
-# 四类 fuzz 目标（开发文档 §6.5）：每周五夜跑
+# 四类 fuzz 目标（开发文档 §6.5）：每周五夜跑。
+# R-49 ④（外部审查 P0②）：`mta_parse` / `font_parse` 已落**真目标**
+# （fuzz/Cargo.toml + fuzz/fuzz_targets/），缺失即 job 红——不再是「文件不在就 SKIP」的永远绿。
+# `cls_translate` / `pdf_emit` 属 M1 骨架期，仍允许缺失并打印 SKIP（口径写在下面那一步里）。
 on:
   schedule:
     - cron: '0 20 * * 5'
@@ -16,11 +19,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
-      - run: cargo install cargo-fuzz --locked || true
-      - name: 目标缺失时跳过（骨架期）
+      # R-49 ④：原来这里是 `cargo install cargo-fuzz --locked || true`——装不上也装作没事，
+      # 下一步 `cargo fuzz` 才报 "no such command"。现在装不上直接红，错误归因清楚。
+      - run: cargo install cargo-fuzz --locked
+      - name: 目标存在性（mta_parse / font_parse 缺失即红；M1 中目标允许 SKIP）
         run: |
+          for t in mta_parse font_parse; do
+            if [ ! -f "fuzz/fuzz_targets/$t.rs" ]; then
+              echo "❌ 必需 fuzz 目标缺失：fuzz/fuzz_targets/$t.rs（R-49 ④，见 fuzz/Cargo.toml）"
+              exit 1
+            fi
+          done
           if [ -f "fuzz/fuzz_targets/${{ matrix.target }}.rs" ]; then
-            cargo fuzz run ${{ matrix.target }} -- -max_total_time=1800
+            echo "target_present=1" >> "$GITHUB_ENV"
           else
-            echo "SKIP: fuzz/fuzz_targets/${{ matrix.target }}.rs 尚未创建"
+            echo "SKIP: fuzz/fuzz_targets/${{ matrix.target }}.rs 尚未创建（cls_translate/pdf_emit 属 M1 骨架期，见开发文档 §6.5）"
+            echo "target_present=0" >> "$GITHUB_ENV"
           fi
+      - name: 跑 fuzz（每目标 30 分钟）
+        if: env.target_present == '1'
+        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=1800
