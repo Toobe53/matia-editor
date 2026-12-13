@@ -127,3 +127,29 @@ T-074 在 `spike/pyo3/` 建了最小独立 crate 实测上述五项（D-21/S-20 
   → 不接（或等 pyo3 去掉 `target-lexicon` 依赖）。
 - **GIL 实测过不了预算**：200 ms 钩子预算下超时/取消不可控 → 改 B 子进程，或按 ADR-0021 调整 ABI 粒度。
 - **pyo3 再次 breaking 且迁移成本失控**：以接入时锁定的版本为准，升级走独立 PR；必要时换 B。
+
+## 附录：分发方案选项（2026-12-13，供决策）
+
+> 性质：**决策材料，不改变本 ADR 的 Status（Proposed）/ Decision（§3）/ Consequences（§4）原文**。
+> 本附录只把“CPython 运行时如何随应用分发”的候选方案与六个评估维度摊开，供决策人拍板；
+> 完整论证（本机参考体积、平台差异、熔断条件）见 `progress/待你拍板-插件运行时分发方案.md`。
+
+| 方案 | 做法一句话 | 体积增量 | 构建复杂度 | 许可风险 | 平台支持 | 打包/签名风险 | GIL/200 ms |
+|---|---|---|---|---|---|---|---|
+| **a. 随包 CPython**（推荐） | framework/dylib + rpath/`@loader_path`/`$ORIGIN`，构建期固定 `PYO3_PYTHON` | 嵌入层 spike release 二进制 **478 KiB**（§4.1 实测）；CPython 运行时**未实测**（§4.1/§4.3 的绝对路径现状即缺口） | 中（三平台各一套 CPython + 路径规则） | 低（PSF-2.0 可再分发，附 LICENSE；`target-lexicon` 一行白名单例外另算） | mac/win/linux 全 | 中高（macOS 嵌套 framework 签名+公证、Windows Authenticode） | 需专用线程/进程 + 超时；未测 |
+| b. 静态链接 CPython | `--enable-static` 的 `libpython.a` 静态链入 + 仍带标准库 | 更大且标准库仍要带（未实测） | 高（static 构建；Windows 官方不支持静态嵌入） | 低（同 a） | 差（Windows 基本不可行） | 中 | 同 a |
+| c. 依赖系统 Python | 启动时找用户机器 `python3`，不打包 | 0 | 低（仅开发期） | 无 | 不可控（版本/ABI/发行版各异） | 无（成本转嫁用户） | 同 a |
+| d. 先发 Mock（延后） | 保持现状端口层，v1 插件不执行，Tier A 排 M2 | 0 | 0 | 0 | 全平台 | 无 | 无 GIL |
+
+**摘要**：
+
+- **a 是唯一同时满足“C 扩展可用 + 不要求用户装 Python + 三平台”的方案**，也是 §3.5 点名的 (a) 路径；
+  §4.1 实测的“绝对路径动态链接、0 个 `LC_RPATH`”（§4.3 记为分发风险）正是本附录要解决的缺口。
+- **b 不推荐**（Windows 官方不支持静态嵌入，构建复杂度换不到实质收益）；**c 只用于开发/内部版**；
+  **d 是打包/签名流程不可控时的退路**（代价：v1 标准 7 保持部分达成）。
+- **建议**：选 a，但先做 3–5 天“三平台可分发安装包”打包 spike；任一平台做不出或体积不可接受 → 回退 d。
+- **分发方式与进程模型解耦**：D-20 已定“桌面进程隔离”，a/b/c 均可让插件跑在独立 worker 子进程内；
+  §2 的“B. 子进程 Python + IPC”可作为崩溃隔离/降级兜底，与 a 并存。
+- **正式接 Tier A 前必须解决**（§3.5/§3.6 + `worker-requests.md` R-31）：分发、`deny.toml` 的
+  `"Apache-2.0 WITH LLVM-exception"` 例外、GIL 并发/超时（200 ms 预算）、Tier B（pyo3）门控；
+  另有 CPython 版本面、签名/公证、Windows/Linux 未测。
