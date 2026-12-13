@@ -1,0 +1,13 @@
+{
+  "schema": "matia.ui/1",
+  "menus": [
+    {
+      "id": "plugin.com.matia.example.gbt7714.menu.format",
+      "title": { "zh-Hans": "生成 GB/T 7714 引用", "en": "Format GB/T 7714 reference" },
+      "command": "plugin.com.matia.example.gbt7714.format_gbt7714",
+      "slot": "tools",
+      "order": 40,
+      "icon": "book"
+    }
+  ]
+}

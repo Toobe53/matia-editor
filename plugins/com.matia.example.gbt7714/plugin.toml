@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Matia Authors
+# T-067 示例插件 2/3：参考文献 GB/T 7714-2015 格式化（Tier A，runtime = "python"）。
+#
+# 运行前提：S-20 的 Tier A 真实运行时**尚未正式接入**（ADR-0023 草案）；
+# 本包今天只能加载/校验，`python/main.py` 不会被执行。
+#
+# 权限取最小集：
+#   doc.read  读取选中文献节点的字段（作者/题名/出版信息）
+#   ui.menu   本包声明了 [ui] menus；缺它 UI 侧整份拒收（plugin-ui-extension §3.2）
+# 刻意**不申请** doc.write：示例命令只生成引用字符串（复制/预览），不改文档。
+[plugin]
+id = "com.matia.example.gbt7714"
+name = "GB/T 7714 引用示例"
+version = "1.0.0"
+plugin_spec_version = 1
+api_version = "1.0"
+runtime = "python"
+entry = "python/main.py"
+platforms = ["macos", "windows", "linux"]
+author = "Matia Examples"
+license = "Apache-2.0"
+description = "按 GB/T 7714-2015 把专著/期刊字段格式化为参考文献条目"
+permissions = ["doc.read", "ui.menu"]
+
+[hooks]
+on_command = "main:on_command"
+
+[[commands]]
+name = "format_gbt7714"
+title = { "zh-Hans" = "生成 GB/T 7714 引用", "en" = "Format GB/T 7714 reference", "*" = "Format reference" }
+group = "reference"
+icon = "book"
+
+[ui]
+menus = "ui/menus.json"
+
+[limits]
+timeout_ms = 5000
+memory_mb = 256
