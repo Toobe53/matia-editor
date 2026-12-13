@@ -284,11 +284,12 @@ impl Registry {
     /// 导出：先做能力检查，缺能力直接报 MT-4001（**导完才发现丢内容**是更糟的失败）
     ///
     /// 除"格式能力"外还有一道**内容门禁**（R-11）：`Page.items` 是非行内容通道
-    /// （表切片/分隔线/图/公式）。门禁按**变体**判定（v2，T-075）：`PageItem::Rule` 与
-    /// `PageItem::Image` 已由三个内置导出器真正渲染（PDF 内容流 / SVG `<line>`/`<image>` /
-    /// HTML 绝对定位 div/img），放行；`PageItem::Text` / `PageItem::TableSlice` 还没有
-    /// 消费者，仍必须拒——若放行，这些页面元素会被**静默丢弃**。缺能力与"通道已有内容、
-    /// 渲染器还没接"是同一类失败（当前导出路径装不下文档的某个特性），共用 MT-4001。
+    /// （表切片/分隔线/图/公式/注区分隔线）。门禁按**变体**判定（v2，T-075）：
+    /// `PageItem::Rule`、`PageItem::RuleSegment`（注区分隔线）与 `PageItem::Image` 已由
+    /// 三个内置导出器真正渲染（PDF 内容流 / SVG `<line>`/`<image>` / HTML 绝对定位
+    /// div/img），放行；`PageItem::Text` / `PageItem::TableSlice` 还没有消费者，仍必须拒
+    /// ——若放行，这些页面元素会被**静默丢弃**。缺能力与"通道已有内容、渲染器还没接"是
+    /// 同一类失败（当前导出路径装不下文档的某个特性），共用 MT-4001。
     pub fn export(
         &self,
         id: ExporterId,
@@ -327,10 +328,11 @@ impl Registry {
 
 /// R-11（v2）能力矩阵：返回**第一个**内置导出器尚未消费的 `PageItem` 变体名与 `items` 总数。
 ///
-/// 判据按变体而不是按导出器：三个内置导出器对 `PageItem` 的能力一致（`Rule`/`Image`
-/// 都能画，`Text`/`TableSlice` 都还没有消费者），所以一处判定即可覆盖三格式。新增变体
-/// 或某个导出器接上消费时，改这一处并同步更新 `test_render_rejects_unrenderable_page_items`、
-/// `test_render_rule_items_are_drawn` 与 `tests/image_pipeline.rs::test_image_xobject_emitted`。
+/// 判据按变体而不是按导出器：三个内置导出器对 `PageItem` 的能力一致（`Rule`/
+/// `RuleSegment`/`Image`/`Furniture` 都能画，`Text`/`TableSlice` 都还没有消费者），所以一处
+/// 判定即可覆盖三格式。新增变体或某个导出器接上消费时，改这一处并同步更新
+/// `test_render_rejects_unrenderable_page_items`、`test_render_rule_items_are_drawn` 与
+/// `tests/image_pipeline.rs::test_image_xobject_emitted`。
 fn first_unrendered_page_item(res: &LayoutResult) -> Option<(&'static str, usize)> {
     let mut total = 0usize;
     let mut first: Option<&'static str> = None;
@@ -340,6 +342,10 @@ fn first_unrendered_page_item(res: &LayoutResult) -> Option<(&'static str, usize
             match item {
                 // 已接：PDF 内容流 / SVG `<line>` / HTML 绝对定位 div（R-11 渲染通道 v1）。
                 PageItem::Rule { .. } => {}
+                // 已接（注区分隔线，D-20 第 13 条）：与 `Rule` 同一条渲染通道——PDF 描边线段
+                // （`m l S`，经 `page_point`）、SVG `<line>`、HTML 绝对定位 div、GUI 光栅器
+                // 实心横线；见 `tests/note_separator.rs::test_note_separator_four_outputs_rendered`。
+                PageItem::RuleSegment { .. } => {}
                 // 已接：PDF `/XObject /Image` / SVG `<image>` / HTML `<img>`（T-075 v1，
                 // 见 `tests/image_pipeline.rs` 的三格式内容等式）。
                 PageItem::Image(_) => {}

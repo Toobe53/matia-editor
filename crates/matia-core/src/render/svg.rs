@@ -186,27 +186,56 @@ fn push_page_images(out: &mut String, res: &LayoutResult, page: &Page) {
     }
 }
 
-/// 一页的 `PageItem::Rule` → `<line>`（R-11 渲染通道 v1）。
+/// 一页的 `PageItem::Rule` / `PageItem::RuleSegment` → `<line>`
+/// （R-11 渲染通道 v1；注区分隔线复用同一条通道）。
 ///
 /// 坐标系与字形路径完全相同：`layout::page_point` 给出 L2（纸张左上、y 向下、pt），
 /// 所以多页 SVG 的页面 `translate`/`clipPath`、单页 SVG 的 `viewBox` 会一并对线生效。
 /// 线中心 = `top + thickness/2`，`stroke-width` = `thickness`（pt，三位小数）。
+/// 横向：`Rule` 恒为版心左缘 → 版心右缘；`RuleSegment` 为 `left` → `left + width`
+/// （注区分隔线 = 版心左缘起、版心宽 30%）。
 fn push_page_rules(out: &mut String, res: &LayoutResult, page: &Page) {
     let cw = res.setup.content_width();
     for item in &page.items {
-        let PageItem::Rule { top, thickness } = item else {
-            continue;
-        };
-        let (x1, y_down) = crate::layout::page_point(res, Length::ZERO, *top);
-        let (x2, _) = crate::layout::page_point(res, cw, *top);
-        let y = y_down + thickness.to_pt_f64() / 2.0;
-        let line_width = thickness.to_pt_f64();
-        let _ = writeln!(
-            out,
-            "<line x1=\"{x1:.3}\" y1=\"{y:.3}\" x2=\"{x2:.3}\" y2=\"{y:.3}\" \
-stroke=\"#000000\" stroke-width=\"{line_width:.3}\"/>"
-        );
+        match item {
+            PageItem::Rule { top, thickness } => {
+                push_rule_line(out, res, Length::ZERO, cw, *top, *thickness);
+            }
+            PageItem::RuleSegment {
+                left,
+                width,
+                top,
+                thickness,
+            } => {
+                push_rule_line(out, res, *left, *width, *top, *thickness);
+            }
+            _ => {}
+        }
     }
+}
+
+/// 写一条水平 `<line>`（`Rule` 与 `RuleSegment` 共用的**唯一**落笔点）。
+///
+/// 几何与 [`push_page_rules`] 文档同源：两端点 `(left, top+thickness/2)` →
+/// `(left+width, top+thickness/2)`，L1→L2 走 `page_point`；两个变体共用本函数 →
+/// 同一 `(left,width,top,thickness)` 在 SVG 里逐字符相同。
+fn push_rule_line(
+    out: &mut String,
+    res: &LayoutResult,
+    left: Length,
+    width: Length,
+    top: Length,
+    thickness: Length,
+) {
+    let (x1, y_down) = crate::layout::page_point(res, left, top);
+    let (x2, _) = crate::layout::page_point(res, left + width, top);
+    let y = y_down + thickness.to_pt_f64() / 2.0;
+    let line_width = thickness.to_pt_f64();
+    let _ = writeln!(
+        out,
+        "<line x1=\"{x1:.3}\" y1=\"{y:.3}\" x2=\"{x2:.3}\" y2=\"{y:.3}\" \
+stroke=\"#000000\" stroke-width=\"{line_width:.3}\"/>"
+    );
 }
 
 /// 把一个块的行序列写成 `<path>` 元素（单页/多页两条路径共用，保证字节一致）。

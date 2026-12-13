@@ -513,12 +513,14 @@ pub struct Page {
     /// **非行内容通道**（P3，`engine-capability-spec.md` §6.3）：表切片 / 分隔线 / 图 / 公式。
     ///
     /// **字段只增，旧语义不变**：序列化与三个渲染器（PDF/HTML/SVG）读
-    /// [`Page::blocks`]，`items` 是给表格/浮动体的通道。**无表格/无图文档的 `items` 恒为空**
-    /// （因此产物与改前**逐字节相同**，I2 黄金判据见 `tests/two_pass_identity.rs` 与
+    /// [`Page::blocks`]，`items` 是给表格/浮动体的通道。**无表格/无图/无注文档的 `items`
+    /// 恒为空**（因此产物与改前**逐字节相同**，I2 黄金判据见 `tests/two_pass_identity.rs` 与
     /// `bash scripts/sample.sh` 的三份 sha256）；含表格文档从 T-020 起在表格片段处产
     /// [`PageItem::Rule`]（三线表框线，D-20 第 15 条）；含图文档从 T-017 起经
     /// [`layout_with_resources`] 在图的页内矩形处产 [`PageItem::Image`]（96dpi 定宽 +
-    /// 题注同页）。默认入口 [`layout`] **不接资源表**，所以样张（无图）的 `items` 恒为空。
+    /// 题注同页）；**有脚注的页**在注区块顶上方产 [`PageItem::RuleSegment`]（注区分隔线，
+    /// D-20 第 13 条：版心宽 30%、线宽 0.5pt，见 `layout/stack.rs::append_note_block`）。
+    /// 默认入口 [`layout`] **不接资源表**，所以样张（无图/无注）的 `items` 恒为空。
     ///
     /// 一旦某个构造点开始产非空 `items`，渲染器必须同批消费它（spec §6.3 的
     /// MT-4001 门禁判据：静默丢表/图比报错更坏）。
@@ -547,9 +549,10 @@ pub struct LayoutResult {
 /// 落进页的**非行内容**（P3 通道，`engine-capability-spec.md` §6.3）。
 ///
 /// 坐标系与 [`Block::top`] 完全相同：页内绝对 y、原点 = 版心左上、y 向下（ADR-0002 定点）。
-/// 排版侧今天的构造点有两处：T-020 的表格三线表框线（[`PageItem::Rule`]，由
-/// `layout/stack.rs` 落页时按 `Placement::rules` 产出）与 T-017 的图
-/// （[`PageItem::Image`]，由 [`layout_with_resources`] 的图盒落页时产出）。
+/// 排版侧今天的构造点有三处：T-020 的表格三线表框线（[`PageItem::Rule`]，由
+/// `layout/stack.rs` 落页时按 `Placement::rules` 产出）、T-017 的图
+/// （[`PageItem::Image`]，由 [`layout_with_resources`] 的图盒落页时产出）与注区分隔线
+/// （[`PageItem::RuleSegment`]，由 `layout/stack.rs::append_note_block` 在有注页产出）。
 /// `Text`/`TableSlice` 仍未构造。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageItem {
@@ -563,6 +566,35 @@ pub enum PageItem {
         /// 页内绝对 y（与 [`Block::top`] 同口径）
         top: Length,
         /// 线宽（也即占高）
+        thickness: Length,
+    },
+    /// **任意横向范围**的水平线段（注区分隔线，D-20 第 13 条 / T-060 规格
+    /// `docs/dev/content-format-rules.md` §1：版心宽 30%、位于注区顶部）。
+    ///
+    /// 几何与 [`PageItem::Rule`] **同一套坐标口径**（`docs/dev/coordinate-contract.md`）：
+    /// `left`/`top` 是版心左上为原点的页内绝对坐标（y 向下、1/1000pt），
+    /// `width`/`thickness` 是页内绘制尺寸；线带占 `y ∈ [top, top+thickness]`，
+    /// 线**中心**在 `top + thickness/2`。渲染器只允许经 [`page_point`] 做 L1→L2 换算（H3）。
+    ///
+    /// # 为什么不给 [`PageItem::Rule`] 加 `left`/`width` 字段
+    ///
+    /// `Rule` 的语义被钉死为"**版心宽**横线"：三个渲染器都按 `setup.content_width()`
+    /// 出线，`stack.rs` 的三线表构造点、`tests/raster_rule.rs` / `tests/table_split.rs` /
+    /// `render/registry.rs` 的规则算子断言与 `tests/robustness_adversarial.rs` 的手搓
+    /// 夹具都按"`Rule` 只有 `top`/`thickness` 两个字段"写死。给 `Rule` 加字段意味着
+    /// 同批改**所有**构造点与断言（`Rule { top, thickness }` 的结构体字面量在测试里
+    /// 出现十余处），且会让"整宽线"与"指定宽度线"在同一个变体里靠字段默认值区分——
+    /// 那是把两种语义压进一个类型。所以这里用**新变体**（additive）：`Rule` 的既有
+    /// 构造点、三线表渲染与全部断言一字不改（无表格/无注文档的产物因此逐字节不变）。
+    RuleSegment {
+        /// 线段左缘（版心内坐标；版心左缘 = [`Length::ZERO`]）
+        left: Length,
+        /// 线段宽（水平跨度；`thickness` 是纵向线宽，两者不同）
+        width: Length,
+        /// 线带**顶**的页内绝对 y（与 [`PageItem::Rule::top`] 同口径；线带占
+        /// `[top, top + thickness]`）
+        top: Length,
+        /// 线宽（纵向厚度）
         thickness: Length,
     },
     /// 图（T-075 图像管线 v1）：已解码的 RGBA8 像素 + 页内矩形（与 [`Block::top`] 同口径）。

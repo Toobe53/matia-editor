@@ -443,14 +443,18 @@ fn bleed_box_clause(setup: &PageSetup, bleed: Length) -> String {
     format!(" /BleedBox [{x0:.3} {x0:.3} {x1:.3} {y1:.3}]")
 }
 
-/// 一页的 `PageItem::Rule` → **未压缩**的 PDF 内容流（R-11 渲染通道 v1）。
+/// 一页的 `PageItem::Rule` / `PageItem::RuleSegment` → **未压缩**的 PDF 内容流
+/// （R-11 渲染通道 v1；注区分隔线复用同一条通道）。
 ///
-/// 一个 `PageItem::Rule` 写成一条描边线段（黑色、线宽 = `thickness`）：
+/// 每条线写成一个**描边线段**（黑色、线宽 = `thickness`，与 [`to_pdf_ops`] 的字形轮廓
+/// 无关）：
 /// `q 0 0 0 RG {w} w {x0} {y0} m {x1} {y1} l S Q`。
 ///
 /// 坐标口径（`docs/dev/coordinate-contract.md`）：
-/// - `Rule.top` 与 `Block::top` 同口径（版心左上、y 向下、1/1000pt）；线**中心**在
-///   `top + thickness/2`，x 从版心左缘到右缘；
+/// - `top` 与 `Block::top` 同口径（版心左上、y 向下、1/1000pt）；线**中心**在
+///   `top + thickness/2`；
+/// - 横向：`Rule` 恒为版心左缘 → 版心右缘；`RuleSegment` 为 `left` → `left + width`
+///   （注区分隔线 = 版心左缘起、版心宽 30%）；
 /// - L1→L2 一律走 [`crate::layout::page_point`]（H3：本文件不自己算页边距偏移），
 ///   L2→PDF 用户空间一律走 [`to_pdf_space`]（全文件唯一允许翻 y 的地方）。
 ///
@@ -467,23 +471,53 @@ fn rule_content_stream(res: &LayoutResult, page: &Page, page_height: f64) -> Str
     let cw = res.setup.content_width();
     let mut c = String::new();
     for item in &page.items {
-        let PageItem::Rule { top, thickness } = item else {
-            continue;
-        };
-        let (x0, y_down) = crate::layout::page_point(res, Length::ZERO, *top);
-        let (x1, _) = crate::layout::page_point(res, cw, *top);
-        // 线中心 = `top + thickness/2`。定点换 pt 之后再取半，保住半毫点精度
-        // （若先在 `Length` 上做整数除二，1 毫点的线宽会丢 0.5 毫点）。
-        let y_center = y_down + thickness.to_pt_f64() / 2.0;
-        let (_, y) = to_pdf_space(x0, y_center, page_height);
-        let line_width = thickness.to_pt_f64();
-        // 黑色描边（`RG` 的 0 0 0）+ 线宽 + 两端点 + 描边。
-        let _ = writeln!(
-            c,
-            "q 0 0 0 RG {line_width:.3} w {x0:.3} {y:.3} m {x1:.3} {y:.3} l S Q"
-        );
+        match item {
+            // 版心宽横线（三线表框线）：横向范围 = 版心宽。
+            PageItem::Rule { top, thickness } => {
+                push_rule_line(&mut c, res, page_height, Length::ZERO, cw, *top, *thickness);
+            }
+            // 任意横向范围横线（注区分隔线，D-20 第 13 条）：同一条描边线段通道。
+            PageItem::RuleSegment {
+                left,
+                width,
+                top,
+                thickness,
+            } => {
+                push_rule_line(&mut c, res, page_height, *left, *width, *top, *thickness);
+            }
+            _ => {}
+        }
     }
     c
+}
+
+/// 写一条水平描边线段（`Rule` 与 `RuleSegment` 共用的**唯一**落笔点）。
+///
+/// 几何与 [`rule_content_stream`] 文档同源：两端点 `(left, top+thickness/2)` →
+/// `(left+width, top+thickness/2)`，L1→L2 走 `page_point`、L2→PDF 走 `to_pdf_space`，
+/// 线宽 = `thickness`。两个变体共用本函数 → 同一 `(left,width,top,thickness)` 在
+/// PDF 里逐字符相同（`tests/note_separator.rs` 的内容等式据此断言算子）。
+fn push_rule_line(
+    c: &mut String,
+    res: &LayoutResult,
+    page_height: f64,
+    left: Length,
+    width: Length,
+    top: Length,
+    thickness: Length,
+) {
+    let (x0, y_down) = crate::layout::page_point(res, left, top);
+    let (x1, _) = crate::layout::page_point(res, left + width, top);
+    // 线中心 = `top + thickness/2`。定点换 pt 之后再取半，保住半毫点精度
+    // （若先在 `Length` 上做整数除二，1 毫点的线宽会丢 0.5 毫点）。
+    let y_center = y_down + thickness.to_pt_f64() / 2.0;
+    let (_, y) = to_pdf_space(x0, y_center, page_height);
+    let line_width = thickness.to_pt_f64();
+    // 黑色描边（`RG` 的 0 0 0）+ 线宽 + 两端点 + 描边。
+    let _ = writeln!(
+        c,
+        "q 0 0 0 RG {line_width:.3} w {x0:.3} {y:.3} m {x1:.3} {y:.3} l S Q"
+    );
 }
 
 // ---------------------------------------------------------------------------

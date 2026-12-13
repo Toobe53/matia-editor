@@ -38,10 +38,11 @@
 //! 3. **合成**：字形按 `(gid, 字号)` 缓存位图，逐字形 `max` 合成（覆盖率不是透明度，
 //!    重叠不应越叠越黑）；
 //! 4. **非行内容**：`Page.items` 按 items 顺序消费——
-//!    [`crate::layout::PageItem::Rule`] 画成实心横线（R-29①）、
+//!    [`crate::layout::PageItem::Rule`] / [`crate::layout::PageItem::RuleSegment`] 画成
+//!    实心横线（R-29①；后者是注区分隔线，任意横向范围）、
 //!    [`crate::layout::PageItem::Image`] 按页内矩形缩放绘制（R-34①）；
 //!    几何与 PDF/SVG/HTML 导出同口径（见 [`ItemCanvas::draw_rule`] /
-//!    [`ItemCanvas::draw_image`]）；
+//!    [`ItemCanvas::draw_rule_band`] / [`ItemCanvas::draw_image`]）；
 //! 5. **输出**：灰度覆盖率 → RGBA8（白纸黑字，alpha 恒 255）。
 //!
 //! 已知边界（**诚实清单**，M1 之前不修）：
@@ -49,8 +50,9 @@
 //! - 不做裁剪路径（clip）、复合轮廓（COLR）、彩色字体；
 //! - 一份画布一次只画一页（多页由调用方按页调用）；
 //! - 位图按整数像素落点（亚像素定位误差 ≤ 0.5px，肉眼不可见）；
-//! - `PageItem::Rule` 画成**整数像素整行/整列**（无抗锯齿、无亚像素），与字形的
-//!   覆盖率抗锯齿不同——表格三线在 1–2px 量级，实心比"一行 128 + 一行 127"更像印刷。
+//! - `PageItem::Rule` / `PageItem::RuleSegment` 画成**整数像素整行/整列**（无抗锯齿、
+//!   无亚像素），与字形的覆盖率抗锯齿不同——表格三线与注区分隔线在 1–2px 量级，
+//!   实心比"一行 128 + 一行 127"更像印刷。
 //! - `PageItem::Image` 用**最近邻**缩放（v1 的确定性选择，见
 //!   [`ItemCanvas::draw_image`]）：导出把原图交给 PDF/SVG/HTML 由阅读器做高质量缩放，
 //!   GUI 预览在非整数倍缩放下会有锯齿/摩尔纹；这是有意的"简单确定"而不是最终质量版。
@@ -422,6 +424,16 @@ impl<'a> Renderer<'a> {
                 PageItem::Rule { top, thickness } => {
                     canvas.draw_rule(&mut gray, *top, *thickness);
                 }
+                // 注区分隔线（D-20 第 13 条）：与 `Rule` 同一条实心横线通道，
+                // 横向范围由 `left`/`width` 给出（版心左缘起、版心宽 30%）。
+                PageItem::RuleSegment {
+                    left,
+                    width,
+                    top,
+                    thickness,
+                } => {
+                    canvas.draw_rule_band(&mut gray, *left, *width, *top, *thickness);
+                }
                 PageItem::Image(img) => canvas.draw_image(&mut gray, img),
                 // TD-16 / T-077：页眉页脚画字形（与正文同一绘制路径）。页眉基线为负 y、
                 // 页脚超过版心高——按规格 §2 不做"版心内裁剪"，只受画布边界约束。
@@ -547,11 +559,28 @@ struct ItemCanvas<'a> {
 }
 
 impl ItemCanvas<'_> {
-    /// 把一条 [`PageItem::Rule`] 画成实心横线（整页与局部光栅化共用；R-29①）。
+    /// 把一条 [`PageItem::Rule`] 画成**版心宽**实心横线（整页与局部光栅化共用；R-29①）。
+    ///
+    /// 等价于 [`ItemCanvas::draw_rule_band`] 取 `left = 0`、`width = 版心宽`：两个变体
+    /// 共用同一条落笔路径，所以同一 `(top, thickness)` 的 `Rule` 像素与改前逐字节相同。
+    fn draw_rule(&self, gray: &mut [u8], top: Length, thickness: Length) {
+        self.draw_rule_band(
+            gray,
+            Length::ZERO,
+            self.res.setup.content_width(),
+            top,
+            thickness,
+        );
+    }
+
+    /// 把一条横线（[`PageItem::Rule`] / [`PageItem::RuleSegment`]）画成实心横线
+    /// （整页与局部光栅化共用；R-29①，注区分隔线走同一条通道）。
     ///
     /// # 几何（与三个导出器同口径）
     ///
-    /// - 横向：**版心**左缘 → 右缘（L2 的 `[margin, margin + content_width]`）；
+    /// - 横向：`left` → `left + width`（L2 的 `[margin + left, margin + left + width]`）；
+    ///   `Rule` 取 `left = 0`、`width = 版心宽`，`RuleSegment` 取自己的 `left`/`width`
+    ///   （注区分隔线 = 版心左缘起、版心宽 30%）；
     /// - 纵向：线带占 L2 的 `[margin + top, margin + top + thickness]`，中心
     ///   `margin + top + thickness/2`（公式同 `render/pdf.rs` 的规则内容流与
     ///   `render/svg.rs` 的 `<line>`）；
@@ -565,18 +594,25 @@ impl ItemCanvas<'_> {
     /// `f64` 输出**一次性**量化（`round` 与半像素居中），没有新增浮点字段/结构，也没有
     /// 第二套坐标换算（本模块的浮点地图仍只有 `CanvasGeometry`）。
     ///
-    /// 为什么量化成整行而不是做抗锯齿：导出里的 Rule 是**实心黑线**，GUI 的 1–2px
+    /// 为什么量化成整行而不是做抗锯齿：导出里的线是**实心黑线**，GUI 的 1–2px
     /// 三线做覆盖率抗锯齿会发灰（1pt 线在 2× 缩放下变成"一行 128 + 一行 127"），
     /// 与"三线表"的观感不符；整数落点也让"局部 == 整页逐字节相等"不依赖浮点求值次序。
     ///
     /// 取整口径：`h_px = round(thickness × scale)`，**下限 1px**（0.5pt 细线在低 DPI 下
-    /// 会四舍五入成 0，取 1 保证表格线在 GUI 里真的可见——R-29 的原始症状）；整条线
+    /// 会四舍五入成 0，取 1 保证线在 GUI 里真的可见——R-29 的原始症状）；整条线
     /// 在真实线带内**居中**，所以线中心的误差 ≤ 0.5px。零/负线宽不写任何像素。
     ///
     /// 写入坐标是"整页绝对坐标 − 平移"（`buf_*` = 画布尺寸、`off_*` = 平移量，
     /// 整页路径 `off = 0`），因此局部结果与整页结果的同区域逐像素相同；
     /// 合成沿用字形的 `max`（覆盖率取并集，线与文字重叠不叠黑）。
-    fn draw_rule(&self, gray: &mut [u8], top: Length, thickness: Length) {
+    fn draw_rule_band(
+        &self,
+        gray: &mut [u8],
+        left: Length,
+        width: Length,
+        top: Length,
+        thickness: Length,
+    ) {
         let (geom, res, buf_w, buf_h, off_x, off_y) = (
             self.geom, self.res, self.buf_w, self.buf_h, self.off_x, self.off_y,
         );
@@ -584,10 +620,9 @@ impl ItemCanvas<'_> {
             // 零/负线宽没有可见墨（导出侧同样画不出线），不碰像素
             return;
         }
-        let content_w = res.setup.content_width();
         // L1→L2：与三个导出器同一个入口（不自己算页边距偏移）
-        let (x0_pt, y_band_pt) = crate::layout::page_point(res, Length::ZERO, top);
-        let (x1_pt, _) = crate::layout::page_point(res, content_w, top);
+        let (x0_pt, y_band_pt) = crate::layout::page_point(res, left, top);
+        let (x1_pt, _) = crate::layout::page_point(res, left + width, top);
         // L2→L3：唯一来源；这两次映射之后全部量化成整数
         let (x0_px, _) = geom.page_pt_to_px(x0_pt, 0.0);
         let (x1_px, _) = geom.page_pt_to_px(x1_pt, 0.0);

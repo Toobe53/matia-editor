@@ -43,6 +43,50 @@ use skrifa::GlyphId;
 const WIDOW_LINES: usize = 2;
 /// 断点之前至少保留的行数（孤行）
 const ORPHAN_LINES: usize = 2;
+
+/// 注区分隔线的线宽：**0.5 pt = 500 毫点**（D-20 第 13 条只给了"版心宽 30%"与
+/// "位于注区顶部、与正文之间留 0.5 行"；0.5pt 是本任务的既定口径，与三线表框线
+/// [`TABLE_RULE_THICKNESS`] 同一量级，见 `tests/note_separator.rs`）。
+const NOTE_RULE_THICKNESS: Length = Length::from_milli(500);
+
+/// 注区分隔线的**页级几何**（T-060 / `docs/dev/content-format-rules.md` §1：D-20 第 13 条）。
+///
+/// 两项都只由 [`PageSetup`] 决定，是**文档级常量**：
+/// - `width` = 版心宽 × 3 / 10（"版心宽 30%"，整数除法）；
+/// - `half_line` = 正文字号 / 2（"与正文之间留 0.5 行"）。
+///
+/// # 为什么随 [`Placement`] 穿过计划（而不是在落页阶段再取一次 `PageSetup`）
+///
+/// 真正 push [`PageItem::RuleSegment`] 的是落页阶段 [`append_note_block`]，它只拿得到
+/// `content_height` 与 [`NoteSection`]（注区几何是"版心底往上"的纵向账）。规划阶段
+/// [`plan_placements_from`] 有 `setup`，于是把这两项算好随计划交给落页阶段——
+/// **不改 [`materialize_shared`] 的签名**（它的调用方在 `edit/layout_cache.rs`，
+/// 属编辑层 owner 区；跨域改签名会让两边的在途工作互相 rebase）。
+///
+/// 计划里的每一行都带同一份值（文档级常量），落页阶段从首条计划取；空计划 =
+/// 没有页 = 没有注区 = 没有分隔线，取值不参与任何输出。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct NoteRuleGeometry {
+    /// 线段宽 = 版心宽 × 3 / 10（D-20 第 13 条）
+    pub(crate) width: Length,
+    /// 线带顶到注区块顶的距离 = 0.5 × 正文字号（D-20 第 13 条）
+    pub(crate) half_line: Length,
+}
+
+impl NoteRuleGeometry {
+    /// 由页面设置推出页级几何（纯整数：`content_width × 3 / 10`、`body_size / 2`）。
+    fn from_setup(setup: &PageSetup) -> Self {
+        Self {
+            // 30% 版心宽：先用 64 位中间量再收窄，避免极端版心宽在 ×3 时 i32 溢出。
+            width: Length::from_milli(
+                i32::try_from(i64::from(setup.content_width().milli()) * 3 / 10)
+                    .unwrap_or(i32::MAX),
+            ),
+            half_line: Length::from_milli(setup.body_size.milli() / 2),
+        }
+    }
+}
+
 /// 盒子 → 页。返回 `(页, 字形总数)`。
 ///
 /// **旧入口**：签名与返回类型不变，内部把每个行盒包成 [`BuiltItem::Lines`] 后
@@ -148,6 +192,12 @@ pub(crate) struct Placement {
     /// 普通行（非表格）三个 bool 全 false → 不产任何 `PageItem`，无表格文档的
     /// `Page.items` 因此保持全空（I2 黄金判据的结构性前提）。
     pub(crate) rules: TableRuleFlags,
+    /// 注区分隔线的页级几何（D-20 第 13 条）：文档级常量，规划阶段由 `PageSetup`
+    /// 算出、落页阶段（[`append_note_block`]）据此 push [`PageItem::RuleSegment`]。
+    ///
+    /// 每行都带同一份值（见 [`NoteRuleGeometry`] 的文档：为什么走计划而不是改
+    /// `materialize*` 的签名）；普通行不产任何东西 → 无注文档的 `Page.items` 仍全空。
+    pub(crate) note_rule: NoteRuleGeometry,
 }
 
 /// 一个落进计划的行要触发的三线表框线（T-020 / D-20 第 15 条）。
@@ -249,6 +299,8 @@ pub(crate) fn plan_placements_from(
     first: usize,
 ) -> Result<(Vec<Placement>, Vec<PlanCheckpoint>)> {
     let content_height = setup.content_height();
+    // 注区分隔线的页级几何（D-20 第 13 条）：文档级常量，随计划交给落页阶段。
+    let note_rule = NoteRuleGeometry::from_setup(setup);
     // T-016：只有真带注文的文档才跑注区约束（无脚注文档这条判据恒假 → 零行为）。
     let track_notes = !notes.heights.is_empty();
     let mut plan: Vec<Placement> = Vec::new();
@@ -286,6 +338,7 @@ pub(crate) fn plan_placements_from(
                     &mut at_page_start,
                     grid,
                     content_height,
+                    note_rule,
                 )?;
                 continue;
             }
@@ -310,6 +363,7 @@ pub(crate) fn plan_placements_from(
                 grid,
                 content_height,
                 setup.body_size,
+                note_rule,
             )?;
         }
         // 原实现把 `fragment`/`frag_lines` 声明在块循环内（每块从 0 起算）；
@@ -590,6 +644,8 @@ pub(crate) fn plan_placements_from(
                     } else {
                         TableRuleFlags::default()
                     },
+                    // 注区分隔线几何（文档级常量；仅在有注页被落页阶段使用）。
+                    note_rule,
                 });
                 at_page_start = false;
                 // 落地 + 记账（一对动作）：占用到本行行底，片段行数 +1
@@ -723,6 +779,7 @@ fn plan_figure(
     at_page_start: &mut bool,
     grid: Grid,
     content_height: Length,
+    note_rule: NoteRuleGeometry,
 ) -> Result<()> {
     let caption = &fig.caption;
     let m = caption.metrics;
@@ -787,6 +844,7 @@ fn plan_figure(
             page_break: page_break && index == 0,
             header_baseline: None,
             rules: TableRuleFlags::default(),
+            note_rule,
         });
     }
     pc.used = bottom;
@@ -861,6 +919,7 @@ fn plan_table_caption(
     grid: Grid,
     content_height: Length,
     body_size: Length,
+    note_rule: NoteRuleGeometry,
 ) -> Result<()> {
     let Some(meta) = table.table.as_ref() else {
         return Ok(()); // 防御：只有带题注的表块才会进这里
@@ -972,6 +1031,7 @@ fn plan_table_caption(
             page_break: page_break && line == 0,
             header_baseline: None,
             rules: TableRuleFlags::default(),
+            note_rule,
         });
     }
     // 游标推进：先记题注落页（`has_content` / 行底），再回退到"叠加段前距之前"的值，
@@ -1156,8 +1216,9 @@ fn has_legal_split(total: usize) -> bool {
 /// `items` 里只有行盒与图盒（`plan_placements` 已拒绝其他变体），所以这里把行盒
 /// （以及图盒的**题注行**）按计划搬进 `Page::blocks`，图本身写进 `Page::items`。
 /// `Page::items` 由 T-020 起为**表格片段**产三线表框线（[`PageItem::Rule`]），
-/// T-017 起为图产 [`PageItem::Image`]：普通行不产 item，无表格/无图文档的 `items`
-/// 保持全空（I2 的结构性前提）。
+/// T-017 起为图产 [`PageItem::Image`]，本任务起为**有注页**产注区分隔线
+/// （[`PageItem::RuleSegment`]，见 [`append_note_block`]）：普通行不产 item，
+/// 无表格/无图/无注文档的 `items` 保持全空（I2 的结构性前提）。
 ///
 /// # 脚注（T-016）
 ///
@@ -1176,6 +1237,12 @@ fn materialize(
     content_height: Length,
     notes: &NoteSection,
 ) -> MaterializedPages {
+    // 注区分隔线的页级几何（D-20 第 13 条）：计划里每行都带同一份文档级常量，
+    // 从这里取一次交给 [`append_note_block`]（见 [`NoteRuleGeometry`] 的文档）。
+    // 空计划 = 没有页 = 没有注区 = 不产分隔线（`unwrap_or_default` 的值不参与输出）。
+    let note_rule = plan
+        .first()
+        .map_or_else(NoteRuleGeometry::default, |p| p.note_rule);
     let mut pages: Vec<Page> = Vec::new();
     let mut current = Page {
         blocks: Vec::new(),
@@ -1256,6 +1323,7 @@ fn materialize(
                     &page_notes,
                     pages.len(),
                     content_height,
+                    note_rule,
                     &mut page_glyph_count,
                 );
                 page_starts.push(page_first_plan);
@@ -1397,6 +1465,7 @@ fn materialize(
             &page_notes,
             pages.len(),
             content_height,
+            note_rule,
             &mut page_glyph_count,
         );
         page_starts.push(page_first_plan);
@@ -1415,6 +1484,18 @@ fn materialize(
 ///
 /// 注区放在版心底往上 `注区高` 处：`top = 版心高 − Σ注文高`。占高与规划阶段
 /// （[`NoteSection::heights`]）同源，所以"规划说放得下"与"落页真的放得下"不会打架。
+///
+/// # 注区分隔线（D-20 第 13 条 / T-060 规格 `docs/dev/content-format-rules.md` §1）
+///
+/// 本页有注时，在注区块之前 push 一条 [`PageItem::RuleSegment`]：
+/// - `left = 0`（版心左缘；规格只给"版心宽 30%"，未给水平对齐，取左对齐版心左缘）；
+/// - `width = 版心宽 × 3 / 10`（`note_rule.width`，规划阶段算好的页级常量）；
+/// - `top = 注区块顶 − 0.5 × 正文字号`（`note_rule.half_line`；即线带顶在注区顶上方
+///   0.5 行，线带向下占 `thickness`）；
+/// - `thickness = 0.5 pt`（[`NOTE_RULE_THICKNESS`]）。
+///
+/// **无注页不产**：本函数在 `page_notes.is_empty()` 时提前返回，所以无脚注文档与
+/// 无注页的 `Page.items` 保持全空（I2：产物逐字节不变）。
 ///
 /// # 块文本（R-33）
 ///
@@ -1438,6 +1519,7 @@ fn append_note_block(
     page_notes: &[usize],
     page_index: usize,
     content_height: Length,
+    note_rule: NoteRuleGeometry,
     page_glyph_count: &mut usize,
 ) {
     if page_notes.is_empty() || notes.notes.is_empty() {
@@ -1537,6 +1619,14 @@ fn append_note_block(
     if lines.is_empty() {
         return;
     }
+    // 注区分隔线（D-20 第 13 条）：`Page.items` 的一条 `RuleSegment`，位置见本函数文档。
+    // 先于注区块追加，`items` 与 `blocks` 各自有序 → 视觉上（与 y 坐标）线在注文上方。
+    page.items.push(PageItem::RuleSegment {
+        left: Length::ZERO,
+        width: note_rule.width,
+        top: top - note_rule.half_line,
+        thickness: NOTE_RULE_THICKNESS,
+    });
     page.blocks.push(Block {
         id: FOOTNOTE_AREA_ID,
         fragment: u16::try_from(page_index).unwrap_or(u16::MAX),
