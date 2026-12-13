@@ -7,8 +7,9 @@
 //! - **快捷键**：`Ctrl/Cmd+Shift+P` 打开/关闭；`Esc` 关闭（[`is_open_shortcut`] /
 //!   [`is_close_shortcut`] 是唯一判定点，壳层不许另写一套）。
 //! - **候选**：`matia_presenter::commands::registry()` 的 230 条占位命令，**加上**
-//!   今天已实现的 2 条命令（`file.open` / `file.export.pdf`）—— 这两条是活动栏/菜单的
-//!   按钮动作，不在 230 条占位表里；不加进候选的话，命令面板永远执行不到"已实现"命令。
+//!   今天已实现的 4 条命令（`file.open` / `file.export.pdf` / `file.save` /
+//!   `file.save_as`）—— 这些是活动栏/菜单的按钮动作，不在 230 条占位表里；不加进
+//!   候选的话，命令面板永远执行不到"已实现"命令。
 //!   插件命令（`PluginCommandTable`）追加在内置命令之后：**不进** 230 条内置表
 //!   （ADR-0019 / T-064），只在过滤命中时出现。
 //! - **过滤**：`id` 与本地化标题的**大小写不敏感子串**匹配（无新依赖、不做模糊打分）；
@@ -45,7 +46,11 @@ pub(crate) const NOT_IMPLEMENTED_NOTICE: &str = "未实现（占位命令）";
 pub(crate) const PLUGIN_RUNTIME_UNAVAILABLE_NOTICE: &str = "插件运行时未接入（S-20）";
 
 /// 今天已实现的命令（不在 230 条占位表里；`title_key` 直接就是 i18n 键）。
-pub(crate) const IMPLEMENTED_COMMANDS: [Command; 2] = [
+///
+/// `file.save_as` 今天**没有** i18n 键（`matia-i18n` 的 8 条壳文案只到 `file.save`；
+/// 该 crate 不在 R-50 写域，由 i18n owner 补 5 语键）。缺键时 `t()` 回退成键名，
+/// 面板会显示 `file.save_as` 字面量——这是**已知的显式缺口**，不静默假装有译文。
+pub(crate) const IMPLEMENTED_COMMANDS: [Command; 4] = [
     Command {
         id: "file.open",
         title_key: "file.open",
@@ -53,6 +58,14 @@ pub(crate) const IMPLEMENTED_COMMANDS: [Command; 2] = [
     Command {
         id: "file.export.pdf",
         title_key: "file.export.pdf",
+    },
+    Command {
+        id: "file.save",
+        title_key: "file.save",
+    },
+    Command {
+        id: "file.save_as",
+        title_key: "file.save_as",
     },
 ];
 
@@ -122,7 +135,7 @@ fn matches_plugin(cmd: &PluginCommand, needle: &str, lang: Lang) -> bool {
         || cmd.title_for(locale(lang)).to_lowercase().contains(needle)
 }
 
-/// 命令面板候选过滤（纯函数，无状态）：内容 = 已实现 2 条 + `registry()` 230 条
+/// 命令面板候选过滤（纯函数，无状态）：内容 = 已实现 4 条 + `registry()` 230 条
 /// + 传入的插件命令（追加在内置命令之后）。
 ///
 /// 顺序确定：已实现命令在前（空输入时用户先看到能用的命令），随后按 `registry()` 的
@@ -161,17 +174,23 @@ pub(crate) enum CommandAction {
     OpenDocument,
     /// `file.export.pdf`：导出 PDF（壳层动作）
     ExportPdf,
+    /// `file.save`：保存当前文档（壳层动作，Ctrl/Cmd+S 同一条落点）
+    Save,
+    /// `file.save_as`：另存为（壳层动作，打开壳内路径输入框）
+    SaveAs,
     /// 占位命令：不执行，只给 [`NOT_IMPLEMENTED_NOTICE`]
     NotImplemented,
     /// 插件命令：真实运行时未接入（S-20），只给 [`PLUGIN_RUNTIME_UNAVAILABLE_NOTICE`]
     PluginRuntimeUnavailable,
 }
 
-/// 按命令 id 决定执行类别（**只认这两个已实现 id**）。
+/// 按命令 id 决定执行类别（**只认这四个已实现 id**）。
 pub(crate) fn action_for(cmd: &Command) -> CommandAction {
     match cmd.id {
         "file.open" => CommandAction::OpenDocument,
         "file.export.pdf" => CommandAction::ExportPdf,
+        "file.save" => CommandAction::Save,
+        "file.save_as" => CommandAction::SaveAs,
         _ => CommandAction::NotImplemented,
     }
 }
@@ -365,7 +384,7 @@ mod tests {
 
     #[test]
     fn test_command_palette_filter_contents() {
-        // 空输入 = 前 12 条（已实现 2 条 + registry 前 10 条）。
+        // 空输入 = 前 12 条（已实现 4 条 + registry 前 8 条；R-50③ 扩了 save/save_as）。
         let all = filter_commands("", Lang::ZhHans, &[]);
         assert_eq!(all.len(), MAX_VISIBLE, "空输入的候选必须正好 12 条");
         assert_eq!(
@@ -373,6 +392,8 @@ mod tests {
             vec![
                 "file.open",
                 "file.export.pdf",
+                "file.save",
+                "file.save_as",
                 "file.cmd00",
                 "file.cmd01",
                 "file.cmd02",
@@ -381,10 +402,8 @@ mod tests {
                 "file.cmd05",
                 "file.cmd06",
                 "file.cmd07",
-                "file.cmd08",
-                "file.cmd09",
             ],
-            "空输入的 12 条必须是已实现 2 条 + file 组前 10 条"
+            "空输入的 12 条必须是已实现 4 条 + file 组前 8 条"
         );
 
         // 标题过滤（中文）："导出" 只能命中 Export PDF 这一条（内容等式，不是数量）。
