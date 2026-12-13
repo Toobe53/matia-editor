@@ -57,6 +57,7 @@ matia-core/doc/mod.rs	is_default	非契约
 matia-core/doc/mod.rs	is_readable	契约
 matia-core/doc/mod.rs	to_canonical	契约
 matia-core/doc/resources.rs	decode_png	非契约
+matia-core/doc/resources.rs	decode_resources	非契约
 matia-core/edit/caret.rs	caret_blink_visible	非契约
 matia-core/edit/caret.rs	caret_rect	非契约
 matia-core/edit/caret.rs	move_caret	非契约

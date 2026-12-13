@@ -26,6 +26,7 @@
 //! 但调用点是**真调用**——不是装饰。
 
 use matia_core::budget::{self, BudgetVerdict};
+use matia_core::doc::resources::{decode_resources, ResourceMap};
 use matia_core::doc::{Node, Tree};
 use matia_core::edit::layout_cache::{DirtySet, LayoutCache, ReflowStats};
 use matia_core::facade::{DocumentCodec, LayoutEngine};
@@ -75,6 +76,12 @@ pub(crate) struct DirtyPage {
 /// 壳层的引擎句柄：持有文档、字体、当前页面设置与排版结果。
 pub(crate) struct ShellEngine {
     doc: MtaDoc,
+    /// `.mta` 里 `resources/**` 解码出的图像资源表（V-1 图的生产接线）。
+    ///
+    /// `new` 打开文档时从 `doc.path` 读容器建表；编辑/增量重排路径不重建它
+    /// （资源表属于文档内容，改文字不会改图）。空表 = 无图文档，排版走旧路径，
+    /// 结果与改前逐字段相同。
+    resources: ResourceMap,
     font_bytes: Vec<u8>,
     font_path: String,
     font_name: String,
@@ -106,7 +113,32 @@ pub(crate) struct ShellEngine {
 
 impl ShellEngine {
     /// 打开后的第一次排版。
+    ///
+    /// V-1 图的生产接线：先从 `doc.path` 读回容器字节建图像资源表（`resources/**`），
+    /// 再交给 [`ShellEngine::new_with_resources`]。读不到文件（内存文档/已删除路径）
+    /// 时退化为空表——与改前行为相同；真正的容器错误由 `mtafile::open` 在更早的
+    /// 步骤报 `MT-1001`/`MT-1005`。
     pub(crate) fn new(doc: MtaDoc, font_bytes: Vec<u8>, font_path: String) -> Result<Self, String> {
+        let resources = match std::fs::read(&doc.path) {
+            Ok(bytes) => decode_resources(&bytes).0,
+            Err(_) => ResourceMap::new(),
+        };
+        Self::new_with_resources(doc, font_bytes, font_path, resources)
+    }
+
+    /// 首次排版的实体（资源表由调用方给）：生产路径经 [`ShellEngine::new`]，
+    /// 测试可直接注入资源表，不必先造一个 `.mta` 文件。
+    ///
+    /// - 资源表**为空**：走既有 `LayoutCache` 全量路径（与改前逐字段相同，编辑可增量）；
+    /// - 资源表**非空**：走 [`matia_core::layout::layout_with_resources`]，并把
+    ///   `LayoutCache` 置 `None`——缓存入口不认识资源表，若让它接手会把图静默排丢；
+    ///   代价是含图文档的编辑路径回退全量重排（正确性优先，增量优化留给后续任务）。
+    fn new_with_resources(
+        doc: MtaDoc,
+        font_bytes: Vec<u8>,
+        font_path: String,
+        resources: ResourceMap,
+    ) -> Result<Self, String> {
         let setup = PageSetup::a4_default();
         let font_name = std::path::Path::new(&font_path)
             .file_name()
@@ -114,6 +146,7 @@ impl ShellEngine {
             .unwrap_or_else(|| font_path.clone());
         let mut me = Self {
             doc,
+            resources,
             font_bytes,
             font_path,
             font_name,
@@ -130,10 +163,16 @@ impl ShellEngine {
             last_dirty: None,
             glyph_cache: std::cell::RefCell::new(GlyphCache::default()),
         };
+        let t0 = std::time::Instant::now();
+        if !me.resources.is_empty() {
+            // 含图文档：资源表只能经 `layout_with_resources` 进排版，缓存路径不适用。
+            me.relayout()?;
+            me.layout_ms = t0.elapsed().as_millis() as u64;
+            return Ok(me);
+        }
         // 首次全量：优先用 `LayoutCache` 建（一次排版就留下整形器与全部中间物）；
         // 建不起来（字体解析失败等）退回既有的 `Renderer` 全量路径——两条路径产物
         // 逐字段相同，由 `crates/matia-core/tests/incremental_relayout.rs` 钉着。
-        let t0 = std::time::Instant::now();
         match me.rebuild_cache() {
             Ok(()) => {
                 me.layout_ms = t0.elapsed().as_millis() as u64;
@@ -161,7 +200,11 @@ impl ShellEngine {
     /// 全量重排（`supports_incremental_relayout() == false`，改一个字也得全量）。
     ///
     /// 错误码来源：`validate_setup` → MT-2002/5001；`Renderer::layout` → MT-2002/3001。
+    /// 含图文档（资源表非空）改走 [`ShellEngine::relayout_with_resources`]。
     pub(crate) fn relayout(&mut self) -> Result<(), String> {
+        if !self.resources.is_empty() {
+            return self.relayout_with_resources();
+        }
         // ① 参数校验（门面契约）：非法 setup 必须在排版前拦住，不产出空白页
         MatiaEngine
             .validate_setup(&self.draft)
@@ -194,6 +237,49 @@ impl ShellEngine {
         // 全量排版后重建缓存（参数面板改字号/边距后，后续编辑仍可走增量）。
         // 重建失败只是"增量不可用"，不影响本次结果：`cache = None` → 编辑回退全量。
         self.rebuild_cache_quiet();
+        Ok(())
+    }
+
+    /// 含图文档的全量重排：`layout_with_resources` + 与 [`ShellEngine::relayout`] 相同的
+    /// 记账/诊断/缓存纪律（缓存置空 = 编辑路径自动回退到这里）。
+    fn relayout_with_resources(&mut self) -> Result<(), String> {
+        // ① 参数校验：与无图路径同一道门面契约
+        MatiaEngine
+            .validate_setup(&self.draft)
+            .map_err(|e| format!("{e}"))?;
+        // ② 排版：资源表交给 `layout_with_resources`（含编号/两 pass 不动点）
+        let t0 = std::time::Instant::now();
+        let (res, _diagnostics) = {
+            let font =
+                FontRef::new(&self.font_bytes).map_err(|e| format!("MT-3001 字体解析失败：{e}"))?;
+            matia_core::layout::layout_with_resources(
+                &self.doc.tree,
+                &font,
+                &self.draft,
+                &self.resources,
+            )
+            .map_err(|e| format!("{e}"))?
+        };
+        let elapsed = t0.elapsed().as_millis() as u64;
+        // ③ 与 `Renderer::layout` 的 `ensure_laid_out` 同判据：有文字却 0 字形 = 排不出来，
+        //    不能交付白纸（这里没有 `Renderer` 的包装，所以就地复算同一条不变量）。
+        let has_text = self
+            .doc
+            .tree
+            .nodes
+            .iter()
+            .any(|node| !node.text.trim().is_empty());
+        if has_text && res.glyph_count == 0 {
+            return Err("MT-2002 排版未产出任何字形（版心放不下一行，或字体缺字形）".to_string());
+        }
+        self.setup = self.draft;
+        self.res = res;
+        self.layout_ms = elapsed;
+        self.last_reflow = None;
+        // 含图文档不提供局部重绘信息（图/题注的 items 变化时整页重绘更安全）。
+        self.last_dirty = None;
+        // 缓存入口不认识资源表：显式置空 → `relayout_dirty` 自动回退本函数。
+        self.cache = None;
         Ok(())
     }
 
@@ -268,6 +354,13 @@ impl ShellEngine {
 
     /// 重建会话级缓存（成功 = 后续编辑可走增量）。
     fn rebuild_cache(&mut self) -> Result<(), String> {
+        if !self.resources.is_empty() {
+            // 含图文档不走增量缓存：`LayoutCache` 的建流入口不接资源表，接手会静默丢图。
+            self.cache = None;
+            return Err(
+                "含图文档不使用增量重排缓存（资源表需经 layout_with_resources）".to_string(),
+            );
+        }
         let font =
             FontRef::new(&self.font_bytes).map_err(|e| format!("MT-3001 字体解析失败：{e}"))?;
         let cache =
@@ -635,6 +728,7 @@ mod tests {
     use super::*;
     use matia_core::doc::NodeProps;
     use matia_core::doc::Tree;
+    use matia_core::layout::PageItem;
 
     #[test]
     fn test_status_text_carries_page_and_glyph_counts() {
@@ -655,6 +749,7 @@ mod tests {
                     format_version: matia_core::doc::SUPPORTED_FORMAT,
                 },
             },
+            resources: ResourceMap::new(),
             font_bytes: Vec::new(),
             font_path: "FONT.otf".into(),
             font_name: "FONT.otf".into(),
@@ -822,6 +917,7 @@ mod tests {
                 title: "t".into(),
                 tree,
             },
+            resources: ResourceMap::new(),
             font_bytes: Vec::new(),
             font_path: "FONT.otf".into(),
             font_name: "FONT.otf".into(),
@@ -845,5 +941,321 @@ mod tests {
             vec![(1usize, 0u32)],
             "只有 Heading 节点进大纲，且块下标必须跳过 Table/空节点"
         );
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // V-1 图的生产接线：资源表 → layout_with_resources → items / 光栅墨像素
+    // ─────────────────────────────────────────────────────────────
+
+    /// 8×8 不透明黑 PNG（74 字节；容器接线测试用，与 CLI e2e 同一夹具）。
+    const DOT_PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 8, 8, 6,
+        0, 0, 0, 196, 15, 190, 139, 0, 0, 0, 17, 73, 68, 65, 84, 120, 218, 99, 96, 96, 96, 248, 79,
+        0, 143, 4, 5, 0, 130, 72, 63, 193, 149, 116, 84, 103, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+        96, 130,
+    ];
+
+    fn shell_font() -> Option<Vec<u8>> {
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/SourceHanSerifSC-Regular.otf"
+        ))
+        .ok()?;
+        if bytes.is_empty() {
+            None
+        } else {
+            Some(bytes)
+        }
+    }
+
+    fn plain_tree() -> Tree {
+        Tree {
+            nodes: vec![
+                Node {
+                    id: "doc-0001".into(),
+                    kind: "Document".into(),
+                    parent: None,
+                    unknown: false,
+                    text: String::new(),
+                    props: NodeProps::default(),
+                },
+                Node {
+                    id: "par-0002".into(),
+                    kind: "Paragraph".into(),
+                    parent: Some(0),
+                    unknown: false,
+                    text: "无图文档：正文第一段。".into(),
+                    props: NodeProps::default(),
+                },
+            ],
+            format_version: matia_core::doc::SUPPORTED_FORMAT,
+        }
+    }
+
+    fn figure_tree(resource: &str) -> Tree {
+        Tree {
+            nodes: vec![
+                Node {
+                    id: "doc-0001".into(),
+                    kind: "Document".into(),
+                    parent: None,
+                    unknown: false,
+                    text: String::new(),
+                    props: NodeProps::default(),
+                },
+                Node {
+                    id: "par-0002".into(),
+                    kind: "Paragraph".into(),
+                    parent: Some(0),
+                    unknown: false,
+                    text: "图前正文。".into(),
+                    props: NodeProps::default(),
+                },
+                Node {
+                    id: "fig-0003".into(),
+                    kind: "Figure".into(),
+                    parent: Some(0),
+                    unknown: false,
+                    text: resource.into(),
+                    props: NodeProps::default(),
+                },
+                Node {
+                    id: "cap-0004".into(),
+                    kind: "FigureCaption".into(),
+                    parent: Some(0),
+                    unknown: false,
+                    text: "图说明".into(),
+                    props: NodeProps::default(),
+                },
+                Node {
+                    id: "par-0005".into(),
+                    kind: "Paragraph".into(),
+                    parent: Some(0),
+                    unknown: false,
+                    text: "图后正文。".into(),
+                    props: NodeProps::default(),
+                },
+            ],
+            format_version: matia_core::doc::SUPPORTED_FORMAT,
+        }
+    }
+
+    fn black_image(width_px: u32, height_px: u32) -> matia_core::doc::resources::DecodedImage {
+        let mut rgba = Vec::with_capacity(width_px as usize * height_px as usize * 4);
+        for _ in 0..width_px as usize * height_px as usize {
+            rgba.extend_from_slice(&[0, 0, 0, 255]);
+        }
+        matia_core::doc::resources::DecodedImage {
+            width_px,
+            height_px,
+            rgba,
+        }
+    }
+
+    fn mem_doc(tree: Tree) -> MtaDoc {
+        MtaDoc {
+            path: "mem://engine-figure".into(),
+            title: "engine-figure".into(),
+            tree,
+        }
+    }
+
+    /// 含图文档：`items` 里有 `PageItem::Image`（96dpi 定宽几何）+ 光栅墨像素**多**于无图版，
+    /// 且引擎结果与 `layout_with_resources` 的独立复算逐字段相等。
+    #[test]
+    fn test_resource_document_places_image_and_raster_ink_increases() {
+        let Some(font_bytes) = shell_font() else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let tree = figure_tree("figs/dot.png");
+        let mut resources = ResourceMap::new();
+        resources.insert("figs/dot.png".into(), black_image(96, 48));
+
+        let engine = ShellEngine::new_with_resources(
+            mem_doc(tree.clone()),
+            font_bytes.clone(),
+            "FONT.otf".into(),
+            resources.clone(),
+        )
+        .expect("含图文档必须能排版");
+        let image = engine
+            .res()
+            .pages
+            .iter()
+            .flat_map(|page| page.items.iter())
+            .find_map(|item| match item {
+                PageItem::Image(image) => Some(image),
+                _ => None,
+            })
+            .expect("含图文档必须产 PageItem::Image");
+        assert_eq!(
+            (image.px_w, image.px_h),
+            (96, 48),
+            "Image 携带的像素尺寸必须来自解码资源"
+        );
+        // 96 dpi 定宽：96px × 25400/96 = 25400 毫点；48px → 12700 毫点（整数内容等式）。
+        assert_eq!(image.width, Length::from_milli(25_400));
+        assert_eq!(image.height, Length::from_milli(12_700));
+
+        // 同一棵树、空资源表：图被跳过（与改前 `layout()` 行为相同），只有文字。
+        let without = ShellEngine::new_with_resources(
+            mem_doc(tree.clone()),
+            font_bytes.clone(),
+            "FONT.otf".into(),
+            ResourceMap::new(),
+        )
+        .expect("无图版必须能排版");
+        let ink_with = engine
+            .rasterize(0, 1024, 1448)
+            .expect("含图页光栅化")
+            .ink_pixels(16);
+        let ink_without = without
+            .rasterize(0, 1024, 1448)
+            .expect("无图页光栅化")
+            .ink_pixels(16);
+        assert!(
+            ink_with > ink_without,
+            "图是黑块，含图版的墨像素必须严格更多：{ink_with} vs {ink_without}"
+        );
+
+        // 独立复算：引擎结果 == `layout_with_resources`（同一资源表、同一 setup）。
+        let font = FontRef::new(&font_bytes).expect("字体解析");
+        let (expected, _diagnostics) =
+            matia_core::layout::layout_with_resources(&tree, &font, engine.setup(), &resources)
+                .expect("复算排版");
+        assert_eq!(
+            engine.res(),
+            &expected,
+            "引擎首次排版必须与 layout_with_resources 逐字段相等"
+        );
+    }
+
+    /// 无图文档：空资源表走既有缓存路径，结果与自由函数 `layout()` 逐字段相同（改前行为）。
+    #[test]
+    fn test_no_resource_document_layout_unchanged() {
+        use matia_core::layout::layout as layout_doc;
+
+        let Some(font_bytes) = shell_font() else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let tree = plain_tree();
+        let engine = ShellEngine::new_with_resources(
+            mem_doc(tree.clone()),
+            font_bytes.clone(),
+            "FONT.otf".into(),
+            ResourceMap::new(),
+        )
+        .expect("无图文档必须能排版");
+        let font = FontRef::new(&font_bytes).expect("字体解析");
+        assert_eq!(
+            engine.res(),
+            &layout_doc(&tree, &font, engine.setup()),
+            "资源表为空时引擎结果必须与 layout() 逐字段相同（无图文档零行为变化）"
+        );
+        assert!(
+            engine.res().pages.iter().all(|page| page.items.is_empty()),
+            "无图文档的 Page.items 必须为空"
+        );
+    }
+
+    /// 生产入口：`ShellEngine::new` 从 `doc.path` 读回容器，解出 `resources/**` 并按图排版。
+    #[test]
+    fn test_open_reads_resources_from_mta_container() {
+        let Some(font_bytes) = shell_font() else {
+            eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
+            return;
+        };
+        let canonical = "format_version\t3\n\
+                         doc-0001\tDocument\t-\t0\t\n\
+                         par-0002\tParagraph\t0\t0\t图前正文。\n\
+                         fig-0003\tFigure\t0\t0\tfigs/dot.png\n\
+                         cap-0004\tFigureCaption\t0\t0\t图说明\n";
+        let manifest = br#"{"title":"engine-figure","format_version":3}"#;
+        let entries: [(&str, &[u8]); 3] = [
+            ("manifest.json", manifest),
+            ("content.canonical", canonical.as_bytes()),
+            ("resources/figs/dot.png", DOT_PNG),
+        ];
+        let mta = store_zip(&entries);
+        let dir = std::env::temp_dir().join(format!(
+            "matia-engine-figure-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let path = dir.join("book.mta");
+        std::fs::write(&path, &mta).expect("写测试 .mta");
+
+        let doc = crate::mtafile::open(&path.to_string_lossy()).expect("测试容器必须能打开");
+        let engine = ShellEngine::new(doc, font_bytes, "FONT.otf".into()).expect("含图容器排版");
+        let found = engine
+            .res()
+            .pages
+            .iter()
+            .flat_map(|page| page.items.iter())
+            .any(
+                |item| matches!(item, PageItem::Image(image) if (image.px_w, image.px_h) == (8, 8)),
+            );
+        assert!(
+            found,
+            "`ShellEngine::new` 必须从 .mta 的 resources/** 解出图并产 PageItem::Image"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 最小 STORE zip 写入器（测试专用；容器层不校验 CRC）。
+    fn store_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in entries {
+            let offset = out.len() as u32;
+            let name_len = name.len() as u16;
+            let size = data.len() as u32;
+            out.extend_from_slice(b"PK\x03\x04");
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&[0, 0]);
+            out.extend_from_slice(&[0, 0]); // STORE
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            out.extend_from_slice(&[0, 0, 0, 0]); // crc
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&[0, 0]);
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(data);
+            central.extend_from_slice(b"PK\x01\x02");
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&[0, 0]);
+            central.extend_from_slice(&[0, 0]);
+            central.extend_from_slice(&[0, 0, 0, 0]);
+            central.extend_from_slice(&[0, 0, 0, 0]); // crc
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&name_len.to_le_bytes());
+            central.extend_from_slice(&[0, 0]); // extra
+            central.extend_from_slice(&[0, 0]); // comment
+            central.extend_from_slice(&[0, 0]); // disk
+            central.extend_from_slice(&[0, 0]); // internal attrs
+            central.extend_from_slice(&[0, 0, 0, 0]); // external attrs
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let central_offset = out.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&central_offset.to_le_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out
     }
 }

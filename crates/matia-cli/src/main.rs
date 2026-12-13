@@ -123,6 +123,15 @@ fn cmd_build(args: &[String]) -> ExitCode {
         }
     };
 
+    // V-1 图的生产接线：容器里的 `resources/**` → 解码后的资源表 → 排版入口。
+    // 坏图/超限只跳过并打诊断，不阻断整份文档（`--strict` 级的用户显式要求才该阻断；
+    // v1 的 `build` 没有这个开关，默认非阻断）。无 `resources/` 条目 → 空表 + 空诊断，
+    // 后面的 `layout_with_resources` 与旧 `layout()` 结果逐字段相同。
+    let (resources, resource_issues) = matia_core::doc::resources::decode_resources(&bytes);
+    for issue in &resource_issues {
+        eprintln!("警告：图像资源已跳过 {issue}");
+    }
+
     let font_path = font_path.unwrap_or_else(|| "assets/fonts/SourceHanSerifSC-Regular.otf".into());
     let font_bytes = match std::fs::read(&font_path) {
         Ok(b) => b,
@@ -142,7 +151,21 @@ fn cmd_build(args: &[String]) -> ExitCode {
 
     let mut setup = matia_core::layout::PageSetup::a4_default();
     setup.body_size = matia_core::geom::Length::from_milli((size_pt * 1000.0) as i32);
-    let res = matia_core::layout::layout(&tree, &font, &setup);
+    let (res, layout_diagnostics) =
+        match matia_core::layout::layout_with_resources(&tree, &font, &setup, &resources) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("MT-2002 排版失败：{e}");
+                return ExitCode::FAILURE;
+            }
+        };
+    for diagnostic in &layout_diagnostics {
+        eprintln!(
+            "警告：{} {}",
+            diagnostic.code(),
+            layout_diagnostic_text(diagnostic)
+        );
+    }
     if res.pages.is_empty() {
         eprintln!("MT-2002 排版结果为空：文档没有任何可排入页面的内容");
         return ExitCode::FAILURE;
@@ -193,6 +216,34 @@ fn cmd_build(args: &[String]) -> ExitCode {
     );
     println!("  title: {title}");
     ExitCode::SUCCESS
+}
+
+/// 排版诊断 → 一句人话（stderr 提示用；不改变退出码，诊断不是失败）。
+///
+/// 编号/图排版都是**派生量**：缺图、图超高、悬空引用时内容照排，只在这里点名，
+/// 不让用户拿到一份"图悄悄没了"的 PDF 却毫无提示。
+fn layout_diagnostic_text(diagnostic: &matia_core::layout::LayoutDiagnostic) -> String {
+    use matia_core::layout::LayoutDiagnostic as D;
+    match diagnostic {
+        D::DanglingCrossRef { node, target } => {
+            format!("节点 {node} 的交叉引用目标 {target} 不存在（原文保留）")
+        }
+        D::DuplicateCrossRefTarget { node, target } => {
+            format!("节点 {node} 的交叉引用目标 {target} 重复（取文档顺序第一个）")
+        }
+        D::FigureMissingResource { node, resource } => {
+            format!("节点 {node} 的图资源 {resource} 缺失（图未排入，题注照排）")
+        }
+        D::FigureTooLarge {
+            node,
+            image_height,
+            limit,
+        } => format!(
+            "节点 {node} 的图高 {:.2}pt 超过浮动体上限 {:.2}pt（图拒放，题注照排）",
+            image_height.to_pt_f64(),
+            limit.to_pt_f64()
+        ),
+    }
 }
 
 fn cmd_dump_doc(args: &[String]) -> ExitCode {

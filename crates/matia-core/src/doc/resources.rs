@@ -30,6 +30,7 @@
 
 use std::io::Cursor;
 
+use crate::container::MtaArchive;
 use crate::error::{Code, MatiaError};
 
 /// 容器里附属资源的条目前缀（`.mta` 的 `resources/**`）。
@@ -41,6 +42,35 @@ pub const MAX_IMAGE_EDGE: u32 = 4096;
 pub const MAX_PNG_BYTES: usize = 8 * 1024 * 1024;
 /// 解码后 RGBA8 字节上限（64 MiB；= `MAX_IMAGE_EDGE² × 4`）。
 pub const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
+/// 单份 `.mta` 里图像资源的**条数**上限（64 张）。
+///
+/// 超过的部分逐条记 [`ResourceIssue`] 并跳过：这是"这份容器不像一本带图的书"
+/// 的档位，不是要拒绝整份文档——无图内容照常排版。
+pub const MAX_RESOURCE_COUNT: usize = 64;
+/// 单份 `.mta` 里全部图像资源的**原始 PNG 字节**总量上限（32 MiB）。
+///
+/// 口径是容器内**压缩前/解压后条目字节**（即 [`decode_png`] 的输入长度），
+/// 不是解码后的 RGBA 体积——解码后内存另由 [`MAX_DECODED_BYTES`]（单图 64 MiB）
+/// 与 `MAX_IMAGE_EDGE` 控制。逐条累计、超限的那一条跳过，不整体拒绝。
+pub const MAX_RESOURCES_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+
+/// 一条**被跳过**的图像资源（`decode_resources` 的非致命失败）。
+///
+/// 字段是给调用方做"点名提示"用的：CLI 打到 stderr、桌面壳可在状态栏/对话框显示。
+/// 跳过不等于静默：表里每个条目都有对应的一条 issue。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceIssue {
+    /// 资源名（[`RESOURCE_ENTRY_PREFIX`] 之后的相对路径，如 `figs/flow.png`）
+    pub name: String,
+    /// 中文说明（含 `MT-xxxx` 编号 / 触发的上限值）
+    pub message: String,
+}
+
+impl core::fmt::Display for ResourceIssue {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}：{}", self.name, self.message)
+    }
+}
 
 /// 解码后的 RGBA8 位图（`rgba.len() == width_px * height_px * 4`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +88,128 @@ pub struct DecodedImage {
 /// 键 = **资源名**（[`RESOURCE_ENTRY_PREFIX`] 之后的相对路径，如 `figs/flow.png`），
 /// 与语义树 `Figure` 节点的 `text` 同一口径——排版层只用这一张表，不碰容器/文件系统。
 pub type ResourceMap = std::collections::BTreeMap<String, DecodedImage>;
+
+/// 从一份 `.mta` 容器字节里解码全部图像资源（`resources/**` 条目 → [`ResourceMap`]）。
+///
+/// 键 = [`RESOURCE_ENTRY_PREFIX`] 之后的相对路径（与语义树 `Figure.text` 同一口径），
+/// 值 = [`decode_png`] 的 RGBA8 结果。这是 CLI/桌面壳"读容器 → 建资源表 → 调
+/// [`crate::layout::layout_with_resources`]"这条生产链路的唯一入口。
+///
+/// # 容器侧
+///
+/// 用 [`MtaArchive::open`] 取中央目录里的**全部条目名**（这是 core 里既有的可枚举
+/// 接口），再用 [`crate::container::read_entry`] 逐条读字节——与 `layout_with_resources`
+/// 文档里约定的容器通道同源。容器打不开（缺 `manifest.json`/`content.canonical` 等）
+/// 时返回空表 + 空诊断：那是调用方的**容器错误**通道（`MtaArchive::open` 的 `MT-1001`/
+/// `MT-1004`），不是"资源坏了"。
+///
+/// # 语义
+///
+/// - 没有 `resources/` 条目（或全部不是 `.png`）→ 空表、无 issue：无图文档**零行为变化**；
+/// - 目录条目（名字以 `/` 结尾）跳过；非 `.png` 的附属资源（将来字体/样式）跳过，
+///   **不算**图像、不记 issue；
+/// - 单图原始字节 > [`MAX_PNG_BYTES`]（8 MiB）、总量 > [`MAX_RESOURCES_TOTAL_BYTES`]
+///   （32 MiB）、条数 > [`MAX_RESOURCE_COUNT`]（64）、解码失败 → 该条记
+///   [`ResourceIssue`] 并跳过，**不 panic、不阻断**其余资源与文档排版；
+/// - 名字先排序再处理：上限触顶时"保留哪 64 张"不依赖 zip 中央目录的声明顺序
+///   （同一份容器的结果确定）。
+///
+/// # 例
+///
+/// ```
+/// let bytes = std::fs::read("../../bench/a10-minimal/book.mta").unwrap_or_default();
+/// if !bytes.is_empty() {
+///     let (resources, issues) = matia_core::doc::resources::decode_resources(&bytes);
+///     assert!(resources.is_empty(), "A-10 样张没有 resources/ 条目");
+///     assert!(issues.is_empty(), "没有资源就没有诊断");
+/// }
+/// ```
+pub fn decode_resources(container_bytes: &[u8]) -> (ResourceMap, Vec<ResourceIssue>) {
+    let mut resources = ResourceMap::new();
+    let mut issues = Vec::new();
+    // 容器打不开 = 调用方该走容器错误通道；这里退化为空表（不是资源问题）。
+    let Ok(archive) = MtaArchive::open(container_bytes) else {
+        return (resources, issues);
+    };
+    let mut names: Vec<String> = archive
+        .entries()
+        .into_iter()
+        .filter_map(|name| name.strip_prefix(RESOURCE_ENTRY_PREFIX))
+        .filter(|rel| !rel.is_empty() && !rel.ends_with('/'))
+        .map(str::to_string)
+        .collect();
+    // 确定性：上限触顶时保留哪些条目与中央目录顺序无关。
+    names.sort();
+
+    let mut image_count = 0usize;
+    let mut total_bytes = 0usize;
+    for name in names {
+        if !name.to_ascii_lowercase().ends_with(".png") {
+            // 非 PNG 的 `resources/**` 不是图像（将来可能有字体/样式附属资源）：
+            // 不是错误，不占图像配额，也不产诊断。
+            continue;
+        }
+        if image_count >= MAX_RESOURCE_COUNT {
+            issues.push(ResourceIssue {
+                name,
+                message: format!(
+                    "MT-4001 图像：资源条数超过上限 {MAX_RESOURCE_COUNT}，已跳过（其余资源照常解码）"
+                ),
+            });
+            continue;
+        }
+        image_count = image_count.saturating_add(1);
+        let entry = format!("{RESOURCE_ENTRY_PREFIX}{name}");
+        let Some(bytes) = crate::container::read_entry(container_bytes, &entry) else {
+            issues.push(ResourceIssue {
+                name,
+                message: "MT-4001 图像：容器条目读取/解压失败".to_string(),
+            });
+            continue;
+        };
+        if bytes.len() > MAX_PNG_BYTES {
+            issues.push(ResourceIssue {
+                name,
+                message: format!(
+                    "MT-4001 图像：PNG 数据过大：{} 字节 > 单图上限 {} 字节",
+                    bytes.len(),
+                    MAX_PNG_BYTES
+                ),
+            });
+            continue;
+        }
+        let Some(next_total) = total_bytes.checked_add(bytes.len()) else {
+            issues.push(ResourceIssue {
+                name,
+                message: "MT-4001 图像：资源总量溢出".to_string(),
+            });
+            continue;
+        };
+        if next_total > MAX_RESOURCES_TOTAL_BYTES {
+            issues.push(ResourceIssue {
+                name,
+                message: format!(
+                    "MT-4001 图像：资源总量超过上限 {} 字节，已跳过",
+                    MAX_RESOURCES_TOTAL_BYTES
+                ),
+            });
+            continue;
+        }
+        // 总量按"读进来的条目字节"累计：坏图也占读入预算（先算预算再解码，
+        // 与单图上限同一顺序），否则一批坏图可以绕过总量闸门把内存吃光。
+        total_bytes = next_total;
+        match decode_png(&bytes) {
+            Ok(image) => {
+                resources.insert(name, image);
+            }
+            Err(e) => issues.push(ResourceIssue {
+                name,
+                message: e.to_string(),
+            }),
+        }
+    }
+    (resources, issues)
+}
 
 /// 构造一条带稳定编号的图像错误。
 ///
@@ -191,6 +343,80 @@ pub fn decode_png(bytes: &[u8]) -> Result<DecodedImage, MatiaError> {
 mod tests {
     use super::*;
 
+    /// 8×8 不透明黑 PNG（74 字节，测试夹具；`png` crate 编码后的固定字节）。
+    const DOT_PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 8, 8, 6,
+        0, 0, 0, 196, 15, 190, 139, 0, 0, 0, 17, 73, 68, 65, 84, 120, 218, 99, 96, 96, 96, 248, 79,
+        0, 143, 4, 5, 0, 130, 72, 63, 193, 149, 116, 84, 103, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+        96, 130,
+    ];
+
+    const MANIFEST: &[u8] = br#"{"title":"resource-test","format_version":3}"#;
+    const CANONICAL: &[u8] = b"format_version\t3\ndoc-0001\tDocument\t-\t0\t\n";
+
+    /// 最小 STORE zip 写入器（容器层不校验 CRC；测试只为造 `.mta`，不引新依赖）。
+    fn store_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in entries {
+            let offset = out.len() as u32;
+            let name_len = name.len() as u16;
+            let size = data.len() as u32;
+            // 本地文件头
+            out.extend_from_slice(b"PK\x03\x04");
+            out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            out.extend_from_slice(&[0, 0]); // flags
+            out.extend_from_slice(&[0, 0]); // method = STORE
+            out.extend_from_slice(&[0, 0, 0, 0]); // time + date
+            out.extend_from_slice(&[0, 0, 0, 0]); // crc（容器层不校验）
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&[0, 0]); // extra len
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(data);
+            // 中央目录条目
+            central.extend_from_slice(b"PK\x01\x02");
+            central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+            central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            central.extend_from_slice(&[0, 0]); // flags
+            central.extend_from_slice(&[0, 0]); // method
+            central.extend_from_slice(&[0, 0, 0, 0]); // time + date
+            central.extend_from_slice(&[0, 0, 0, 0]); // crc
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&name_len.to_le_bytes());
+            central.extend_from_slice(&[0, 0]); // extra len
+            central.extend_from_slice(&[0, 0]); // comment len
+            central.extend_from_slice(&[0, 0]); // disk start
+            central.extend_from_slice(&[0, 0]); // internal attrs
+            central.extend_from_slice(&[0, 0, 0, 0]); // external attrs
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let central_offset = out.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&[0, 0]); // this disk
+        out.extend_from_slice(&[0, 0]); // central disk
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&central_offset.to_le_bytes());
+        out.extend_from_slice(&[0, 0]); // comment len
+        out
+    }
+
+    /// 一份带任意资源的 `.mta`（manifest + canonical 固定，附加条目由调用方给）。
+    fn container(extra: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut entries: Vec<(&str, &[u8])> = vec![
+            ("manifest.json", MANIFEST),
+            ("content.canonical", CANONICAL),
+        ];
+        entries.extend_from_slice(extra);
+        store_zip(&entries)
+    }
+
     fn encode_png(width: u32, height: u32, color: png::ColorType, data: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         {
@@ -217,6 +443,112 @@ mod tests {
                 .rgba,
             vec![1, 2, 3, 255],
             "RGB → RGBA 必须补 alpha=255"
+        );
+    }
+
+    /// 生产链路的正样本：`resources/**` 条目 → 键 = 前缀后相对路径、值 = 解码像素。
+    #[test]
+    fn test_decode_resources_reads_png_entries() {
+        let bytes = container(&[
+            ("resources/figs/dot.png", DOT_PNG),
+            // 非 PNG 附属资源不是图像：不进行、不占配额、不产诊断
+            ("resources/styles/theme.json", b"{}"),
+            // 目录条目不是文件
+            ("resources/figs/", b""),
+        ]);
+        let (resources, issues) = decode_resources(&bytes);
+        assert!(issues.is_empty(), "合法资源不该有诊断：{issues:?}");
+        assert_eq!(resources.len(), 1, "只有 dot.png 是图像资源");
+        let image = resources.get("figs/dot.png").expect("键 = 前缀后相对路径");
+        assert_eq!((image.width_px, image.height_px), (8, 8));
+        assert_eq!(image.rgba.len(), 8 * 8 * 4);
+        assert_eq!(
+            &image.rgba[..4],
+            &[0, 0, 0, 255],
+            "夹具是 8×8 不透明黑：RGBA 首像素必须逐字节相等"
+        );
+    }
+
+    /// 无 `resources/` 条目 → 空表、空诊断（无图文档零行为变化的前提）。
+    #[test]
+    fn test_decode_resources_without_resources_is_empty() {
+        let (resources, issues) = decode_resources(&container(&[]));
+        assert!(resources.is_empty());
+        assert!(issues.is_empty());
+        // 根本不是容器的字节也不能 panic：调用方的容器错误通道负责报错。
+        let (resources, issues) = decode_resources(b"not a zip");
+        assert!(resources.is_empty());
+        assert!(issues.is_empty());
+    }
+
+    /// 坏图：跳过并保留诊断，其余资源/文档不受影响（不 panic、不阻断）。
+    #[test]
+    fn test_decode_resources_bad_png_is_issue_not_panic() {
+        let bytes = container(&[
+            ("resources/figs/bad.png", b"not a png"),
+            ("resources/figs/dot.png", DOT_PNG),
+        ]);
+        let (resources, issues) = decode_resources(&bytes);
+        assert_eq!(resources.len(), 1, "好图必须照常解码");
+        assert!(resources.contains_key("figs/dot.png"));
+        assert_eq!(issues.len(), 1, "坏图恰好一条诊断：{issues:?}");
+        assert_eq!(issues[0].name, "figs/bad.png");
+        assert!(
+            issues[0].message.contains("MT-4001") && issues[0].message.contains("图像"),
+            "诊断必须带稳定编号与「图像」字样：{}",
+            issues[0].message
+        );
+    }
+
+    /// 条数上限：第 65 张起逐条记诊断并跳过，前 64 张照常解码。
+    #[test]
+    fn test_decode_resources_count_limit() {
+        let mut entries: Vec<(String, &[u8])> = Vec::new();
+        for i in 0..(MAX_RESOURCE_COUNT + 2) {
+            entries.push((format!("resources/figs/p{i:03}.png"), DOT_PNG));
+        }
+        let borrowed: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(name, data)| (name.as_str(), *data))
+            .collect();
+        let bytes = container(&borrowed);
+        let (resources, issues) = decode_resources(&bytes);
+        assert_eq!(
+            resources.len(),
+            MAX_RESOURCE_COUNT,
+            "只保留前 {MAX_RESOURCE_COUNT} 张图"
+        );
+        assert_eq!(issues.len(), 2, "超出的 2 张必须各有一条诊断");
+        for issue in &issues {
+            assert!(
+                issue.message.contains(&MAX_RESOURCE_COUNT.to_string()),
+                "诊断必须点名条数上限：{}",
+                issue.message
+            );
+        }
+    }
+
+    /// 总量上限：累计原始字节 > 32 MiB 的条目跳过并记诊断，不整体拒绝。
+    #[test]
+    fn test_decode_resources_total_bytes_limit() {
+        // 5 × 7 MiB 伪 PNG（每张单图 < 8 MiB 上限；总量 35 MiB > 32 MiB）。
+        let chunk = vec![0u8; 7 * 1024 * 1024];
+        let entries: Vec<(String, &[u8])> = (0..5)
+            .map(|i| (format!("resources/figs/big{i}.png"), chunk.as_slice()))
+            .collect();
+        let borrowed: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(name, data)| (name.as_str(), *data))
+            .collect();
+        let bytes = container(&borrowed);
+        let (resources, issues) = decode_resources(&bytes);
+        assert!(resources.is_empty(), "伪 PNG 都解码失败，不该产图");
+        assert!(
+            issues.iter().any(|issue| issue
+                .message
+                .contains(&MAX_RESOURCES_TOTAL_BYTES.to_string())),
+            "必须有一条诊断点名总量上限 {}：{issues:?}",
+            MAX_RESOURCES_TOTAL_BYTES
         );
     }
 }
