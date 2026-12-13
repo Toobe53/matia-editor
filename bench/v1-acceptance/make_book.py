@@ -22,7 +22,7 @@
 A-10 验的是「语义树 → layout → PDF」这条最小主路径，故意把表格/图/目录挡在门外；
 本验收文档验的是**反方向**——把已接通的节点全部放进去，看它们能不能一起排出来。
 两者的共同纪律是同一份：`manifest.json` 的 `features_required` **只声明引擎真正支持的
-特性**（当前 `SUPPORTED_FEATURES == ["table"]`），否则 `matia build` 必须按 TD-12 拒绝
+特性**（当前 `SUPPORTED_FEATURES` = R-56① 登记的 8 项，见 `crates/matia-core/src/doc/mod.rs`），否则 `matia build` 必须按 TD-12 拒绝
 打开（MT-1005）——那不是失败，是规范要求的诚实。
 
 容器生成方式与 `bench/a10-minimal/make_book.py`、`bench/b1-stress-book/build_book.py`
@@ -644,7 +644,7 @@ def make_manifest(node_count):
             "author": "AUTHOR_NAME",
             "template": "jiaofu-a4-math",
             "encrypted": False,
-            # 只声明引擎真正支持的特性（SUPPORTED_FEATURES 当前只有 table，见
+            # 只声明引擎真正支持的特性（= R-56① 登记的 8 项，见
             # crates/matia-core/src/doc/mod.rs）。多声明任何一项 → MT-1005 拒绝打开。
             "features_required": [
                 "table", "figure", "footnote", "toc", "figure-list",

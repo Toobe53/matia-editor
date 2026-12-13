@@ -107,9 +107,6 @@ export3_bin() {
   return 1
 }
 EXPORT3="${MATIA_EXPORT3:-}"
-if [ -z "$EXPORT3" ] && candidate="$(export3_bin)"; then
-  [ -x "$candidate" ] && EXPORT3="$candidate"
-fi
 if [ -z "$EXPORT3" ]; then
   echo "  构建 bench/v1-acceptance/export3（cargo build，manifest-path）…"
   # 显式 target 目录：export3 是独立 crate，默认会落到它自己的 target/，与 CLI 的 target 不同。

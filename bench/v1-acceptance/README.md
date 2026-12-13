@@ -103,12 +103,11 @@ canonical 70 856 字节（UTF-8）、14 个 `resources/figs/*.png`。
 
 ## 5. 已知限制 / 偏离（必须知道）
 
-1. **`matia build` 只导出 PDF**（v1 的 A-10 主路径）。SVG/HTML 的 core 通道（`Registry`）
-   已实现并可导出，但 CLI 还没有多格式参数。验收要证明"三格式同源"，所以本目录带一个
-   `export3` 小工具：它**完全复用 CLI 的入口**（`MtaArchive::open` →
-   `Tree::from_canonical_bytes` → `decode_resources` → `layout_with_options` →
-   `Registry::export`），只是把三格式一次导出并打印统计。CLI 补上三格式接线后
-   `export3/` 可直接删除。**这是 CLI 的接线缺口，不是验收文档的缺口。**
+1. **CLI 已支持多格式导出（R-56②）**：`matia build … --format pdf,svg,html`（默认 pdf；
+   逗号/重复 flag 均可，`-o` 多格式时为目录）。本目录的 `export3` 小工具**保留**为独立交叉
+   核验器：它**完全复用 CLI 的入口**（`MtaArchive::open` → `Tree::from_canonical_bytes` →
+   `decode_resources` → `layout_with_options` → `Registry::export`）并打印结构化统计，
+   `verify.sh` 用它断言"CLI --headers PDF 与 export3 --headers PDF 逐字节相同"。
 2. **页眉页脚不进 PDF 文本层**：它们是字形轮廓（9 pt 路径），视觉可见、不可复制/搜索。
    这是有意的取舍（页眉页脚是版式装置，不是内容），所以 `verify.sh` 用"页面元素数量 +
    开关前后页数/字形数不变"来断言，而不是从文本层找书名。
@@ -117,10 +116,11 @@ canonical 70 856 字节（UTF-8）、14 个 `resources/figs/*.png`。
    导出）。本样张**刻意不含**这些节点 —— 验收文档断言"构建 stderr 零诊断"，把
    "不支持节点会被点名" 作为限制记录在这里，而不是塞进样张制造噪音。
 4. **`features_required` 已声明 R-56① 登记的 8 项**（`table/figure/footnote/toc/figure-list/crossref/page-number/header-footer`）：
-   早期 `doc::SUPPORTED_FEATURES` 只有
-   `["table"]`（每往清单加一项都要先有"真的排出来了"的测试）。图/脚注/目录/交叉引用
-   已经能排，但特性门尚未登记它们 —— 也就是说这些能力目前**不受** `features_required`
-   保护（这一条本身是值得后续补的缺口）。
+   `doc::SUPPORTED_FEATURES` 现在就是这 8 项（2026-12-14 登记；每项都先有"真的排出来了"
+   的测试）。`image`（位图只在 `figure` 语义下进排版）与 `math/exercise/multicolumn/endnote`
+   等**仍会被 MT-1005 拒绝**——这正是规范要求的诚实拒绝。**注意**：`header-footer` 的能力已
+   登记，但渲染是显式开启（CLI `--headers` / 桌面 `headers=1`；默认关以保样张字节），
+   默认是否开启属产品决策（R-39），本样张用 `--headers` 验证。
 5. **表格 v1**：单元格不换行、不支持 rowspan/colspan、没有表目录（`TableList` 见 ③）。
    表 1-1 的行文本刻意控制在一行内，避免把"列宽分配"与"单元格换行"混在一起验。
 6. **debug 构建的导出很慢**：本样张 14 张 1400×875 PNG 在 debug 构建里用纯 Rust DEFLATE
@@ -139,7 +139,7 @@ canonical 70 856 字节（UTF-8）、14 个 `resources/figs/*.png`。
 |---|---|---|
 | `bench/a10-minimal` | A-10 最小路径：只用标题/段落，验"语义树 → layout → PDF" | 不写 `features_required` |
 | `bench/b1-stress-book` | B1 压力书：36 类边界、20 种节点 | 声明 8 项 → **MT-1005 拒绝**（诚实拒绝） |
-| **`bench/v1-acceptance`** | **v1 验收：已支持节点的真实合排 + 从产物复算** | 只声明 `table`（当前唯一受支持特性） |
+| **`bench/v1-acceptance`** | **v1 验收：已支持节点的真实合排 + 从产物复算** | 声明 R-56① 的 8 项（全部已登记） |
 
 ---
 
