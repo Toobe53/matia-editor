@@ -319,6 +319,28 @@ fn decode(bytes: &[u8], e: &DirEntry) -> Result<Vec<u8>> {
 
 // ---------------------------------------------------------------- 公开 API
 
+/// 解析中央目录并逐条解码，`keep` 决定保留哪些条目（**目录只解析一次**）。
+///
+/// 这是 [`read_entry`] 与 [`read_entries`] 共用的唯一解析路径：不存在"批量读取
+/// 另写一套容器语义"的第二份实现。返回 `None` 的条件与 [`read_entry`] 逐条解码
+/// 失败时一致：目录坏 / 条目数据坏 / 解压失败。**条目名不是 UTF-8 的条目跳过**
+/// （与 [`MtaArchive::open`] 的 `entries()` 同口径：`.mta` 的条目名全是 ASCII，
+/// 陌生条目不该让整份容器读不了）。
+fn decoded_entries(bytes: &[u8], keep: impl Fn(&str) -> bool) -> Option<Vec<(String, Vec<u8>)>> {
+    let entries = directory(bytes).ok()?;
+    let mut out = Vec::with_capacity(entries.len());
+    for e in &entries {
+        let Some(name) = e.name(bytes) else {
+            continue;
+        };
+        if !keep(name) {
+            continue;
+        }
+        out.push((name.to_string(), decode(bytes, e).ok()?));
+    }
+    Some(out)
+}
+
 /// 读一个条目（任意名字）：找到并成功解压才 `Some`，其余情况一律 `None`。
 ///
 /// 语义是「**只读、无状态、失败即 `None`**」：GUI 侧拿它取 `resources/**`、`styles.json`
@@ -328,6 +350,9 @@ fn decode(bytes: &[u8], e: &DirEntry) -> Result<Vec<u8>> {
 /// 与 [`MtaArchive::open`] **共用同一个解析器**（同一个 `directory` + `decode`），
 /// 不存在"两个实现读同一份容器"的第二份语义。
 ///
+/// 要读**多个**条目时不要循环调本函数：每次调用都会重解析一遍中央目录，
+/// N 个条目就是 N 次目录扫描（O(N²)）。用 [`read_entries`]（目录只解析一次）。
+///
 /// ```
 /// let bytes = std::fs::read("../../bench/a10-minimal/book.mta").unwrap_or_default();
 /// if let Some(manifest) = matia_core::container::read_entry(&bytes, "manifest.json") {
@@ -336,9 +361,47 @@ fn decode(bytes: &[u8], e: &DirEntry) -> Result<Vec<u8>> {
 /// assert!(matia_core::container::read_entry(&bytes, "no-such-entry").is_none());
 /// ```
 pub fn read_entry(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
-    let entries = directory(bytes).ok()?;
-    let e = entries.iter().find(|e| e.name(bytes) == Some(name))?;
-    decode(bytes, e).ok()
+    // 走与 read_entries 同一条"目录只解析一次"的内部路径；目录里同名条目已被
+    // `directory` 拒绝重复，因此最多命中一条，`pop` 即该条目的解码结果。
+    decoded_entries(bytes, |n| n == name)?
+        .pop()
+        .map(|(_, data)| data)
+}
+
+/// 一次性读取**全部**条目：中央目录只解析一次，逐条解码（R-38）。
+///
+/// # 为什么需要它
+///
+/// [`read_entry`] 每次调用都重解析一遍中央目录；要读 N 个条目（例如
+/// `resources/**`、`meta/*`）就是 N 次目录扫描，总代价 O(N²)。本函数把目录解析
+/// 收敛成一次，之后只是逐条 `decode`。
+///
+/// # 语义（与 [`read_entry`] 一致的部分）
+///
+/// - **只读、无状态**：不缓存、不加锁，两次调用结果相同；
+/// - 目录解析失败 → `None`；
+/// - 条目名不是 UTF-8 → 跳过（见 `MtaArchive::open` 的 `entries()` 口径）；
+/// - 顺序 = 中央目录声明顺序（与 [`MtaArchive::entries`] 相同）。
+///
+/// # 语义（批量特有的部分）
+///
+/// **失败即 `None`，不返回部分结果**：任一条目解码失败（数据截断/CRC 不符/
+/// 解压失败/超过单条目 256 MiB 上限）整批返回 `None`。要"坏条目跳过、好条目照读"
+/// 就逐条调 [`read_entry`]（它给的是逐条目语义）。注意本函数会解码**全部**条目，
+/// 内存占用是各条目解压后大小之和——谨慎用于不可信大容器。
+///
+/// # 例
+///
+/// ```
+/// let bytes = std::fs::read("../../bench/a10-minimal/book.mta").unwrap_or_default();
+/// if !bytes.is_empty() {
+///     if let Some(entries) = matia_core::container::read_entries(&bytes) {
+///         assert!(entries.iter().any(|(name, _)| name == "manifest.json"));
+///     }
+/// }
+/// ```
+pub fn read_entries(bytes: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+    decoded_entries(bytes, |_| true)
 }
 
 /// 打开一个 `.mta` 容器（只做容器层，不碰语义树、不做特性门）。

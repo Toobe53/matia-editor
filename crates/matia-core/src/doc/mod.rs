@@ -112,6 +112,33 @@ pub const SUPPORTED_FORMAT: u16 = 4;
 /// 所以在 v4 之后把 v1 一起拒掉是**能力倒退**、不是契约要求。
 pub const MIN_SUPPORTED_FORMAT: u16 = 1;
 
+// ---------------------------------------------------------------- R-38 资源上限
+//
+// canonical 是**外部输入**（用户文件/第三方工具/插件写出），下列四道上限是
+// "防内存放大"的防线，不是排版能力限制。合法语料离每一道都远得很：
+// `bench/b1-stress-book` 的 canonical 是 301 153 字节 / 2 364 节点。
+
+/// canonical 解析的**节点数上限**（R-38）：超过即 `MT-1002`。
+///
+/// 节点数直接决定 `Tree::nodes` 的堆占用（每个 [`Node`] 三个 `String` + props），
+/// 没有上限时一份几十 MiB 的文本可以把内存放大到 GB 级。200 000 节点 ≈ 百万字级
+/// 书稿的十几倍（b1 压力书只有 2 364 节点），所以它只拦"不像文档的输入"。
+pub const MAX_NODES: usize = 200_000;
+
+/// canonical 解析的**行数上限**（R-38）：含版本头与空行，超过即 `MT-1002`。
+///
+/// 与节点数的分工：空行不产生节点，但同样要被扫一遍；两份上限共同封住
+/// "用海量空行/超短行拖垮解析"的路径。
+pub const MAX_LINES: usize = 500_000;
+
+/// canonical 解析的**单字段字节上限**（R-38）：id/kind/parent/unknown/text/props
+/// 任一列超过即 `MT-1002`。1 MiB ≈ 35 万汉字，单字段超它不像正常文档。
+pub const MAX_FIELD_BYTES: usize = 1024 * 1024;
+
+/// canonical **总字节上限**（R-38）：解析前先检查，超过即 `MT-1002`，
+/// 不做 UTF-8 校验、不留中间副本。64 MiB 是合法语料（b1 301 KB）的两个数量级以上。
+pub const MAX_CANONICAL_BYTES: usize = 64 * 1024 * 1024;
+
 /// props 的 canonical 列编码：`k=v;k=v`，键序固定，全默认返回空串。
 ///
 /// 列里不许出现制表符/换行（它是 TSV 的第 6 列），键名固定 2 字符且只含 `[a-z]`，
@@ -246,7 +273,32 @@ impl Tree {
     /// **v3 文档直接读得出来**（`format_version` 保留 3，props 全默认）——这就是
     /// "自动迁移、不报错"的落点：迁移在内存形态上已经发生（`Node.props` 恒存在），
     /// 显式升版由 [`crate::migrate::v3_to_v4`] 负责。
+    ///
+    /// # 版本门（R-38 修正）
+    ///
+    /// 只接受 [`is_readable`] 为真的版本，即闭区间
+    /// `[MIN_SUPPORTED_FORMAT, SUPPORTED_FORMAT]`。过新 → `MT-1003`（既有行为不变）；
+    /// **`format_version 0`** 过去会被接受（`is_readable(0) == false` 却读得进），
+    /// 现在同样报 `MT-1003`——版本门与 [`is_readable`] 是**同一个判据**，
+    /// 由 `tests/canonical_limits.rs` 逐版本钉住（0 拒、1..=4 过、5 拒）。
+    ///
+    /// # 资源上限（R-38）
+    ///
+    /// 解析前检查总字节（[`MAX_CANONICAL_BYTES`]），解析中增量检查行数
+    /// （[`MAX_LINES`]）、节点数（[`MAX_NODES`]）、单字段字节（[`MAX_FIELD_BYTES`]）。
+    /// 超限一律 `MT-1002`，detail 点名"实际值 超过上限 上限值"（不猜、不截断解析）。
+    /// 合法大文档不受影响（判据见 `tests/canonical_limits.rs::test_legal_large_document_still_reads`）。
     pub fn from_canonical(s: &str) -> crate::error::Result<Tree> {
+        // R-38：总字节上限在**最前面**——比 UTF-8 校验、比任何分配都早。
+        if s.len() > MAX_CANONICAL_BYTES {
+            return Err(MatiaError::new(
+                Code::DocMalformed,
+                format!(
+                    "canonical 总字节 {} 超过上限 {MAX_CANONICAL_BYTES}",
+                    s.len()
+                ),
+            ));
+        }
         let mut lines = s.lines();
         let head = lines
             .next()
@@ -262,22 +314,64 @@ impl Tree {
                 format!("文档格式版本过高：{ver}（本机最高支持 {SUPPORTED_FORMAT}）"),
             ));
         }
+        // R-38：版本门与 `is_readable` 一致——低于 MIN 的版本（含历史上的 v0 缺口）
+        // 也必须拒绝。`Code::DocVersionUnsupported` 的语义就是"太新，或早于 当前-2"。
+        if ver < MIN_SUPPORTED_FORMAT {
+            return Err(MatiaError::new(
+                Code::DocVersionUnsupported,
+                format!("文档格式版本过低：{ver}（本机最低支持 {MIN_SUPPORTED_FORMAT}）"),
+            ));
+        }
         let mut nodes = Vec::new();
         // 节点 id 的唯一性：`to_canonical` 会原样写出，重复 id 一旦进内存，
         // 编辑层/插件按 id 寻址就会命中"两份不同内容"，且没有稳定判据判断哪份算数。
         // canonical 是外部输入，所以在这里整份拒绝（MT-1002），不静默留第一份。
+        // 容量也按 R-38 封顶：`s.len()/32` 在 64 MiB 输入上会预分配约 200 万格，
+        // 这里最多按节点上限预分配（超出后正常增长，不影响正确性）。
         let mut seen_ids: std::collections::HashSet<&str> =
-            std::collections::HashSet::with_capacity(s.len() / 32);
+            std::collections::HashSet::with_capacity((s.len() / 32).min(MAX_NODES));
+        // 行号从 1 起（版本头是第 1 行）；空行也计入行数上限。
+        let mut line_no = 1usize;
         for line in lines {
+            line_no += 1;
+            if line_no > MAX_LINES {
+                return Err(MatiaError::new(
+                    Code::DocMalformed,
+                    format!("canonical 行数 {line_no} 超过上限 {MAX_LINES}"),
+                ));
+            }
             if line.trim().is_empty() {
                 continue;
             }
-            let f: Vec<&str> = line.split('\t').collect();
-            if !(4..=6).contains(&f.len()) {
+            // 节点数上限在**分配 Node 之前**检查：detail 的计数是"即将超出的那个数"。
+            if nodes.len() >= MAX_NODES {
+                return Err(MatiaError::new(
+                    Code::DocMalformed,
+                    format!("节点数 {} 超过上限 {MAX_NODES}", nodes.len() + 1),
+                ));
+            }
+            // 先数再收集：一行的列数不合法时直接报错，不把（可能是海量制表符的）
+            // 行收集成 Vec<&str>——那本身是一次无界放大。
+            let ncols = line.split('\t').count();
+            if !(4..=6).contains(&ncols) {
                 return Err(MatiaError::new(
                     Code::DocMalformed,
                     format!("节点行格式错误: {line}"),
                 ));
+            }
+            let f: Vec<&str> = line.split('\t').collect();
+            // R-38：单字段字节上限（id/kind/parent/unknown/text/props 任一列）。
+            for (idx, field) in f.iter().enumerate() {
+                if field.len() > MAX_FIELD_BYTES {
+                    return Err(MatiaError::new(
+                        Code::DocMalformed,
+                        format!(
+                            "第 {line_no} 行第 {} 列字段长度 {} 字节，超过上限 {MAX_FIELD_BYTES}",
+                            idx + 1,
+                            field.len()
+                        ),
+                    ));
+                }
             }
             let id = f[0];
             if !seen_ids.insert(id) {
@@ -370,7 +464,19 @@ impl Tree {
     /// 调用方从容器拿到 `&[u8]` 时就只剩两条路：自己 `String::from_utf8_lossy`
     /// （坏字节静默变 U+FFFD，等于接受一份被改写过的文档）或自己 `unwrap`。这里给出
     /// 第三条：一个不需要 `unwrap`、也不改写内容的入口。
+    ///
+    /// R-38：总字节上限（[`MAX_CANONICAL_BYTES`]）在 UTF-8 校验**之前**检查，
+    /// 免得为一份超大输入白扫一遍字节（上限与 [`Tree::from_canonical`] 同一份判据）。
     pub fn from_canonical_bytes(bytes: &[u8]) -> crate::error::Result<Tree> {
+        if bytes.len() > MAX_CANONICAL_BYTES {
+            return Err(MatiaError::new(
+                Code::DocMalformed,
+                format!(
+                    "canonical 总字节 {} 超过上限 {MAX_CANONICAL_BYTES}",
+                    bytes.len()
+                ),
+            ));
+        }
         let text = core::str::from_utf8(bytes).map_err(|_| {
             MatiaError::new(Code::DocMalformed, "canonical 不是合法的 UTF-8 字节流")
         })?;
