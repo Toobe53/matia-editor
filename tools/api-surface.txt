@@ -52,6 +52,12 @@ matia-core/container.rs	open	非契约
 matia-core/container.rs	raw	非契约
 matia-core/container.rs	read_entry	非契约
 matia-core/container.rs	read_entries	非契约
+# 手工变更留痕（2026-12-13，R-38 残留 / worker=treadlimit）：matia-core/container.rs
+# 新增 pub const MAX_TOTAL_DECODED_BYTES = 512 MiB（read_entries 的聚合解码上限）。
+# R8 只扫描 pub fn（tools/check-code-rules.py 的 PUB_FN_RE），pub const 不是本表的
+# 登记行格式（第 2 列固定为 pub fn 名），故不加伪行（加了会被判"已登记但代码里没有"
+# 的陈旧项、且下次 --gen-api-surface 会删掉）；常量取值由
+# tests/read_entries_limits.rs 的边界断言（恰好 512 MiB → Ok，+1 → None）钉住。
 matia-core/doc/mod.rs	check_features	非契约
 matia-core/doc/mod.rs	from_canonical	契约
 matia-core/doc/mod.rs	from_canonical_bytes	契约
