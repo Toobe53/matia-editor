@@ -37,19 +37,23 @@
 //!    等效于 `N×∞` 超采样，比纯 2×2 更干净且不慢；
 //! 3. **合成**：字形按 `(gid, 字号)` 缓存位图，逐字形 `max` 合成（覆盖率不是透明度，
 //!    重叠不应越叠越黑）；
-//! 4. **输出**：灰度覆盖率 → RGBA8（白纸黑字，alpha 恒 255）。
+//! 4. **非行内容**：`Page.items` 里的 [`crate::layout::PageItem::Rule`] 画成实心横线
+//!    （几何与 PDF/SVG/HTML 导出同口径，见 [`RuleCanvas::draw`]；R-29①）；
+//! 5. **输出**：灰度覆盖率 → RGBA8（白纸黑字，alpha 恒 255）。
 //!
 //! 已知边界（**诚实清单**，M1 之前不修）：
 //! - 不做 hinting/gamma/subpixel，只有覆盖率抗锯齿；
 //! - 不做裁剪路径（clip）、复合轮廓（COLR）、彩色字体；
 //! - 一份画布一次只画一页（多页由调用方按页调用）；
-//! - 位图按整数像素落点（亚像素定位误差 ≤ 0.5px，肉眼不可见）。
+//! - 位图按整数像素落点（亚像素定位误差 ≤ 0.5px，肉眼不可见）；
+//! - `PageItem::Rule` 画成**整数像素整行/整列**（无抗锯齿、无亚像素），与字形的
+//!   覆盖率抗锯齿不同——表格三线在 1–2px 量级，实心比"一行 128 + 一行 127"更像印刷。
 #![deny(missing_docs)]
 
 use crate::doc::Tree;
 use crate::error::{Code, MatiaError, Result};
 use crate::geom::Length;
-use crate::layout::{LayoutResult, PageSetup};
+use crate::layout::{LayoutResult, PageItem, PageSetup};
 use crate::outline::PathCmd;
 use skrifa::FontRef;
 use std::collections::HashMap;
@@ -443,6 +447,21 @@ impl<'a> Renderer<'a> {
                 }
             }
         }
+        // P3 非行内容通道（R-29①）：`PageItem::Rule` 与 PDF/SVG/HTML 同几何。
+        // `items` 为空时这个循环零次迭代，像素输出与改前逐字节相同（I2）。
+        let rules = RuleCanvas {
+            geom: &geom,
+            res,
+            buf_w: cw,
+            buf_h: ch,
+            off_x,
+            off_y,
+        };
+        for item in &pg.items {
+            if let PageItem::Rule { top, thickness } = item {
+                rules.draw(&mut gray, *top, *thickness);
+            }
+        }
         image.gray = gray;
         Ok(image)
     }
@@ -450,6 +469,119 @@ impl<'a> Renderer<'a> {
     fn font(&self) -> Result<FontRef<'a>> {
         FontRef::new(self.font_bytes)
             .map_err(|_| MatiaError::new(Code::FontUnreadable, "字体解析失败"))
+    }
+}
+
+/// 一次光栅化的画布上下文（`Rule` 绘制用；R-29①）。
+///
+/// 整页路径下它就是整条画布（`off_x`/`off_y` = 0）；局部路径下它是 `rect` 子画布，
+/// `off_*` 是子画布在整页画布中的平移量。`Rule` 的**几何**来自 `geom`/`res`，
+/// **写入位置**来自画布的尺寸与平移——两者分开，是"局部 == 整页逐字节相同"的前提。
+struct RuleCanvas<'a> {
+    /// 画布几何（L2→L3 的唯一来源）
+    geom: &'a CanvasGeometry,
+    /// 排版结果（边距/版心宽与 Rule 的坐标口径都在里面）
+    res: &'a LayoutResult,
+    /// `gray` 的画布宽（像素）
+    buf_w: u32,
+    /// `gray` 的画布高（像素）
+    buf_h: u32,
+    /// 子画布在整页画布中的 x 平移（整页路径为 0）
+    off_x: u32,
+    /// 子画布在整页画布中的 y 平移（整页路径为 0）
+    off_y: u32,
+}
+
+impl RuleCanvas<'_> {
+    /// 把一条 [`PageItem::Rule`] 画成实心横线（整页与局部光栅化共用；R-29①）。
+    ///
+    /// # 几何（与三个导出器同口径）
+    ///
+    /// - 横向：**版心**左缘 → 右缘（L2 的 `[margin, margin + content_width]`）；
+    /// - 纵向：线带占 L2 的 `[margin + top, margin + top + thickness]`，中心
+    ///   `margin + top + thickness/2`（公式同 `render/pdf.rs` 的规则内容流与
+    ///   `render/svg.rs` 的 `<line>`）；
+    /// - L1→L2 走 [`crate::layout::page_point`]（H3 的同一套纪律：本模块不自己加页边距
+    ///   偏移、不写"页高减 y"），L2→L3 走 [`CanvasGeometry::page_pt_to_px`]。
+    ///
+    /// # 量化（整数像素）
+    ///
+    /// 跨过上面两个既有映射后**立刻量化成整数像素**（行带 = 真实线带里居中的
+    /// `h_px` 行、列范围 = 取整后的左右缘），之后全是整数运算：浮点只用于把既有映射的
+    /// `f64` 输出**一次性**量化（`round` 与半像素居中），没有新增浮点字段/结构，也没有
+    /// 第二套坐标换算（本模块的浮点地图仍只有 `CanvasGeometry`）。
+    ///
+    /// 为什么量化成整行而不是做抗锯齿：导出里的 Rule 是**实心黑线**，GUI 的 1–2px
+    /// 三线做覆盖率抗锯齿会发灰（1pt 线在 2× 缩放下变成"一行 128 + 一行 127"），
+    /// 与"三线表"的观感不符；整数落点也让"局部 == 整页逐字节相等"不依赖浮点求值次序。
+    ///
+    /// 取整口径：`h_px = round(thickness × scale)`，**下限 1px**（0.5pt 细线在低 DPI 下
+    /// 会四舍五入成 0，取 1 保证表格线在 GUI 里真的可见——R-29 的原始症状）；整条线
+    /// 在真实线带内**居中**，所以线中心的误差 ≤ 0.5px。零/负线宽不写任何像素。
+    ///
+    /// 写入坐标是"整页绝对坐标 − 平移"（`buf_*` = 画布尺寸、`off_*` = 平移量，
+    /// 整页路径 `off = 0`），因此局部结果与整页结果的同区域逐像素相同；
+    /// 合成沿用字形的 `max`（覆盖率取并集，线与文字重叠不叠黑）。
+    fn draw(&self, gray: &mut [u8], top: Length, thickness: Length) {
+        let (geom, res, buf_w, buf_h, off_x, off_y) = (
+            self.geom, self.res, self.buf_w, self.buf_h, self.off_x, self.off_y,
+        );
+        if thickness.milli() <= 0 {
+            // 零/负线宽没有可见墨（导出侧同样画不出线），不碰像素
+            return;
+        }
+        let content_w = res.setup.content_width();
+        // L1→L2：与三个导出器同一个入口（不自己算页边距偏移）
+        let (x0_pt, y_band_pt) = crate::layout::page_point(res, Length::ZERO, top);
+        let (x1_pt, _) = crate::layout::page_point(res, content_w, top);
+        // L2→L3：唯一来源；这两次映射之后全部量化成整数
+        let (x0_px, _) = geom.page_pt_to_px(x0_pt, 0.0);
+        let (x1_px, _) = geom.page_pt_to_px(x1_pt, 0.0);
+        let (_, band_top_px) = geom.page_pt_to_px(0.0, y_band_pt);
+        let (_, band_bottom_px) = geom.page_pt_to_px(0.0, y_band_pt + thickness.to_pt_f64());
+        let band_h_px = band_bottom_px - band_top_px;
+        if !(x0_px.is_finite()
+            && x1_px.is_finite()
+            && band_top_px.is_finite()
+            && band_h_px.is_finite())
+        {
+            // 字体/设置异常导致的非有限坐标：跳过这条线，不写半画布黑条
+            return;
+        }
+        // 线宽 px：四舍五入，下限 1px（保证细线可见）
+        let height_px = (band_h_px.round() as i64).max(1);
+        // 像素带在真实线带里居中（中心误差 ≤ 0.5px）
+        let top_px = (band_top_px + (band_h_px - height_px as f64) * 0.5).round() as i64;
+        let (x0_px, x1_px) = (x0_px.round() as i64, x1_px.round() as i64);
+        if x1_px <= x0_px {
+            // 版心宽在像素网格上退化为 0：没有可画的水平跨度
+            return;
+        }
+        // 与子画布求交（整页路径 off = 0、buf = 整画布）
+        let row_start = top_px.max(i64::from(off_y));
+        let row_end = top_px
+            .saturating_add(height_px)
+            .min(i64::from(off_y) + i64::from(buf_h));
+        let col_start = x0_px.max(i64::from(off_x));
+        let col_end = x1_px.min(i64::from(off_x) + i64::from(buf_w));
+        if row_end <= row_start || col_end <= col_start {
+            return;
+        }
+        let stride = buf_w as usize;
+        let a = (col_start - i64::from(off_x)) as usize;
+        let b = (col_end - i64::from(off_x)) as usize;
+        for row in row_start..row_end {
+            let dst_row = (row - i64::from(off_y)) as usize;
+            let base = dst_row.saturating_mul(stride);
+            let Some(line) = gray.get_mut(base.saturating_add(a)..base.saturating_add(b)) else {
+                continue;
+            };
+            for px in line.iter_mut() {
+                if *px < 255 {
+                    *px = 255;
+                }
+            }
+        }
     }
 }
 
