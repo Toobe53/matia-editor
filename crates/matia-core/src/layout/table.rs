@@ -413,6 +413,9 @@ pub(crate) fn to_built_block(tb: &TableBox, metrics: KindMetrics) -> BuiltBlock 
             header_rows,
             header_line,
             min_side: TABLE_MIN_SIDE,
+            // TD-17：表题由 `build.rs` 的表流分支在拿到题注块后再挂上；
+            // 本函数只负责表行盒（无题注时与 T-015 逐字段相同）。
+            caption: None,
         }),
     }
 }

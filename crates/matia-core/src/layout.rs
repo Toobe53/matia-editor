@@ -1570,6 +1570,61 @@ fn caption_owner(tree: &Tree, index: usize) -> Option<usize> {
     }
 }
 
+/// 图目录的条目数（TD-17）：关联到 `Figure` 的 `FigureCaption` 节点数。
+///
+/// **条目来自题注而不是 `Figure` 节点**：`page.verify.md:43` 的负控制要求
+/// "删掉一个 `FigureCaption` → 条目数跟着少 1"（防"图目录自己数自己"）。
+/// 无题注的图不进图目录（它没有可展示的题注文本）；规范文档里
+/// `Figure` 数 == `FigureCaption` 数，所以"条目数 == Figure 数"仍然成立。
+fn figure_list_caption_indices(tree: &Tree) -> Vec<usize> {
+    (0..tree.nodes.len())
+        .filter(|&index| {
+            tree.nodes
+                .get(index)
+                .map(|node| node.kind == "FigureCaption")
+                .unwrap_or(false)
+                && caption_owner(tree, index)
+                    .and_then(|owner| tree.nodes.get(owner))
+                    .map(|owner| owner.kind == "Figure")
+                    .unwrap_or(false)
+        })
+        .collect()
+}
+
+/// 图目录的条目数（TD-17）：见 [`figure_list_caption_indices`]。
+fn figure_list_entry_count(tree: &Tree) -> usize {
+    figure_list_caption_indices(tree).len()
+}
+
+/// 图目录条目的标题（TD-17）：`图 <章>-<序>` + 全角空格 + 题注原文，文档顺序。
+///
+/// 标题与正文题注**同源**（同一份 `numbering` 标签 + 同一个 `FigureCaption` 文本），
+/// 不是从字形反推的串；全角空格 U+3000 是 KP 胶、不产字形，靠块文本通道进文本层。
+/// 题注原文为空时标题只有标签（不产空文本），无标签（孤立题注不会走到这里）时退回原文。
+fn figure_list_titles(tree: &Tree, num: &Numbering) -> Vec<String> {
+    let mut out = Vec::new();
+    for index in figure_list_caption_indices(tree) {
+        let owner = caption_owner(tree, index);
+        let label = num
+            .labels
+            .get(index)
+            .and_then(|label| label.clone())
+            .or_else(|| {
+                owner
+                    .and_then(|owner| num.labels.get(owner))
+                    .and_then(|label| label.clone())
+            });
+        let caption = own_or_aggregated_text(tree, index).unwrap_or_default();
+        let title = match label {
+            Some(label) if !caption.is_empty() => format!("{label}\u{3000}{caption}"),
+            Some(label) => label,
+            None => caption,
+        };
+        out.push(title);
+    }
+    out
+}
+
 /// 题注块的生效样式：9 pt / 1.3 倍行距（D-20 第 14 条）。无段距——题注与图的
 /// **0.5 行间距**由 T-017 的图盒放置（[`FigureBox::gap`]）表达，不混进段距通道
 /// （表题同理留在 T-015 的后续；本任务只接线图题）。
@@ -1733,23 +1788,26 @@ pub struct TocReport {
 
 /// 一轮迭代的页码标签状态（T-019）。
 ///
-/// 两个向量分别对应"标题（目录条目的目标）"与"`PageNumber` 节点"，元素都是
-/// **阿拉伯页码标签**（页下标 + 1）。首轮全部 `"0"`（占位），之后每轮用上一轮
-/// 分页结果刷新。
+/// 三个向量分别对应"标题（目录条目的目标）"、"`PageNumber` 节点"与"图目录条目
+/// 的目标（`Figure` 的题注块）"，元素都是**阿拉伯页码标签**（页下标 + 1）。
+/// 首轮全部 `"0"`（占位），之后每轮用上一轮分页结果刷新。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct GeneratedLabels {
     /// 每条目录条目的页码标签（顺序 == Heading 文档顺序）
     heading: Vec<String>,
     /// 每个 `PageNumber` 节点的页码标签（顺序 == 节点文档顺序）
     page: Vec<String>,
+    /// 每个图目录条目的页码标签（顺序 == 关联到 `Figure` 的 `FigureCaption` 文档顺序）
+    figure: Vec<String>,
 }
 
 impl GeneratedLabels {
     /// 首轮猜测：全 `"0"`。位数与最终值无关（分页不读标签，见 `build::build_toc_block`）。
-    fn initial(heading_count: usize, page_count: usize) -> Self {
+    fn initial(heading_count: usize, page_count: usize, figure_count: usize) -> Self {
         Self {
             heading: vec!["0".to_string(); heading_count],
             page: vec!["0".to_string(); page_count],
+            figure: vec!["0".to_string(); figure_count],
         }
     }
 }
@@ -1764,6 +1822,9 @@ struct GeneratedBlocks {
     heading_ids: Vec<BlockId>,
     /// `PageNumber` 生成块 id（文档顺序）
     page_ids: Vec<BlockId>,
+    /// 图目录条目的目标块 id（顺序 == 图目录条目文档顺序；`None` = 该图这次没排出来，
+    /// 例如默认入口缺资源表）。落页后用它反查 figure 所在页。
+    figure_ids: Vec<Option<BlockId>>,
     /// 建流阶段产生的诊断（T-017 图资源相关；编号/引用的诊断在 [`Numbering`] 里）。
     ///
     /// 与 [`GeneratedLabels`] 一样随每一轮建流重算：两 pass 不动点只关心"最终那份流"，
@@ -2168,7 +2229,7 @@ fn flows_styled_with_numbering(
     let needs_fixpoint = tree
         .nodes
         .iter()
-        .any(|n| n.kind == "TOC" || n.kind == "PageNumber");
+        .any(|n| n.kind == "TOC" || n.kind == "PageNumber" || n.kind == "FigureList");
     if !needs_fixpoint {
         let (flows, styles, notes, info) = flows_styled_once(
             tree,
@@ -2193,7 +2254,8 @@ fn flows_styled_with_numbering(
         .filter(|(_, kind, _)| kind.is_heading())
         .count();
     let page_count = tree.nodes.iter().filter(|n| n.kind == "PageNumber").count();
-    let mut labels = GeneratedLabels::initial(heading_count, page_count);
+    let figure_count = figure_list_entry_count(tree);
+    let mut labels = GeneratedLabels::initial(heading_count, page_count, figure_count);
     let mut last: Option<(StyledFlows, usize, Vec<LayoutDiagnostic>)> = None;
     for round in 1..=TOC_MAX_ROUNDS {
         let (flows, styles, notes, info) =
@@ -2360,8 +2422,68 @@ fn flows_styled_once(
             }
         }
     }
-    // 已被图流收进题注的节点（主循环跳过它们，但 `text_id` 照常前进）。
+    // TD-17：图目录的条目与目标（文档顺序）。条目来自**关联到 Figure 的 FigureCaption**，
+    // 与正文题注同源（见 [`figure_list_caption_indices`] 的负控制理由）；标题在
+    // 编号入口下是 `图 <章>-<序>　<题注原文>`。无 `FigureList` 节点时这张表不参与任何流。
+    let figure_list_captions = figure_list_caption_indices(tree);
+    let figure_titles = match numbering {
+        Some(num) => figure_list_titles(tree, num),
+        None => Vec::new(),
+    };
+    // T-015/TD-17：表 → 表题的关联。关联规则与 [`caption_owner`] **同一条**：
+    // 题注是表的直接子节点，或同父**前一个**兄弟是 `Table`（canonical 里表题在表上方，
+    // 因此它在 `tree.nodes` 里紧挨在表之前）。只关联**真的能排出**的表：空表
+    // （无表行/无单元格）不产块，它的题注照旧独立成文本块（不静默丢内容）；
+    // 一张表至多收文档顺序第一条题注（"每表至多一条题注"）。
+    let mut table_boxes: Vec<Option<TableBox>> = (0..tree.nodes.len()).map(|_| None).collect();
+    for index in 0..tree.nodes.len() {
+        if tree.nodes.get(index).map(|node| node.kind.as_str()) != Some("Table") {
+            continue;
+        }
+        if let Some(tb) = table::build_table(tree, index, BlockId(0), font, &table_opts) {
+            if let Some(slot) = table_boxes.get_mut(index) {
+                *slot = Some(tb);
+            }
+        }
+    }
+    let mut table_captions: HashMap<usize, usize> = HashMap::new();
+    for index in 0..tree.nodes.len() {
+        let is_caption = tree
+            .nodes
+            .get(index)
+            .map(|node| node.kind == "TableCaption")
+            .unwrap_or(false);
+        if !is_caption {
+            continue;
+        }
+        let Some(owner) = caption_owner(tree, index) else {
+            continue;
+        };
+        if table_boxes.get(owner).is_none_or(|slot| slot.is_none()) {
+            continue;
+        }
+        if table_captions.contains_key(&owner) {
+            continue;
+        }
+        // 无文本的题注不产块（`caption_block_text` 的既有语义），也就没有可并进表流的内容。
+        let has_text = match numbering {
+            Some(num) => caption_block_text(tree, index, num).is_some(),
+            None => own_or_aggregated_text(tree, index).is_some(),
+        };
+        if !has_text {
+            continue;
+        }
+        table_captions.insert(owner, index);
+    }
+    // 已被表流收进题注的节点（主循环跳过它们，但 `text_id` 照常前进）。
+    // 图题**不在这里预标**：图流只有资源就绪时才产生，缺资源时题注仍须独立照排
+    // （T-017 的既有语义，`tests/figure.rs` 钉着）。
     let mut consumed_caption: Vec<bool> = vec![false; tree.nodes.len()];
+    for caption in table_captions.values() {
+        if let Some(slot) = consumed_caption.get_mut(*caption) {
+            *slot = true;
+        }
+    }
     // 标题块（文本 id 空间）先扫一遍：`TOC` 节点可能在标题之前，而条目必须来自
     // 全文档所有 `Heading`（按文档顺序）——不能在主循环里边走边收集。
     let mut headings: Vec<(BlockId, u8, String)> = Vec::new();
@@ -2377,8 +2499,11 @@ fn flows_styled_once(
     let mut info = GeneratedBlocks {
         heading_ids: headings.iter().map(|(id, _, _)| *id).collect(),
         page_ids: Vec::new(),
+        figure_ids: Vec::new(),
         diagnostics: Vec::new(),
     };
+    // T-017/TD-17：图题注块 id（题注节点下标 → 块 id），图目录的页码反查用。
+    let mut figure_caption_blocks: HashMap<usize, BlockId> = HashMap::new();
     let mut flows: Vec<build::Flow> = Vec::with_capacity(tree.nodes.len());
     let mut styles: Vec<BlockStyle> = Vec::with_capacity(tree.nodes.len());
     let mut text_id = 0u32;
@@ -2420,10 +2545,25 @@ fn flows_styled_once(
         }
         match tree.nodes.get(i).map(|n| n.kind.as_str()) {
             Some("Table") => {
-                // v1：表格样式固定取正文（Table 节点自身的 props 不参与，见任务书范围）
-                if let Some(tb) = table::build_table(tree, i, BlockId(extra_id), font, &table_opts)
-                {
-                    flows.push(build::Flow::Table(tb));
+                // v1：表格样式固定取正文（Table 节点自身的 props 不参与，见任务书范围）。
+                // TD-17：能关联到表题时，表题随**表流**一起交给 pass 1（题注块 id 沿用它
+                // 自己的文本 id），pass 2 于是能把"题注 + 表首片同页"做成一次判据。
+                if let Some(tb) = table_boxes.get_mut(i).and_then(|slot| slot.take()) {
+                    let caption = table_captions.get(&i).and_then(|node| {
+                        let id = text_ids.get(*node).copied().flatten()?;
+                        let text = match numbering {
+                            Some(num) => caption_block_text(tree, *node, num)?,
+                            None => own_or_aggregated_text(tree, *node)?,
+                        };
+                        Some(build::TableCaptionFlow {
+                            id: BlockId(id),
+                            text,
+                            style: caption_style(),
+                        })
+                    });
+                    let mut tb = tb;
+                    tb.id = BlockId(extra_id);
+                    flows.push(build::Flow::Table(build::TableFlow { table: tb, caption }));
                     styles.push(body_style);
                     extra_id += 1;
                 }
@@ -2459,6 +2599,28 @@ fn flows_styled_once(
                 styles.push(body_style);
                 info.page_ids.push(BlockId(extra_id));
                 extra_id += 1;
+            }
+            // TD-17：`FigureList` → 图目录生成块（一条目一行：图标签 + 题注文本 + 页码标签）。
+            //
+            // 与 TOC 同款两 pass 不动点：页码标签来自上一轮分页结果（`labels.figure`），
+            // 收敛判据同 [`TOC_MAX_ROUNDS`]。文档里没有可进图目录的图 → 不产空块（PRD §7.1）。
+            Some("FigureList") => {
+                let entries: Vec<build::FigureListEntry> = figure_titles
+                    .iter()
+                    .enumerate()
+                    .map(|(k, title)| build::FigureListEntry {
+                        title: title.clone(),
+                        label: label_at(&labels.figure, k),
+                    })
+                    .collect();
+                if !entries.is_empty() {
+                    flows.push(build::Flow::FigureList(build::FigureListFlow {
+                        id: BlockId(extra_id),
+                        entries,
+                    }));
+                    styles.push(body_style);
+                    extra_id += 1;
+                }
             }
             // T-017：`Figure` → 图流（图 + 题注一个盒子）。资源名 = 节点 text。
             //
@@ -2521,6 +2683,10 @@ fn flows_styled_once(
                         *slot = true;
                     }
                 }
+                // 图目录的页码反查：题注块落在哪页 == 图落在哪页（T-017 的同页保证）。
+                if let Some(c) = caption_index {
+                    figure_caption_blocks.insert(c, caption_id);
+                }
                 let figure_id = BlockId(extra_id);
                 extra_id += 1;
                 flows.push(build::Flow::Figure(build::FigureFlow {
@@ -2544,6 +2710,12 @@ fn flows_styled_once(
             _ => {}
         }
     }
+    // TD-17：图目录条目的目标块 id（与 `figure_titles` 同序）。`None` = 这次没排出来
+    // （默认入口无资源表 / 缺资源 / 图超大被拒放），下一轮标签沿用上一轮（不振荡）。
+    info.figure_ids = figure_list_captions
+        .iter()
+        .map(|caption| figure_caption_blocks.get(caption).copied())
+        .collect();
     (flows, styles, footnotes.notes, info)
 }
 
@@ -2589,6 +2761,20 @@ fn next_labels(pages: &[Page], info: &GeneratedBlocks, prev: &GeneratedLabels) -
             .iter()
             .enumerate()
             .map(|(k, id)| label_of(*id, &prev.page, k))
+            .collect(),
+        figure: info
+            .figure_ids
+            .iter()
+            .enumerate()
+            .map(|(k, id)| match id {
+                Some(id) => label_of(*id, &prev.figure, k),
+                // 目标这次没排出来（缺资源/拒放）：沿用上一轮标签，避免"找不到页 →
+                // 标签永远变"的振荡（与 `label_of` 的块排不出分支同处置）。
+                None => match prev.figure.get(k) {
+                    Some(label) => label.clone(),
+                    None => "0".to_string(),
+                },
+            })
             .collect(),
     }
 }

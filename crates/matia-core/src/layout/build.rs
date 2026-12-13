@@ -216,6 +216,11 @@ pub(crate) struct TableMeta {
     pub(crate) header_line: Option<Line>,
     /// 切点两侧至少保留的行数（`table_split_allowed` 的 `min_side`）
     pub(crate) min_side: usize,
+    /// 表题行盒（TD-17；`None` = 无表题，行为与 T-015 逐字段相同）。
+    ///
+    /// 表题在表**上方**、9 pt、间距 0.5 × 正文字号；pass 2 从"表首片首行基线"
+    /// 反算题注块的位置，从而把"题注 + 表首片同页"做成一次分页判据。
+    pub(crate) caption: Option<Box<BuiltBlock>>,
 }
 
 /// 断点号 ↔ 行号的显式映射：从 pass 1 交给 pass 2 的**契约**。
@@ -393,8 +398,8 @@ pub(crate) enum Flow {
         /// 视觉载荷
         payload: FixedPayload,
     },
-    /// 表盒
-    Table(TableBox),
+    /// 表流（T-015）：表行盒 + 可选的表题（TD-17）。
+    Table(TableFlow),
     /// 浮动体（不进正文流，由 pass 2 放到页边）
     Float(FloatBox),
     /// 图流（T-017）：`Figure` 节点 → 图（`PageItem::Image`）+ 题注行盒。
@@ -403,6 +408,13 @@ pub(crate) enum Flow {
     /// （与 `Flow::Text` 同一套 `build_one_with_width`），pass 2 只做纵向放置，
     /// 于是"图 + 题注同页、整组下移"可以在 pass 2 用一次判据完成。
     Figure(FigureFlow),
+    /// 图目录生成块（TD-17）：一个 `FigureList` 节点 → 一个多行行盒。
+    ///
+    /// 与 [`Flow::Toc`] 同款行块策略：每条目一行、字形直接进 `Block.lines`，
+    /// 三个渲染器**零改动**。条目内容 = `图 章-序` + 题注文本 + 页码标签，
+    /// 页码标签同样由 `layout.rs` 的两 pass 不动点算好后填进
+    /// [`FigureListEntry::label`]；本模块只负责"一行怎么摆"（标题 + 右对齐标签）。
+    FigureList(FigureListFlow),
     /// 目录生成块（T-019）：一个 `TOC` 节点 → 一个多行行盒。
     ///
     /// 行块策略（与 T-015 的表格同一思路）：每条目一行、字形直接进 `Block.lines`，
@@ -419,9 +431,11 @@ impl Flow {
     fn kind(&self) -> BlockKind {
         match self {
             Flow::Text { kind, .. } | Flow::Fixed { kind, .. } => *kind,
-            Flow::Table(_) | Flow::Float(_) | Flow::Toc(_) | Flow::Figure(_) => {
-                BlockKind::Paragraph
-            }
+            Flow::Table(_)
+            | Flow::Float(_)
+            | Flow::Toc(_)
+            | Flow::Figure(_)
+            | Flow::FigureList(_) => BlockKind::Paragraph,
         }
     }
 }
@@ -443,6 +457,35 @@ pub(crate) struct FigureFlow {
     pub(crate) caption_text: String,
     /// 图与题注的间距（0.5 × 正文字号）
     pub(crate) gap: Length,
+}
+
+/// 表流（T-015 + TD-17）：表行盒 + 可选的表题。
+///
+/// 表题在表**上方**（`content-format-rules.md` §2 / D-20 第 14 条），9 pt、间距
+/// 0.5 × 正文字号；它与表首片**同页**（放不下整组下移）。题注块 `id` 沿用题注
+/// 节点的**文本 id**（`BlockId` 契约：题注块也算文本块），表块 `id` 仍在生成块
+/// id 空间（`TableBox::id`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TableFlow {
+    /// 表盒（行块策略的源：一行 = 一个表行）
+    pub(crate) table: TableBox,
+    /// 表题（`None` = 无表题，行为与 T-015 逐字段相同）
+    pub(crate) caption: Option<TableCaptionFlow>,
+}
+
+/// 表题流（TD-17）：题注块的 id / 落版文本 / 生效样式（9 pt 档）。
+///
+/// `text` 已经是**落版文本**（编号入口下 = `表 1-1　原文`，由 `layout.rs` 的
+/// `caption_block_text` 给出）；本模块只负责把它断成行/定位字形，与普通文本块
+/// 同一实现（`build_one_with_width`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TableCaptionFlow {
+    /// 题注块 id（**文本 id 空间**）
+    pub(crate) id: BlockId,
+    /// 题注落版文本（含编号标签）
+    pub(crate) text: String,
+    /// 生效样式（9 pt / 1.3×，来自 `layout.rs::caption_style`）
+    pub(crate) style: super::BlockStyle,
 }
 
 /// 目录生成块的一条目（T-019）。
@@ -471,6 +514,30 @@ pub(crate) struct TocFlow {
     pub(crate) id: BlockId,
     /// 条目（文档顺序 == `Heading` 节点的文档顺序）
     pub(crate) entries: Vec<TocEntry>,
+}
+
+/// 图目录生成块（TD-17）：一个 `FigureList` 节点 → 一个多行行盒。
+///
+/// 与 [`TocFlow`] 同款行块策略：每条目一行，字形直接进 `Block.lines`，
+/// 三个渲染器零改动；块 `id` 落在**生成块 id 空间**（文本/表格块之后）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FigureListFlow {
+    /// 稳定 id
+    pub(crate) id: BlockId,
+    /// 条目（文档顺序 == 关联到 `Figure` 的 `FigureCaption` 节点顺序）
+    pub(crate) entries: Vec<FigureListEntry>,
+}
+
+/// 图目录的一条目（TD-17）。
+///
+/// `title` 是 `图 <章>-<序>` +（有题注原文时）全角空格 U+3000 + 题注原文；
+/// `label` 是 target figure 所在页的页码标签（两 pass 不动点算出）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FigureListEntry {
+    /// 条目标题（图标签 + 题注原文）
+    pub(crate) title: String,
+    /// 页码标签（由两 pass 不动点算出；只做阿拉伯数字）
+    pub(crate) label: String,
 }
 
 /// 文本 → 盒子序列（**旧入口**，签名与返回类型不变）。
@@ -597,6 +664,20 @@ fn build_flows_inner(
         };
         let m = metrics_memo(&mut memo, font, st.size, st.line_height_permille);
         pitches.push(m.pitch);
+        // TD-17：表题的 9 pt 行距也进网格基准集 —— 题注在合进表流之前是独立文本块，
+        // 行距本来就参与 `pitches`；合流后必须保持同一口径，否则含表题文档的基线网格
+        // 会比改前变粗（题注/表行的落点整体漂移）。
+        if let Flow::Table(t) = flow {
+            if let Some(caption) = &t.caption {
+                let cap_metrics = metrics_memo(
+                    &mut memo,
+                    font,
+                    caption.style.size,
+                    caption.style.line_height_permille,
+                );
+                pitches.push(cap_metrics.pitch);
+            }
+        }
         resolved.push((m, st));
     }
     // T3：网格 = 基点 + 步长；原点取正文首基线（含行距上半份）。
@@ -682,7 +763,45 @@ fn build_flows_inner(
                 let Some(&(metrics, _)) = resolved.get(seq) else {
                     continue; // 防御：resolved 与 flows 由同一循环生成，等长
                 };
-                out.push(BuiltItem::Lines(table::to_built_block(t, metrics)));
+                let mut block = table::to_built_block(&t.table, metrics);
+                // TD-17：表题在表上方、9 pt；与普通文本块**同一套断行/整形**
+                // （`build_one_with_width`），所以三渲染器对题注零改动。
+                // 题注文本排不出（全缺字/空白）时给一个**空行盒**：题注在表上方
+                // 没有"图必须有落点"那种硬约束，但也不静默把题注内容丢掉。
+                if let Some(caption) = &t.caption {
+                    let cap_metrics = metrics_memo(
+                        &mut memo,
+                        font,
+                        caption.style.size,
+                        caption.style.line_height_permille,
+                    );
+                    let built = build_one_with_width(
+                        caption.id,
+                        BlockKind::Paragraph,
+                        &caption.text,
+                        font,
+                        setup,
+                        cap_metrics,
+                        shaper,
+                        shape_cache.as_deref_mut(),
+                        setup.content_width(),
+                        true,
+                        &[],
+                        Length::ZERO,
+                    );
+                    let caption_block = match built {
+                        Some((mut b, _refs)) => {
+                            b.space_before = caption.style.space_before;
+                            b.space_after = caption.style.space_after;
+                            b
+                        }
+                        None => empty_caption_block(caption.id, cap_metrics),
+                    };
+                    if let Some(meta) = block.table.as_mut() {
+                        meta.caption = Some(Box::new(caption_block));
+                    }
+                }
+                out.push(BuiltItem::Lines(block));
                 out_refs.push(Vec::new());
             }
             // T-019：目录生成块 → 行盒（一条目一行）。与表格同款行块策略：
@@ -694,6 +813,26 @@ fn build_flows_inner(
                 if let Some(mut b) =
                     build_toc_block(t, font, setup, metrics, shaper, shape_cache.as_deref_mut())
                 {
+                    b.space_before = st.space_before;
+                    b.space_after = st.space_after;
+                    out.push(BuiltItem::Lines(b));
+                    out_refs.push(Vec::new());
+                }
+            }
+            // TD-17：图目录生成块 → 行盒（一条目一行）。与 TOC 同款行块策略：
+            // 产物是普通行，pass 2/渲染器不需要知道"这是图目录"。
+            Flow::FigureList(list) => {
+                let Some(&(metrics, st)) = resolved.get(seq) else {
+                    continue; // 防御：resolved 与 flows 由同一循环生成，等长
+                };
+                if let Some(mut b) = build_figure_list_block(
+                    list,
+                    font,
+                    setup,
+                    metrics,
+                    shaper,
+                    shape_cache.as_deref_mut(),
+                ) {
                     b.space_before = st.space_before;
                     b.space_after = st.space_after;
                     out.push(BuiltItem::Lines(b));
@@ -1208,6 +1347,111 @@ fn build_toc_block(
         lines,
         // 目录块的"断点"是我们自己产出的行：每个断点恰好产出一行（恒等映射）。
         // pass 2 的孤寡行判据吃的是行数，与断点语义无关。
+        break_to_line: BreakToLine::identity(total),
+        metrics,
+        space_before: Length::ZERO,
+        space_after: Length::ZERO,
+        table: None,
+    })
+}
+
+/// 图目录生成块（TD-17）：一个 `FigureList` 节点 → 一个多行行盒（一条目一行）。
+///
+/// # 行内容
+///
+/// 每行 = 条目标题（`图 章-序` + 全角空格 + 题注原文）+ 页码标签。标题按
+/// `content_width − 页码预留` 断行（不缩进：图目录没有层级）；页码标签由
+/// [`append_page_label`] **右对齐**贴到该条目最后一行的版心右缘。行块策略与
+/// [`build_toc_block`] 完全同款，三渲染器零改动。
+///
+/// # 块文本（R-33 通道）
+///
+/// ```text
+/// 块文本 = 条目 0 文本 + 条目 1 文本 + …，条目文本 = 标题 + 页码标签
+/// ```
+///
+/// 标题是 `FigureListEntry::title`（与正文题注同源：编号入口下含 `图 章-序 + 全角空格`），
+/// 不是从字形反推的串——全角空格是 KP 胶、不产字形，只有块文本通道能把它带进 PDF
+/// 文本层。字形的簇区间从条目在块文本里的字节起点起编号（与目录块同一坐标系）。
+///
+/// 返回 `None`：一条行都产不出（条目全空/全缺字）——不产空块（PRD §7.1）。
+fn build_figure_list_block(
+    flow: &FigureListFlow,
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+    metrics: KindMetrics,
+    shaper: Option<&dyn Shaper>,
+    mut shape_cache: Option<&mut crate::shape::cache::ShapeCache>,
+) -> Option<BuiltBlock> {
+    let content_width = setup.content_width();
+    let em = metrics.size;
+    let label_reserve = Length::from_milli(
+        digit_advance(font, em)
+            .milli()
+            .saturating_mul(TOC_LABEL_RESERVE_DIGITS),
+    );
+    // 标题带宽 = 版心 − 页码预留。版心极窄时退回版心宽（防御，不 panic）。
+    let avail = content_width - label_reserve;
+    let avail = if avail.milli() > 0 {
+        avail
+    } else {
+        content_width
+    };
+    let mut text = String::new();
+    let mut lines: Vec<Line> = Vec::new();
+    for entry in &flow.entries {
+        let Some((sub, _refs)) = build_one_with_width(
+            flow.id,
+            BlockKind::Paragraph,
+            &entry.title,
+            font,
+            setup,
+            metrics,
+            shaper,
+            shape_cache.as_deref_mut(),
+            avail,
+            true,
+            &[],
+            Length::ZERO,
+        ) else {
+            continue; // 该条目标题排不出字形：跳过，不产空行
+        };
+        let entry_base = text.len();
+        let entry_base32 = u32::try_from(entry_base).unwrap_or(u32::MAX);
+        text.push_str(&entry.title);
+        let mut last_of_entry: Option<usize> = None;
+        for mut line in sub.lines {
+            // 标题字形簇区间是标题串的局部字节空间 → 平移到块文本的绝对偏移。
+            for g in &mut line.glyphs {
+                g.cluster_start = g.cluster_start.saturating_add(entry_base32);
+                g.cluster_end = g.cluster_end.saturating_add(entry_base32);
+            }
+            lines.push(line);
+            last_of_entry = Some(lines.len() - 1);
+        }
+        if let Some(idx) = last_of_entry {
+            // 标签文本紧跟标题之后（`entry_base + 标题字节数`），簇区间同一通道编号。
+            let label_base = entry_base.saturating_add(entry.title.len());
+            let label_text = append_page_label(
+                &mut lines[idx],
+                &entry.label,
+                font,
+                em,
+                content_width,
+                label_base,
+            );
+            text.push_str(&label_text);
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let total = lines.len();
+    Some(BuiltBlock {
+        id: flow.id,
+        kind: BlockKind::Paragraph,
+        text,
+        lines,
         break_to_line: BreakToLine::identity(total),
         metrics,
         space_before: Length::ZERO,
