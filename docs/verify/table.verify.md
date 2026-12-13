@@ -17,3 +17,8 @@
 - [ ] **TD-12 准入**：单元格文本出现在 PDF 文本层（逐字符断言），**先有此测试才允许** `SUPPORTED_FEATURES` 加 `table`（test_table_cell_text_in_pdf_text_layer）
 - [ ] 含表格文档的增量缓存与全量排版逐字段相等（表格静态、不参与单块重排）（test_incremental_equals_full_with_tables）
 - [ ] `table_split_allowed` 全枚举内容等式（total 0..8 × min_side 0..3 × at 0..9）（test_table_span_min_rows）
+
+## 三线表框线（T-020 / R-17 第一部分，`0fab1d0`）
+- [ ] 每页表片顶线（续片也画）+ 表头行下线（含重印表头）+ 仅结束片底线；`Rule.thickness == 1000`（1pt 常量）；`top` 与行几何内容等式（test_table_three_line_rules_emitted）
+- [ ] 框线不覆盖表格行/正文行内容（只可与行边界相接），`Rule.top` 在版心内、线宽常量（test_table_rules_do_not_overlap_rows）
+- [ ] 无表格文档 `page.items` 必须保持全空（P3/I2），样张 pages/glyphs 与改前逐字段相等（test_no_table_document_has_no_rules）

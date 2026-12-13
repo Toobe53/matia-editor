@@ -5,7 +5,8 @@
 > **第一阶段**：presenter `ui_desc.rs`（`0c3f27b`，11 条测试）+ `matia-plugin` manifest `[ui]` 段/`PluginBundle::load`（`28e777c`，11 条测试）。
 > **第三阶段**：桌面渲染第一阶段（插件主题应用/命令面板接入，`93125b1`）与安装流程（`PluginStore`+CLI，`b2e8f04`）。
 > **第四阶段**：桌面 `[ui]` 菜单渲染 + 插件启用/禁用热更新 + 重新加载（`bf4b24c`）。
-> **仍未实现**：ArkTS 渲染器、工具栏按钮渲染、菜单 slot 锚点/order 排序、`when` 求值（宿主侧）。
+> **第五阶段**：工具栏按钮渲染 + 菜单 slot 锚点/order 稳定排序（`8499b49`）。
+> **仍未实现**：ArkTS 渲染器、tools/help 宿主菜单、icon 渲染、`when` 求值（宿主侧）。
 > 上游决策：[ADR-0022](../adr/0022-plugin-ui-extension.md)（声明式优先、宿主渲染、H4 边界、权限语义）
 > 复用（不重复定义）：[`plugin-spec.md`](plugin-spec.md) §8.1（插件命令表）、§8.2（面板描述符 10 widget / ≤64 KiB）、
 > §8.3（双端消费 + ABI v3）、§8.4（刷新协议）、§9.2（manifest 校验）、§3.15（Tier B 三约束）

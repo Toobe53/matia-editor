@@ -162,6 +162,7 @@ test_many_footnotes_under_watchdog	docs/verify/notes.verify.md
 test_multicolumn_balance	docs/verify/page.verify.md
 test_no_blank_pages	docs/verify/typeset.verify.md
 test_no_footnote_document_unchanged	docs/verify/notes.verify.md
+test_no_table_document_has_no_rules	docs/verify/table.verify.md
 test_note_area_height_within_limit	docs/verify/notes.verify.md
 test_numbered_toc_entries_match_heading_numbers	docs/verify/page.verify.md
 test_numbering_does_not_affect_documents_without_numbers	docs/verify/page.verify.md
@@ -218,6 +219,7 @@ test_plugin_manifest_rejects_missing_field	docs/verify/plugin.verify.md
 test_plugin_manifest_rejects_non_declarative_when	docs/verify/plugin.verify.md
 test_plugin_manifest_rejects_unknown_permission	docs/verify/plugin.verify.md
 test_plugin_manifest_rejects_unknown_runtime	docs/verify/plugin.verify.md
+test_plugin_menu_slot_mapping_and_order	docs/verify/ui.verify.md
 test_plugin_menus_rendered	docs/verify/ui.verify.md
 test_plugin_permission_denied_without_grant	docs/verify/plugin.verify.md
 test_plugin_reload_discovers_new_plugin	docs/verify/ui.verify.md
@@ -231,6 +233,7 @@ test_plugin_store_upgrade_and_duplicate	docs/verify/plugin.verify.md
 test_plugin_theme_applied	docs/verify/ui.verify.md
 test_plugin_theme_missing_falls_back_with_note	docs/verify/ui.verify.md
 test_plugin_theme_persist	docs/verify/ui.verify.md
+test_plugin_toolbar_buttons_rendered	docs/verify/ui.verify.md
 test_plugin_unload_removes_commands	docs/verify/plugin.verify.md
 test_plugin_when_accepts_declarative_predicates	docs/verify/plugin.verify.md
 test_plugin_when_rejects_non_declarative_predicates	docs/verify/plugin.verify.md
@@ -288,11 +291,13 @@ test_stack_blocks_forwards_to_stack_items	docs/verify/typeset.verify.md
 test_table_cell_text_in_pdf_text_layer	docs/verify/table.verify.md
 test_table_header_repeats_across_pages	docs/verify/table.verify.md
 test_table_rows_cover_all_content	docs/verify/table.verify.md
+test_table_rules_do_not_overlap_rows	docs/verify/table.verify.md
 test_table_rules_not_duplicated	docs/verify/table.verify.md
 test_table_slice_never_overflows_content_box	docs/verify/table.verify.md
 test_table_span_min_rows	docs/verify/page.verify.md
 test_table_span_min_rows	docs/verify/table.verify.md
 test_table_split_points_are_legal	docs/verify/table.verify.md
+test_table_three_line_rules_emitted	docs/verify/table.verify.md
 test_text_edit_yields_dirty_blocks	docs/verify/edit.verify.md
 test_theme_persist_roundtrip	docs/verify/ui.verify.md
 test_theme_switch_does_not_rerasterize_paper	docs/verify/ui.verify.md

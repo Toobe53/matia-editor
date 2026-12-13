@@ -21,7 +21,7 @@
 | tinstall | `crates/matia-cli/src/main.rs` | 2026-12-13T06:15+08:00 | — | 插件安装 | **done**（b2e8f04，经 297fbdc 进 main） |
 | trender | `crates/matia-core/src/render/{pdf,svg,html}.rs` | 2026-12-13T06:40+08:00 | — | R-11 渲染通道 | **done**（47751b3，经 de9e1c5 进 main） |
 | tnum | `crates/matia-core/src/layout.rs` | 2026-12-13T06:40+08:00 | — | T-071 | **done**（cafa3f7，经 1a711ae 进 main） |
-| trule | `crates/matia-core/src/layout.rs` · `crates/matia-core/src/doc/mod.rs` | 2026-12-13T11:10+08:00 | 2026-12-13T13:30+08:00 | R-17 三线表 | **open** |
+| trule | `crates/matia-core/src/layout.rs` · `crates/matia-core/src/doc/mod.rs` | 2026-12-13T11:10+08:00 | — | R-17 三线表 | **done**（0fab1d0，经 44d755a 进 main） |
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |
