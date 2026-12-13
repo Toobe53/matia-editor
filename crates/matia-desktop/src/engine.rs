@@ -31,7 +31,9 @@ use matia_core::doc::{Node, Tree};
 use matia_core::edit::layout_cache::{DirtySet, LayoutCache, ReflowStats};
 use matia_core::facade::{DocumentCodec, LayoutEngine};
 use matia_core::geom::Length;
-use matia_core::layout::{Block, FurnitureOpts, LayoutDiagnostic, LayoutResult, Line, PageSetup};
+use matia_core::layout::{
+    Block, FurnitureOpts, LayoutDiagnostic, LayoutOptions, LayoutResult, Line, PageSetup,
+};
 use matia_core::raster::{GlyphCache, RasterImage, RasterRect, Renderer};
 use matia_core::render::registry::{Capabilities, ExportOpts, ExporterId, Registry};
 use skrifa::FontRef;
@@ -85,8 +87,9 @@ pub(crate) struct ShellEngine {
     /// 是否启用页眉页脚（`ui.conf` 的 `headers=1`；默认 `false` = 与改前逐字段相同）。
     ///
     /// 由 [`ShellEngine::set_headers`] 在打开文档时按配置置位。`true` 时排版走
-    /// [`matia_core::layout::layout_with_furniture`]，`Page.items` 追加
-    /// [`matia_core::layout::PageItem::Furniture`]（页眉页脚不占版心高、不改分页）。
+    /// [`matia_core::layout::layout_with_options`]（与图资源表**同一入口**），
+    /// `Page.items` 追加 [`matia_core::layout::PageItem::Furniture`]
+    /// （页眉页脚不占版心高、不改分页；含图文档同样生效）。
     headers: bool,
     /// 打开容器时 [`decode_resources`] 的非致命诊断（V-2 GUI 诊断通道的输入之一）。
     ///
@@ -95,12 +98,10 @@ pub(crate) struct ShellEngine {
     resource_issues: Vec<ResourceIssue>,
     /// 最近一次排版的布局诊断（缺图 / 图超高 / 悬空引用；V-2 GUI 诊断通道的输入之一）。
     ///
-    /// 由免费函数入口（`layout_with_furniture` / `layout_with_resources`）返回；默认
+    /// 由统一入口 [`matia_core::layout::layout_with_options`] 返回；默认
     /// 缓存路径不产诊断（再排一遍会让打开耗时翻倍），改由
     /// [`ShellEngine::default_layout_diagnostics`] 用同一判据补缺图/引用两条。
     layout_diagnostics: Vec<LayoutDiagnostic>,
-    /// 排版入口层面的说明（如"含图文档 + 页眉页脚入口尚未合并"），并入状态栏摘要。
-    layout_notes: Vec<String>,
     font_bytes: Vec<u8>,
     font_path: String,
     font_name: String,
@@ -151,8 +152,8 @@ impl ShellEngine {
     /// 测试可直接注入资源表，不必先造一个 `.mta` 文件。
     ///
     /// - 资源表**为空**：走既有 `LayoutCache` 全量路径（与改前逐字段相同，编辑可增量）；
-    /// - 资源表**非空**：走 [`matia_core::layout::layout_with_resources`]，并把
-    ///   `LayoutCache` 置 `None`——缓存入口不认识资源表，若让它接手会把图静默排丢；
+    /// - 资源表**非空**：走统一入口 [`matia_core::layout::layout_with_options`]，并把
+    ///   `LayoutCache` 置 `None`——缓存入口不认识资源表/页眉页脚，若让它接手会静默排丢；
     ///   代价是含图文档的编辑路径回退全量重排（正确性优先，增量优化留给后续任务）。
     #[cfg(test)]
     fn new_with_resources(
@@ -183,7 +184,6 @@ impl ShellEngine {
             headers: false,
             resource_issues,
             layout_diagnostics: Vec::new(),
-            layout_notes: Vec::new(),
             font_bytes,
             font_path,
             font_name,
@@ -202,7 +202,7 @@ impl ShellEngine {
         };
         let t0 = std::time::Instant::now();
         if !me.resources.is_empty() {
-            // 含图文档：资源表只能经 `layout_with_resources` 进排版，缓存路径不适用。
+            // 含图文档：资源表只能经统一入口（`layout_with_options`）进排版，缓存路径不适用。
             me.relayout()?;
             me.layout_ms = t0.elapsed().as_millis() as u64;
             return Ok(me);
@@ -263,14 +263,11 @@ impl ShellEngine {
     /// 全量重排（`supports_incremental_relayout() == false`，改一个字也得全量）。
     ///
     /// 错误码来源：`validate_setup` → MT-2002/5001；`Renderer::layout` → MT-2002/3001。
-    /// 含图文档（资源表非空）改走 [`ShellEngine::relayout_with_resources`]；开页眉页脚时
-    /// 无图文档改走 [`ShellEngine::relayout_with_furniture`]。
+    /// 含图文档（资源表非空）或开页眉页脚时改走 [`ShellEngine::relayout_with_options`]
+    /// （R-39 统一入口：两样东西可同时生效）；其余走既有 `LayoutCache` 路径。
     pub(crate) fn relayout(&mut self) -> Result<(), String> {
-        if !self.resources.is_empty() {
-            return self.relayout_with_resources();
-        }
-        if self.headers {
-            return self.relayout_with_furniture();
+        if !self.resources.is_empty() || self.headers {
+            return self.relayout_with_options();
         }
         // ① 参数校验（门面契约）：非法 setup 必须在排版前拦住，不产出空白页
         MatiaEngine
@@ -295,7 +292,6 @@ impl ShellEngine {
             self.last_dirty = None;
             let diagnostics = self.default_layout_diagnostics();
             self.layout_diagnostics = diagnostics;
-            self.layout_notes.clear();
             return Ok(());
         }
         self.setup = self.draft;
@@ -304,7 +300,6 @@ impl ShellEngine {
         self.last_reflow = None;
         let diagnostics = self.default_layout_diagnostics();
         self.layout_diagnostics = diagnostics;
-        self.layout_notes.clear();
         // 全量路径不提供"哪里变了"的局部信息 → 调用方整页重光栅化。
         self.last_dirty = None;
         // 全量排版后重建缓存（参数面板改字号/边距后，后续编辑仍可走增量）。
@@ -313,33 +308,42 @@ impl ShellEngine {
         Ok(())
     }
 
-    /// 含图文档的全量重排：`layout_with_resources` + 与 [`ShellEngine::relayout`] 相同的
-    /// 记账/诊断/缓存纪律（缓存置空 = 编辑路径自动回退到这里）。
-    fn relayout_with_resources(&mut self) -> Result<(), String> {
+    /// 含图 / 开页眉页脚时的全量重排：**唯一入口** [`matia_core::layout::layout_with_options`]
+    /// （R-39：图资源表与页眉页脚可同时生效，不再二选一/降级）。
+    ///
+    /// 与 [`ShellEngine::relayout`] 的记账/诊断/缓存纪律相同；页数/块/字形与不开
+    /// 页眉页脚时逐字段相同，`Page.items` 多出 Furniture（引擎不变量，core 测试钉着）。
+    ///
+    /// `LayoutCache` 的建流入口内部走 `layout()`，不认识资源表 / Furniture——若让它接手
+    /// 会把图或页眉页脚静默排丢，所以这里显式 `cache = None`，编辑路径自动回退本函数
+    /// （全量重排；正确性优先，增量优化留给后续任务）。
+    fn relayout_with_options(&mut self) -> Result<(), String> {
         // ① 参数校验：与无图路径同一道门面契约
         MatiaEngine
             .validate_setup(&self.draft)
             .map_err(|e| format!("{e}"))?;
-        // ② 排版：资源表交给 `layout_with_resources`（含编号/两 pass 不动点）
+        // ② 排版：一个入口同时承载资源表与页眉页脚（doc_title 来自 manifest；
+        //    无书名 → 偶数页不印页眉）。
         let t0 = std::time::Instant::now();
         let (res, diagnostics) = {
             let font =
                 FontRef::new(&self.font_bytes).map_err(|e| format!("MT-3001 字体解析失败：{e}"))?;
-            matia_core::layout::layout_with_resources(
-                &self.doc.tree,
-                &font,
-                &self.draft,
-                &self.resources,
-            )
-            .map_err(|e| format!("{e}"))?
+            let furniture = self.headers.then(|| FurnitureOpts {
+                doc_title: self.doc_title(),
+                enabled: true,
+            });
+            let options = LayoutOptions {
+                resources: if self.resources.is_empty() {
+                    None
+                } else {
+                    Some(&self.resources)
+                },
+                furniture,
+            };
+            matia_core::layout::layout_with_options(&self.doc.tree, &font, &self.draft, &options)
+                .map_err(|e| format!("{e}"))?
         };
         let elapsed = t0.elapsed().as_millis() as u64;
-        // V-2：V-1 的含图入口不认识页眉页脚（两个入口尚未合并）。不静默改行为：
-        // 保图（内容优先），把"页眉页脚未生效"写进状态栏摘要。
-        let mut notes = Vec::new();
-        if self.headers {
-            notes.push("页眉页脚未启用：含图文档入口尚未合并（保图优先）".to_string());
-        }
         // ③ 与 `Renderer::layout` 的 `ensure_laid_out` 同判据：有文字却 0 字形 = 排不出来，
         //    不能交付白纸（这里没有 `Renderer` 的包装，所以就地复算同一条不变量）。
         let has_text = self
@@ -356,57 +360,9 @@ impl ShellEngine {
         self.layout_ms = elapsed;
         self.last_reflow = None;
         self.layout_diagnostics = diagnostics;
-        self.layout_notes = notes;
-        // 含图文档不提供局部重绘信息（图/题注的 items 变化时整页重绘更安全）。
+        // 含图 / 页眉页脚不提供局部重绘信息（图/题注/Furniture 的 items 变化时整页重绘更安全）。
         self.last_dirty = None;
-        // 缓存入口不认识资源表：显式置空 → `relayout_dirty` 自动回退本函数。
-        self.cache = None;
-        Ok(())
-    }
-
-    /// 启用页眉页脚的全文重排（无图像资源时走这条）：[`matia_core::layout::layout_with_furniture`]。
-    ///
-    /// 与 [`ShellEngine::relayout`] 的记账/诊断/缓存纪律相同，只换排版入口；页数/块/字形
-    /// 与不开页眉页脚时逐字段相同，`Page.items` 多出 Furniture（引擎不变量，core 测试钉着）。
-    ///
-    /// `LayoutCache` 的建流入口内部走 `layout()`，不认识 Furniture——若让它接手会把页眉
-    /// 页脚静默排丢，所以这里显式 `cache = None`，编辑路径自动回退本函数（全量重排）。
-    fn relayout_with_furniture(&mut self) -> Result<(), String> {
-        // ① 参数校验：与无图路径同一道门面契约
-        MatiaEngine
-            .validate_setup(&self.draft)
-            .map_err(|e| format!("{e}"))?;
-        // ② 排版：页眉页脚入口（doc_title 来自 manifest；无书名 → 偶数页不印页眉）
-        let t0 = std::time::Instant::now();
-        let (res, diagnostics) = {
-            let font =
-                FontRef::new(&self.font_bytes).map_err(|e| format!("MT-3001 字体解析失败：{e}"))?;
-            let opts = FurnitureOpts {
-                doc_title: self.doc_title(),
-                enabled: true,
-            };
-            matia_core::layout::layout_with_furniture(&self.doc.tree, &font, &self.draft, &opts)
-        };
-        let elapsed = t0.elapsed().as_millis() as u64;
-        // ③ 与 `Renderer::layout` 的 `ensure_laid_out` 同判据：有文字却 0 字形 = 排不出来。
-        let has_text = self
-            .doc
-            .tree
-            .nodes
-            .iter()
-            .any(|node| !node.text.trim().is_empty());
-        if has_text && res.glyph_count == 0 {
-            return Err("MT-2002 排版未产出任何字形（版心放不下一行，或字体缺字形）".to_string());
-        }
-        self.setup = self.draft;
-        self.res = res;
-        self.layout_ms = elapsed;
-        self.last_reflow = None;
-        self.layout_diagnostics = diagnostics;
-        self.layout_notes.clear();
-        // 页眉页脚不提供局部重绘信息（Furniture 的 items 变化时整页重绘更安全）；
-        // 缓存入口不认识页眉页脚 → 显式置空，`relayout_dirty` 自动回退本函数。
-        self.last_dirty = None;
+        // 缓存入口不认识资源表 / Furniture：显式置空 → `relayout_dirty` 自动回退本函数。
         self.cache = None;
         Ok(())
     }
@@ -476,7 +432,6 @@ impl ShellEngine {
         // 这里只按节点 kind 与资源表重算，不再排一遍版。
         let diagnostics = self.default_layout_diagnostics();
         self.layout_diagnostics = diagnostics;
-        self.layout_notes.clear();
         Ok(())
     }
 
@@ -497,7 +452,7 @@ impl ShellEngine {
             // 含图文档不走增量缓存：`LayoutCache` 的建流入口不接资源表，接手会静默丢图。
             self.cache = None;
             return Err(
-                "含图文档不使用增量重排缓存（资源表需经 layout_with_resources）".to_string(),
+                "含图文档不使用增量重排缓存（资源表需经统一入口 layout_with_options）".to_string(),
             );
         }
         let font =
@@ -586,9 +541,8 @@ impl ShellEngine {
     /// 每条都点名**具体资源 + MT 编号**，用户能据此定位"哪张图没了/为什么"；
     /// 超过 [`MAX_DIAGNOSTIC_ITEMS`] 条时只显示前几条，末尾给剩余条数（不无限拉长状态栏）。
     pub(crate) fn diagnostics_summary(&self) -> Option<String> {
-        let mut items: Vec<String> = Vec::with_capacity(
-            self.resource_issues.len() + self.layout_diagnostics.len() + self.layout_notes.len(),
-        );
+        let mut items: Vec<String> =
+            Vec::with_capacity(self.resource_issues.len() + self.layout_diagnostics.len());
         for issue in &self.resource_issues {
             items.push(format!(
                 "图资源 {} 已跳过（{}）",
@@ -599,7 +553,6 @@ impl ShellEngine {
         for diagnostic in &self.layout_diagnostics {
             items.push(layout_diagnostic_summary(diagnostic));
         }
-        items.extend(self.layout_notes.iter().cloned());
         if items.is_empty() {
             return None;
         }
@@ -1021,7 +974,6 @@ mod tests {
             headers: false,
             resource_issues: Vec::new(),
             layout_diagnostics: Vec::new(),
-            layout_notes: Vec::new(),
             font_bytes: Vec::new(),
             font_path: "FONT.otf".into(),
             font_name: "FONT.otf".into(),
@@ -1193,7 +1145,6 @@ mod tests {
             headers: false,
             resource_issues: Vec::new(),
             layout_diagnostics: Vec::new(),
-            layout_notes: Vec::new(),
             font_bytes: Vec::new(),
             font_path: "FONT.otf".into(),
             font_name: "FONT.otf".into(),
@@ -1325,6 +1276,65 @@ mod tests {
             width_px,
             height_px,
             rgba,
+        }
+    }
+
+    /// 一级标题 + 图 + 题注 + 正文的单页树：奇数页同时有 Image、页眉（章名）与页脚（页码）。
+    fn image_headers_tree() -> Tree {
+        let mut nodes = vec![
+            Node {
+                id: "doc-0001".into(),
+                kind: "Document".into(),
+                parent: None,
+                unknown: false,
+                text: String::new(),
+                props: NodeProps::default(),
+            },
+            Node {
+                id: "h-0002".into(),
+                kind: "Heading".into(),
+                parent: Some(0),
+                unknown: false,
+                text: "第一章".into(),
+                props: NodeProps::default(),
+            },
+            Node {
+                id: "par-0003".into(),
+                kind: "Paragraph".into(),
+                parent: Some(0),
+                unknown: false,
+                text: "图前正文。".into(),
+                props: NodeProps::default(),
+            },
+            Node {
+                id: "fig-0004".into(),
+                kind: "Figure".into(),
+                parent: Some(0),
+                unknown: false,
+                text: "figs/dot.png".into(),
+                props: NodeProps::default(),
+            },
+            Node {
+                id: "cap-0005".into(),
+                kind: "FigureCaption".into(),
+                parent: Some(0),
+                unknown: false,
+                text: "图说明".into(),
+                props: NodeProps::default(),
+            },
+            Node {
+                id: "par-0006".into(),
+                kind: "Paragraph".into(),
+                parent: Some(0),
+                unknown: false,
+                text: "图后正文。".into(),
+                props: NodeProps::default(),
+            },
+        ];
+        nodes[1].props.heading_level = Some(1);
+        Tree {
+            nodes,
+            format_version: matia_core::doc::SUPPORTED_FORMAT,
         }
     }
 
@@ -1761,38 +1771,77 @@ mod tests {
         );
     }
 
-    /// 含图文档 + `headers=1`：保图（V-1 入口优先），页眉页脚不生效但**明确报告**到摘要，
-    /// 不静默改行为（两个入口的合并留给后续任务）。
+    /// 含图文档 + `headers=1`（R-39 统一入口）：**图与页眉页脚同时生效**——
+    /// `PageItem::Image` 与 `PageItem::Furniture` 同页共存，结果与
+    /// `layout_with_options` 独立复算逐字段相等，不再有"保图舍页眉页脚"的降级摘要。
     #[test]
-    fn test_headers_switch_on_image_document_keeps_images_and_reports_note() {
+    fn test_headers_switch_on_image_document_keeps_images_and_furniture() {
         let Some(font_bytes) = shell_font() else {
             eprintln!("跳过：字体缺失（scripts/bootstrap.sh 未拉字体）");
             return;
         };
+        // 带一级标题的含图树：奇数页页眉 = 章名，页脚 = 页码（与 Image 同页）。
+        let tree = image_headers_tree();
         let mut resources = ResourceMap::new();
         resources.insert("figs/dot.png".into(), black_image(96, 48));
         let mut engine = ShellEngine::new_with_resources(
-            mem_doc(figure_tree("figs/dot.png")),
-            font_bytes,
+            mem_doc(tree.clone()),
+            font_bytes.clone(),
             "FONT.otf".into(),
-            resources,
+            resources.clone(),
         )
         .expect("含图文档排版");
         engine
             .set_headers(true)
             .expect("含图文档开页眉页脚不得报错");
         let res = engine.res();
+        // ① 图与页眉页脚**同页共存**：含 Image 的那一页必须有 Furniture。
+        let image_page = res
+            .pages
+            .iter()
+            .position(|page| {
+                page.items
+                    .iter()
+                    .any(|item| matches!(item, PageItem::Image(_)))
+            })
+            .expect("含图文档必须保住 PageItem::Image");
+        let page = &res.pages[image_page];
         assert!(
-            res.pages
+            page.items
                 .iter()
-                .flat_map(|page| page.items.iter())
-                .any(|item| matches!(item, PageItem::Image(_))),
-            "含图文档必须保住 PageItem::Image（内容优先）"
+                .any(|item| matches!(item, PageItem::Furniture(_))),
+            "同一页必须同时有 Image 与 Furniture（R-39 组合生效）"
         );
-        let summary = engine.diagnostics_summary().expect("入口未合并必须报告");
+        let texts = furniture_texts(page);
         assert!(
-            summary.contains("页眉页脚未启用"),
-            "含图文档开页眉页脚必须明确报告未生效：{summary}"
+            texts.contains(&"第一章") && texts.contains(&"1"),
+            "含图页的页眉=章名、页脚=页码：{texts:?}"
+        );
+        // ② 独立复算：统一入口（同一资源表 + 页眉页脚）逐字段相等。
+        let font = FontRef::new(&font_bytes).expect("字体解析");
+        let options = LayoutOptions {
+            resources: Some(&resources),
+            furniture: Some(FurnitureOpts {
+                doc_title: Some("engine-figure"),
+                enabled: true,
+            }),
+        };
+        let (expected, diagnostics) =
+            matia_core::layout::layout_with_options(&tree, &font, engine.setup(), &options)
+                .expect("统一入口复算");
+        assert!(
+            diagnostics.is_empty(),
+            "夹具不应有布局诊断：{diagnostics:?}"
+        );
+        assert_eq!(
+            res, &expected,
+            "含图 + headers=1 的引擎结果必须与 layout_with_options 独立复算逐字段相等"
+        );
+        // ③ 降级告警已删除：正常文档的诊断摘要必须是 None（不是"页眉页脚未启用"）。
+        assert_eq!(
+            engine.diagnostics_summary(),
+            None,
+            "统一入口下含图 + headers 不得再产出降级说明"
         );
     }
 

@@ -1856,8 +1856,14 @@ struct GeneratedBlocks {
 /// 诊断后的结果，也等价于 [`layout_numbered`]。标题带 `1` / `1.2` / `1.2.3` 编号
 /// （编号 + 全角空格 U+3000 + 标题），图/表题注按章编号，`CrossRef` 默认解析成行内标签。
 /// 编号是**派生量**，不回写 `Tree`（规格 `docs/dev/numbering-crossref-spec.md` §1）。
+///
+/// **R-39 起是统一入口 [`layout_with_options`] 的薄包装**（无资源表 + 无页眉页脚 =
+/// [`LayoutOptions::default`]），结果与改前逐字段相同（`tests/layout_options.rs` 钉着）。
 pub fn layout(tree: &Tree, font: &FontRef<'_>, setup: &PageSetup) -> LayoutResult {
-    layout_with_diagnostics(tree, font, setup).0
+    match layout_with_options_inner(tree, font, setup, &LayoutOptions::default()) {
+        Ok((result, _diagnostics)) => result,
+        Err(_) => empty_result(setup),
+    }
 }
 
 /// 带两 pass 迭代诊断的排版入口（T-019）。
@@ -1951,6 +1957,9 @@ pub fn layout_with_diagnostics(
 /// 容器侧通道是 [`crate::container::read_entry`]（`resources/**` 条目），
 /// CLI/desktop 的"读容器 → 建资源表 → 调本入口"接线留后续。
 ///
+/// **R-39 起是统一入口 [`layout_with_options`] 的薄包装**（只给 `resources`），
+/// 结果与改前逐字段相同。
+///
 /// # Errors
 ///
 /// - `PageSetup` 非法 → 与 `validate()` 同码（`MT-2002`/`MT-5001`）；
@@ -1962,15 +1971,20 @@ pub fn layout_with_resources(
     setup: &PageSetup,
     resources: &BTreeMap<String, DecodedImage>,
 ) -> crate::error::Result<(LayoutResult, Vec<LayoutDiagnostic>)> {
-    setup.validate()?;
-    let num = numbering(tree);
-    let ((flows, styles, notes), _report, diagnostics) =
-        flows_styled_with_numbering(tree, setup, font, Some(&num), Some(resources));
-    let result = layout_flows(&flows, &styles, &notes, font, setup)?;
-    Ok((result, diagnostics))
+    layout_with_options_inner(
+        tree,
+        font,
+        setup,
+        &LayoutOptions {
+            resources: Some(resources),
+            furniture: None,
+        },
+    )
+    .map_err(|(error, _diagnostics)| error)
 }
 
-/// 页眉页脚参数（TD-16 / T-077 的新入口 [`layout_with_furniture`] 用）。
+/// 页眉页脚参数（TD-16 / T-077 的入口 [`layout_with_furniture`] 与 R-39 的
+/// 统一入口 [`layout_with_options`] 用）。
 ///
 /// # 为什么不进 `PageSetup`
 ///
@@ -2007,27 +2021,109 @@ pub struct FurnitureOpts<'a> {
 /// （`tests/headers_footers.rs::test_furniture_does_not_change_pagination` 钉着）。
 ///
 /// 默认入口 [`layout`] **不产** Furniture；本入口在 `opts.enabled == false` 时同样不产。
+///
+/// **R-39 起是统一入口 [`layout_with_options`] 的薄包装**（只给 `furniture`），
+/// 结果（含错误路径的空结果 + 诊断）与改前逐字段相同。
 pub fn layout_with_furniture(
     tree: &Tree,
     font: &FontRef<'_>,
     setup: &PageSetup,
     opts: &FurnitureOpts<'_>,
 ) -> (LayoutResult, Vec<LayoutDiagnostic>) {
-    if setup.validate().is_err() {
-        return (empty_result(setup), Vec::new());
+    match layout_with_options_inner(
+        tree,
+        font,
+        setup,
+        &LayoutOptions {
+            resources: None,
+            furniture: Some(*opts),
+        },
+    ) {
+        Ok(ok) => ok,
+        Err((_error, diagnostics)) => (empty_result(setup), diagnostics),
     }
+}
+
+/// 统一排版入口的选项（R-39）：图资源表与页眉页脚**可同时生效**。
+///
+/// 组合语义（[`layout_with_options`]）：
+///
+/// - `resources = None`：`Figure` 节点**不进排版**（与默认入口 [`layout`] 的图路径相同）；
+/// - `resources = Some(表)`：走 [`layout_with_resources`] 的图路径（96 dpi 定宽 /
+///   超版心等比缩 / 缺图与超高诊断照旧）；
+/// - `furniture = None`：不产 [`PageItem::Furniture`]；
+/// - `furniture = Some(opts)` 且 `opts.enabled`：分页完成后按页追加页眉页脚
+///   （[`layout_with_furniture`] 的路径）；`enabled == false` 与 `None` 等价。
+///
+/// 两者都开时顺序固定为**先排图、后附页眉页脚**：页眉页脚在页边距区、不占版心高，
+/// 所以图/题注/正文的分页与几何与只开资源时逐字段相同；同一页的 `Page.items` 里
+/// [`PageItem::Image`] 与 [`PageItem::Furniture`] 共存、互不覆盖。
+///
+/// 默认值 = 无资源 + 无页眉页脚 = 旧 [`layout`] 的输入（[`LayoutOptions::default`]）。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LayoutOptions<'a> {
+    /// 图资源表：`Figure` 节点的 `text` = 资源名（[`layout_with_resources`] 的输入）。
+    pub resources: Option<&'a BTreeMap<String, DecodedImage>>,
+    /// 页眉页脚参数（[`FurnitureOpts`]）；`None` 或 `enabled == false` = 不产 Furniture。
+    pub furniture: Option<FurnitureOpts<'a>>,
+}
+
+/// **统一排版入口**（R-39）：图资源表 + 页眉页脚一次排版同时生效。
+///
+/// 组合语义/优先级见 [`LayoutOptions`]。与既有三个入口的等价关系（**逐字段**，
+/// 由 `tests/layout_options.rs` 钉着）：
+///
+/// - [`LayoutOptions::default`] == 旧 [`layout`]；
+/// - 只给 `resources` == [`layout_with_resources`]；
+/// - 只给 `furniture` == [`layout_with_furniture`]；
+/// - 两者都开 = 先建流排图（编号 / 两 pass 不动点同 [`layout_with_resources`]），
+///   再 pass 2 分页，最后 [`attach_furniture`] 给每页追加页眉页脚。
+///
+/// **诊断合并**：返回的诊断 = 建流期诊断（编号/引用 + 图资源，顺序与
+/// [`layout_with_resources`] 相同）；页眉页脚只消费已分页结果，不产诊断。
+///
+/// # Errors
+///
+/// 与 [`layout_with_resources`] 同处置：`PageSetup` 非法 → `validate()` 同码
+/// （`MT-2002`/`MT-5001`）；图 + 题注整组高于一整页 → `MT-2003`。
+pub fn layout_with_options(
+    tree: &Tree,
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+    options: &LayoutOptions<'_>,
+) -> crate::error::Result<(LayoutResult, Vec<LayoutDiagnostic>)> {
+    layout_with_options_inner(tree, font, setup, options).map_err(|(error, _diagnostics)| error)
+}
+
+/// [`layout_with_options`] 的实体：错误时把**本次建流已产出的诊断**一起交回。
+///
+/// 为什么不用 `Result<_, MatiaError>` 直接实现：既有 [`layout_with_furniture`] 的
+/// 错误路径返回（空结果, 诊断），诊断不能在薄包装里丢；错误 + 诊断的内部通道
+/// 让三个既有入口的行为逐字段保持不变。
+fn layout_with_options_inner(
+    tree: &Tree,
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+    options: &LayoutOptions<'_>,
+) -> Result<(LayoutResult, Vec<LayoutDiagnostic>), (crate::error::MatiaError, Vec<LayoutDiagnostic>)>
+{
+    setup.validate().map_err(|error| (error, Vec::new()))?;
     let num = numbering(tree);
+    // ① 建流：图资源在 build 阶段进 `Flow::Figure`（不改页眉页脚路径）。
     let ((flows, styles, notes), _report, diagnostics) =
-        flows_styled_with_numbering(tree, setup, font, Some(&num), None);
-    match layout_flows(&flows, &styles, &notes, font, setup) {
-        Ok(mut res) => {
-            if opts.enabled {
-                attach_furniture(&mut res, &flows, font, setup, opts);
-            }
-            (res, diagnostics)
+        flows_styled_with_numbering(tree, setup, font, Some(&num), options.resources);
+    // ② pass 2 分页；失败时把诊断带回（既有 furniture 入口的错误路径契约）。
+    let mut result = match layout_flows(&flows, &styles, &notes, font, setup) {
+        Ok(result) => result,
+        Err(error) => return Err((error, diagnostics)),
+    };
+    // ③ 分页**之后**才附页眉页脚（不占版心高、不参与分页；规格 §2 第一条硬约束）。
+    if let Some(furniture) = &options.furniture {
+        if furniture.enabled {
+            attach_furniture(&mut result, &flows, font, setup, furniture);
         }
-        Err(_) => (empty_result(setup), diagnostics),
     }
+    Ok((result, diagnostics))
 }
 
 /// 语义树 → pass 1 的输入流（文本 + 表格 + 目录/页码生成块，按**文档顺序**）。

@@ -140,7 +140,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     // V-1 图的生产接线：容器里的 `resources/**` → 解码后的资源表 → 排版入口。
     // 坏图/超限只跳过并打诊断，不阻断整份文档（`--strict` 级的用户显式要求才该阻断；
     // v1 的 `build` 没有这个开关，默认非阻断）。无 `resources/` 条目 → 空表 + 空诊断，
-    // 后面的 `layout_with_resources` 与旧 `layout()` 结果逐字段相同。
+    // 后面的统一入口（`LayoutOptions.resources`）与旧 `layout()` 结果逐字段相同。
     let (resources, resource_issues) = matia_core::doc::resources::decode_resources(&bytes);
     for issue in &resource_issues {
         eprintln!("警告：图像资源已跳过 {issue}");
@@ -165,35 +165,26 @@ fn cmd_build(args: &[String]) -> ExitCode {
 
     let mut setup = matia_core::layout::PageSetup::a4_default();
     setup.body_size = matia_core::geom::Length::from_milli((size_pt * 1000.0) as i32);
-    // ---------- 排版入口选择（V-2）----------
-    // 默认：V-1 的 `layout_with_resources`（无 `resources/` 时与旧 `layout()` 同结果）。
-    // `--headers`：T-077 的 `layout_with_furniture`，页眉页脚进 PDF/SVG/HTML（三端渲染器共用
-    // 同一份 `Page.items`，CLI 这里只写 PDF）。
-    //
-    // 两个入口尚未合并（V-1 与 V-2 并行）：含图像资源 + `--headers` 时保图舍页眉页脚，
-    // 并明确告警——不静默丢图，也不静默不印页眉。
-    let use_furniture = headers && resources.is_empty();
-    if headers && !resources.is_empty() {
-        eprintln!(
-            "警告：--headers 暂不适用于含图像资源的容器（`layout_with_resources` 与 \
-             `layout_with_furniture` 入口尚未合并）：本次仍按含图入口排版，页眉页脚不生效"
-        );
-    }
-    let (res, layout_diagnostics) = if use_furniture {
-        let opts = matia_core::layout::FurnitureOpts {
+    // ---------- 排版入口（R-39 统一入口）----------
+    // 一个入口同时承载两样东西：图资源表（V-1）与页眉页脚（V-2）。
+    // 默认只给资源表（无 `resources/` 时与旧 `layout()` 结果逐字段相同）；
+    // `--headers` 时再给页眉页脚——含图文档也**同时生效**，不再"保图舍页眉页脚"。
+    // 页眉页脚进 PDF/SVG/HTML 的同一份 `Page.items`，CLI 这里只写 PDF。
+    let layout_options = matia_core::layout::LayoutOptions {
+        resources: Some(&resources),
+        furniture: headers.then_some(matia_core::layout::FurnitureOpts {
             doc_title: doc_title.as_deref(),
             enabled: true,
-        };
-        matia_core::layout::layout_with_furniture(&tree, &font, &setup, &opts)
-    } else {
-        match matia_core::layout::layout_with_resources(&tree, &font, &setup, &resources) {
+        }),
+    };
+    let (res, layout_diagnostics) =
+        match matia_core::layout::layout_with_options(&tree, &font, &setup, &layout_options) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("MT-2002 排版失败：{e}");
                 return ExitCode::FAILURE;
             }
-        }
-    };
+        };
     for diagnostic in &layout_diagnostics {
         eprintln!(
             "警告：{} {}",

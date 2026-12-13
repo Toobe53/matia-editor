@@ -20,10 +20,19 @@ use std::process::Command;
 use matia_core::doc::resources::decode_resources;
 use matia_core::doc::Tree;
 use matia_core::geom::Length;
-use matia_core::layout::{layout_with_resources, PageSetup};
+use matia_core::layout::{
+    layout_with_options, layout_with_resources, FurnitureOpts, LayoutOptions, LayoutResult,
+    PageItem, PageSetup,
+};
+use matia_core::render::registry::{Capabilities, ExportOpts, ExporterId, Registry};
 use skrifa::FontRef;
 
 const FONT_REL: &str = "assets/fonts/SourceHanSerifSC-Regular.otf";
+/// 夹具书名（容器 manifest 的 `title`，偶数页页眉；与 [`MANIFEST`] 同源）。
+const DOC_TITLE: &str = "figure-wire";
+/// 页眉页脚的字号 9pt 在 PDF 内容流里的 `cm` 缩放（9/1000）。正文字号 10.5pt →
+/// 0.010500，所以这个子串只会来自 Furniture（内容等式，不是阈值）。
+const FURNITURE_GLYPH_MARKER: &[u8] = b"0.009000 0 0 0.009000";
 
 /// 8×8 不透明黑 PNG（74 字节；`png` crate 编码的固定夹具，测试里只读不依赖 png crate）。
 const DOT_PNG: &[u8] = &[
@@ -168,14 +177,19 @@ fn write_mta(dir: &TempDir, name: &str, bytes: &[u8]) -> PathBuf {
 // ───────────────────────────────────────────────────────── 跑 CLI + 独立复算
 
 /// 用 CLI 二进制跑 `matia build`（与用户敲的命令同一入口）。
-fn run_build(mta: &Path, pdf: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_matia-cli"))
+fn run_build(mta: &Path, pdf: &Path, headers: bool) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_matia-cli"));
+    command
         .arg("build")
         .arg(mta)
         .arg("-o")
         .arg(pdf)
         .arg("--font")
-        .arg(asset(FONT_REL))
+        .arg(asset(FONT_REL));
+    if headers {
+        command.arg("--headers");
+    }
+    command
         .output()
         .expect("CLI 二进制必须能启动（cargo test 会构建它）")
 }
@@ -197,6 +211,45 @@ fn expected_layout(canonical: &[u8], container_bytes: &[u8]) -> (usize, usize, u
     let blocks: usize = res.pages.iter().map(|p| p.blocks.len()).sum();
     let text_layer = matia_core::render::pdf::to_pdf_text(&res);
     (res.pages.len(), blocks, res.glyph_count, text_layer)
+}
+
+/// 独立复算：统一入口（资源表 + 页眉页脚同时生效）的排版结果。
+fn expected_layout_with_headers(canonical: &[u8], container_bytes: &[u8]) -> LayoutResult {
+    let font_data = font_bytes();
+    let font = FontRef::new(&font_data).expect("字体解析");
+    let text = std::str::from_utf8(canonical).expect("canonical 是 UTF-8");
+    let tree = Tree::from_canonical(text).expect("canonical 必须可解析");
+    let (resources, _issues) = decode_resources(container_bytes);
+    let mut setup = PageSetup::a4_default();
+    setup.body_size = Length::from_milli((10.5_f64 * 1000.0) as i32);
+    let options = LayoutOptions {
+        resources: Some(&resources),
+        furniture: Some(FurnitureOpts {
+            doc_title: Some(DOC_TITLE),
+            enabled: true,
+        }),
+    };
+    let (res, diagnostics) =
+        layout_with_options(&tree, &font, &setup, &options).expect("期望排版必须成功");
+    assert!(
+        diagnostics.is_empty(),
+        "正常夹具不应有诊断：{diagnostics:?}"
+    );
+    res
+}
+
+/// Furniture 块里的字形总数（= PDF 里 9pt `cm` 轮廓的期望条数）。
+fn furniture_glyph_count(res: &LayoutResult) -> usize {
+    res.pages
+        .iter()
+        .flat_map(|page| page.items.iter())
+        .filter_map(|item| match item {
+            PageItem::Furniture(block) => Some(block),
+            _ => None,
+        })
+        .flat_map(|block| block.lines.iter())
+        .map(|line| line.glyphs.len())
+        .sum()
 }
 
 fn stdout_str(output: &std::process::Output) -> String {
@@ -243,7 +296,7 @@ fn test_build_with_figure_embeds_png_in_pdf() {
     let mta = write_mta(&dir, "book.mta", &mta_bytes);
     let pdf_path = dir.path().join("book.pdf");
 
-    let output = run_build(&mta, &pdf_path);
+    let output = run_build(&mta, &pdf_path, false);
     let stdout = stdout_str(&output);
     let stderr = stderr_str(&output);
     assert!(
@@ -304,7 +357,7 @@ fn test_build_with_bad_png_reports_issue_and_still_exports() {
     let mta = write_mta(&dir, "book.mta", &mta_bytes);
     let pdf_path = dir.path().join("book.pdf");
 
-    let output = run_build(&mta, &pdf_path);
+    let output = run_build(&mta, &pdf_path, false);
     let stdout = stdout_str(&output);
     let stderr = stderr_str(&output);
     assert!(
@@ -342,7 +395,7 @@ fn test_build_with_missing_resource_reports_diagnostic() {
     let mta = write_mta(&dir, "book.mta", &mta_bytes);
     let pdf_path = dir.path().join("book.pdf");
 
-    let output = run_build(&mta, &pdf_path);
+    let output = run_build(&mta, &pdf_path, false);
     let stderr = stderr_str(&output);
     assert!(
         output.status.success(),
@@ -378,8 +431,8 @@ fn test_unreferenced_resource_does_not_change_pdf_bytes() {
     let pdf_a = out_a.join("book.pdf");
     let pdf_b = out_b.join("book.pdf");
 
-    let out_a_run = run_build(&mta_with, &pdf_a);
-    let out_b_run = run_build(&mta_without, &pdf_b);
+    let out_a_run = run_build(&mta_with, &pdf_a, false);
+    let out_b_run = run_build(&mta_without, &pdf_b, false);
     assert!(
         out_a_run.status.success() && out_b_run.status.success(),
         "两次 build 都必须成功：\n{}\n{}",
@@ -399,5 +452,153 @@ fn test_unreferenced_resource_does_not_change_pdf_bytes() {
         count_bytes(&bytes_a, b"/Subtype /Image"),
         0,
         "无 Figure 节点时不得出现图像 XObject"
+    );
+}
+
+/// 旧生产入口（R-39 之前 CLI 默认走的就是这条）的 PDF 字节：
+/// `layout_with_resources` → `Registry::export(Pdf)`。
+fn expected_old_pdf(canonical: &[u8], container_bytes: &[u8], stem: &str) -> Vec<u8> {
+    let font_data = font_bytes();
+    let font = FontRef::new(&font_data).expect("字体解析");
+    let text = std::str::from_utf8(canonical).expect("canonical 是 UTF-8");
+    let tree = Tree::from_canonical(text).expect("canonical 必须可解析");
+    let (resources, _issues) = decode_resources(container_bytes);
+    let mut setup = PageSetup::a4_default();
+    setup.body_size = Length::from_milli((10.5_f64 * 1000.0) as i32);
+    let (res, _diagnostics) =
+        layout_with_resources(&tree, &font, &setup, &resources).expect("期望排版必须成功");
+    Registry::with_builtin()
+        .export(
+            ExporterId::Pdf,
+            &res,
+            &font,
+            &ExportOpts::new(stem),
+            &Capabilities::NONE,
+        )
+        .expect("旧入口导出 PDF 必须成功")
+}
+
+/// **R-39 组合 e2e**：含图 `.mta` + `--headers` 在**同一次** `matia build` 里同时生效——
+/// PDF 同时含 `/Subtype /Image` 与 9pt 页眉页脚字形轮廓（条数与独立复算的 Furniture
+/// 字形数相等），页数/统计行与 `layout_with_options` 复算逐项相等。
+///
+/// 零行为变化的一半也在同一测试里：同一容器**不带** `--headers` 时 PDF 与旧生产入口
+/// （`layout_with_resources` + `Registry::export(Pdf)`）**逐字节相同**、9pt 字形条数为 0。
+#[test]
+fn test_build_with_headers_embeds_image_and_furniture_together() {
+    let dir = TempDir::new("headers-figure");
+    let canonical = canonical_with_figure("figs/dot.png");
+    let mta_bytes = container(&canonical, &[("resources/figs/dot.png", DOT_PNG)]);
+    let mta = write_mta(&dir, "book.mta", &mta_bytes);
+    // 输出文件名必须相同（stem 会进 PDF 元数据），所以放进两个子目录。
+    let pdf_with = dir.path().join("with").join("book.pdf");
+    let pdf_without = dir.path().join("without").join("book.pdf");
+    std::fs::create_dir_all(pdf_with.parent().expect("父目录")).expect("建输出目录");
+    std::fs::create_dir_all(pdf_without.parent().expect("父目录")).expect("建输出目录");
+
+    // ① 独立复算：统一入口（资源 + 页眉页脚）——图与 Furniture 必须同页共存。
+    let expected = expected_layout_with_headers(&canonical, &mta_bytes);
+    let furniture_glyphs = furniture_glyph_count(&expected);
+    assert_ne!(
+        furniture_glyphs, 0,
+        "夹具必须产 Furniture 字形（否则下面的条数等式没有意义）"
+    );
+    let image_page = expected
+        .pages
+        .iter()
+        .position(|page| {
+            page.items
+                .iter()
+                .any(|item| matches!(item, PageItem::Image(_)))
+        })
+        .expect("复算必须产 PageItem::Image");
+    assert!(
+        expected.pages[image_page]
+            .items
+            .iter()
+            .any(|item| matches!(item, PageItem::Furniture(_))),
+        "复算里 Image 与 Furniture 必须同一页（R-39 组合语义）"
+    );
+    let image_total: usize = expected
+        .pages
+        .iter()
+        .flat_map(|page| page.items.iter())
+        .filter(|item| matches!(item, PageItem::Image(_)))
+        .count();
+    assert_eq!(image_total, 1, "单图文档必须恰好产出一张 PageItem::Image");
+
+    // ② 跑 CLI：--headers 与图资源**同一次** build 同时生效。
+    let with = run_build(&mta, &pdf_with, true);
+    let stdout = stdout_str(&with);
+    let stderr = stderr_str(&with);
+    assert!(
+        with.status.success(),
+        "含图 + --headers 的 build 必须成功（stderr）：\n{stderr}\nstdout：\n{stdout}"
+    );
+    assert!(
+        !stderr.contains("panicked"),
+        "任何输入都不得 panic：\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("页眉页脚") && !stderr.contains("尚未合并") && !stderr.contains("不生效"),
+        "含图 + --headers 不得再报「保图舍页眉页脚」的降级告警：\n{stderr}"
+    );
+    let pdf = std::fs::read(&pdf_with).expect("build 必须写出 PDF");
+    // 图真的还在：恰好一个图像 XObject，宽高 = 夹具像素尺寸（内容等式）。
+    assert_eq!(
+        count_bytes(&pdf, b"/Subtype /Image"),
+        1,
+        "含图 + --headers 的 PDF 必须恰好含 1 个 `/Subtype /Image`（图没被页眉页脚挤掉）"
+    );
+    assert_eq!(
+        count_bytes(&pdf, b"/Width 8 /Height 8"),
+        1,
+        "PDF 图像 XObject 的宽高必须等于夹具 8×8 像素（内容等式）"
+    );
+    // 页眉页脚真的也在：9pt 字形轮廓条数 == 复算的 Furniture 字形数。
+    assert_eq!(
+        pdf_page_count(&pdf),
+        expected.pages.len(),
+        "PDF 页对象条数必须等于复算页数"
+    );
+    assert_eq!(
+        count_bytes(&pdf, FURNITURE_GLYPH_MARKER),
+        furniture_glyphs,
+        "PDF 里 9pt 页眉页脚字形轮廓条数必须等于复算的 Furniture 字形数"
+    );
+    // 统计行（页/块/字形）== 统一入口复算（Furniture 不计入 glyph_count）。
+    let blocks: usize = expected.pages.iter().map(|page| page.blocks.len()).sum();
+    let text_layer = matia_core::render::pdf::to_pdf_text(&expected);
+    assert_stats_match(
+        &stdout,
+        (
+            expected.pages.len(),
+            blocks,
+            expected.glyph_count,
+            text_layer,
+        ),
+    );
+
+    // ③ 零行为变化：不带 --headers 的 PDF 与旧生产入口逐字节相同、无 9pt 字形。
+    let without = run_build(&mta, &pdf_without, false);
+    assert!(
+        without.status.success(),
+        "不带 --headers 的 build 必须成功：\n{}",
+        stderr_str(&without)
+    );
+    let plain_pdf = std::fs::read(&pdf_without).expect("不带 --headers 的 build 必须写出 PDF");
+    let control = expected_old_pdf(&canonical, &mta_bytes, "book");
+    assert_eq!(
+        plain_pdf,
+        control,
+        "不带 --headers 的 PDF 必须与旧生产入口（layout_with_resources + Registry::export）\
+         逐字节相同：{} vs {} 字节",
+        plain_pdf.len(),
+        control.len()
+    );
+    assert_eq!(
+        count_bytes(&plain_pdf, FURNITURE_GLYPH_MARKER),
+        0,
+        "不带 --headers 时 PDF 不得出现 9pt 页眉页脚字形"
     );
 }
