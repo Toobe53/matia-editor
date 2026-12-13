@@ -98,7 +98,7 @@ debug = "line-tables-only"   # 保留行号栈；target 从 13GB 降到约 5–6
 debug = "line-tables-only"
 ```
 
-- release 已是 `line-tables-only`，dev/test 目前是完整调试信息（`debug=2`）。
+- release 已是 `line-tables-only`，dev/test 也已改 `line-tables-only`（R-52③，2026-12-14；调试变量不可见时临时 `CARGO_PROFILE_DEV_DEBUG=2`）。
 - 验收：`du -sh target/debug` 明显下降；panic 栈仍有 `file:line`；全门仍绿。
 
 ### 3.2 编译缓存与快速链接
