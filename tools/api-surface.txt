@@ -402,6 +402,7 @@ matia-desktop/plugins.rs	errors	非契约
 matia-desktop/plugins.rs	menu_title	非契约
 matia-desktop/plugins.rs	plugin_themes	非契约
 matia-desktop/plugins.rs	theme_title	非契约
+matia-desktop/plugins.rs	toolbar_title	非契约
 matia-desktop/pngout.rs	non_white_pixels	非契约
 matia-desktop/pngout.rs	non_white_ratio	非契约
 matia-desktop/pngout.rs	save_png	非契约

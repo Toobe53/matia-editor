@@ -29,19 +29,23 @@
 //! `Tree`/`Node`/回调；**不启动任何插件运行时**（真实 Python/wasm 后端是 S-20 的后续任务）。
 //! 所以命令面板对插件命令只能说"运行时未接入"，不能假装执行成功。
 //!
-//! # T-V2 第二阶段（菜单渲染 + 启用/禁用热更新）
+//! # T-V2 第二/三阶段（菜单/工具栏渲染 + 启用禁用热更新）
 //!
-//! 本模块新增 [`menu_title`]：把 `menus[].title` 的 i18n 形状（locale → 语言主标签 →
-//! `en` → `"*"` → id，与 `PluginCommand::title_for` 同一回落纪律）解析成本地化标签；
-//! 菜单的**顺序/过滤/点击语义**在 `crate::app`（它才知道当前语言、启用状态与命令表）。
+//! 本模块新增 [`menu_title`] / [`toolbar_title`]：把 `menus[].title`、`toolbar[].title`
+//! 的 i18n 形状（locale → 语言主标签 → `en` → `"*"` → id，与
+//! `PluginCommand::title_for` 同一回落纪律）解析成本地化标签——菜单与工具栏**共用**
+//! 同一个私有解析器（[`localized_title`]），不允许各自解释一套回落规则（§4.2 尾注）。
+//! 菜单/工具栏的**顺序/过滤/点击语义**在 `crate::app`（它才知道当前语言、启用状态与
+//! 命令表、以及 `slot` 锚点落到哪个宿主菜单）。
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use matia_i18n::Lang;
 use matia_plugin::PluginBundle;
-use matia_presenter::ui_desc::{MenuItem, ThemeContribution};
+use matia_presenter::ui_desc::{MenuItem, ThemeContribution, ToolbarButton};
 
 /// 覆盖插件目录的环境变量名（任务书；优先级仅次于显式参数）。
 pub(crate) const PLUGIN_DIR_ENV: &str = "MATIA_PLUGIN_DIR";
@@ -168,23 +172,45 @@ pub(crate) fn theme_title(theme: &ThemeContribution, lang: Lang) -> &str {
 /// 所以多一步"语言主标签"回落（`zh-Hans` 找不到时试 `zh`）。合法描述符保证至少含
 /// `en` 或 `"*"` 之一（§1.1），最后回落到 id 只是"绝不让菜单项没有文字"的兜底。
 pub(crate) fn menu_title(item: &MenuItem, lang: Lang) -> &str {
+    localized_title(&item.title, &item.id, lang)
+}
+
+/// 工具栏按钮显示名：回落纪律与 [`menu_title`] **完全相同**（同一个私有解析器）。
+///
+/// `title` 同时是悬停 tooltip 的标题行（§1.2）。宿主当前**没有内置 icon 表**
+/// （§2.4 白名单的最终名单待桌面壳 UI 线定稿），所以工具栏按钮的可见文案就是这行
+/// 本地化标题（任务书："icon 无图标表则只显示 label"）。
+pub(crate) fn toolbar_title(button: &ToolbarButton, lang: Lang) -> &str {
+    localized_title(&button.title, &button.id, lang)
+}
+
+/// i18n 标题解析的**唯一实现**：`locale → 语言主标签 → en → "*" → id`（§2.1 规则 3）。
+///
+/// 菜单与工具栏共用它：两种贡献的 `title` 是同一形状（locale → 文案），不允许各自
+/// 解释一套回落顺序（§4.2 尾注"两端不许各自补默认值"的精神在宿主内部同样适用）。
+/// 永远不落空（最后回落到条目 id），保证总有一行可显示/可悬停的文字。
+fn localized_title<'a>(
+    title: &'a BTreeMap<String, String>,
+    fallback_id: &'a str,
+    lang: Lang,
+) -> &'a str {
     let locale = locale(lang);
-    if let Some(title) = item.title.get(locale) {
+    if let Some(title) = title.get(locale) {
         return title;
     }
     let primary = locale.split(['-', '_']).next().unwrap_or(locale);
     if primary != locale {
-        if let Some(title) = item.title.get(primary) {
+        if let Some(title) = title.get(primary) {
             return title;
         }
     }
-    if let Some(title) = item.title.get("en") {
+    if let Some(title) = title.get("en") {
         return title;
     }
-    if let Some(title) = item.title.get("*") {
+    if let Some(title) = title.get("*") {
         return title;
     }
-    &item.id
+    fallback_id
 }
 
 /// `matia_i18n::Lang` → 插件描述符里的 locale 标签（§1.1 的 `zh-Hans`/`en`/…）。
@@ -385,6 +411,106 @@ pub(crate) mod test_fixtures {
             (command_ids, theme_id)
         }
 
+        /// 加一个**菜单 slot/order 显式可控**的合法插件包（`ui.menu` 已授权）。
+        ///
+        /// 与 [`Self::add_menu_plugin`] 的区别：本夹具把 `slot`/`order` 原样写进描述符，
+        /// 用来钉 §4.1 的锚点分派与 §4.2 的 order 升序/稳定排序（`add_menu_plugin` 的
+        /// slot 固定 `tools`、order 固定降序，只服务第二阶段的"描述符顺序"断言）。
+        /// 返回命令 id 列表（顺序 = 描述符顺序）。
+        pub(crate) fn add_slot_menu_plugin(
+            &self,
+            dir: &str,
+            plugin_id: &str,
+            plugin_name: &str,
+            entries: &[MenuSlotFixtureEntry<'_>],
+        ) -> Vec<String> {
+            let mut commands = String::new();
+            let mut menus: Vec<String> = Vec::with_capacity(entries.len());
+            let mut command_ids = Vec::with_capacity(entries.len());
+            for (menu_name, command_name, titles, slot, order) in entries {
+                let command_id = format!("plugin.{plugin_id}.{command_name}");
+                let menu_id = format!("plugin.{plugin_id}.menu.{menu_name}");
+                commands.push_str(&format!(
+                    "[[commands]]\nname = \"{command_name}\"\ntitle = {}\ngroup = \"exercise\"\n",
+                    inline_table(titles, " = ")
+                ));
+                menus.push(format!(
+                    "{{ \"id\": \"{menu_id}\", \"title\": {}, \"command\": \"{command_id}\", \
+                     \"slot\": \"{slot}\", \"order\": {order} }}",
+                    inline_table(titles, ": ")
+                ));
+                command_ids.push(command_id);
+            }
+            self.write(
+                &format!("{dir}/plugin.toml"),
+                &format!(
+                    "{}\n{commands}\n[ui]\nmenus = \"ui/menus.json\"\n",
+                    manifest_head_with_permissions(
+                        plugin_id,
+                        plugin_name,
+                        &["doc.read", "ui.menu"]
+                    )
+                ),
+            );
+            self.write(
+                &format!("{dir}/ui/menus.json"),
+                &format!(
+                    r#"{{ "schema": "matia.ui/1", "menus": [{}] }}"#,
+                    menus.join(", ")
+                ),
+            );
+            command_ids
+        }
+
+        /// 加一个**只含工具栏按钮 + 命令**的合法插件包（`ui.menu` 已授权，无 `menus`）。
+        ///
+        /// 返回命令 id 列表（顺序 = 描述符顺序）。`order` 故意可由调用方给**降序**，
+        /// 用来证明工具栏顺序 = 描述符顺序（任务书口径），不按 `order` 重排。
+        pub(crate) fn add_toolbar_plugin(
+            &self,
+            dir: &str,
+            plugin_id: &str,
+            plugin_name: &str,
+            entries: &[ToolbarFixtureEntry<'_>],
+        ) -> Vec<String> {
+            let mut commands = String::new();
+            let mut toolbar: Vec<String> = Vec::with_capacity(entries.len());
+            let mut command_ids = Vec::with_capacity(entries.len());
+            for (button_name, titles, icon, order) in entries {
+                let command_id = format!("plugin.{plugin_id}.{button_name}");
+                let button_id = format!("plugin.{plugin_id}.toolbar.{button_name}");
+                commands.push_str(&format!(
+                    "[[commands]]\nname = \"{button_name}\"\ntitle = {}\ngroup = \"exercise\"\n",
+                    inline_table(titles, " = ")
+                ));
+                toolbar.push(format!(
+                    "{{ \"id\": \"{button_id}\", \"title\": {}, \"command\": \"{command_id}\", \
+                     \"icon\": \"{icon}\", \"order\": {order} }}",
+                    inline_table(titles, ": ")
+                ));
+                command_ids.push(command_id);
+            }
+            self.write(
+                &format!("{dir}/plugin.toml"),
+                &format!(
+                    "{}\n{commands}\n[ui]\ntoolbar = \"ui/toolbar.json\"\n",
+                    manifest_head_with_permissions(
+                        plugin_id,
+                        plugin_name,
+                        &["doc.read", "ui.menu"]
+                    )
+                ),
+            );
+            self.write(
+                &format!("{dir}/ui/toolbar.json"),
+                &format!(
+                    r#"{{ "schema": "matia.ui/1", "toolbar": [{}] }}"#,
+                    toolbar.join(", ")
+                ),
+            );
+            command_ids
+        }
+
         /// 加一个**非法 UI 描述符**的插件包（manifest 合法、themes JSON 坏）：加载必须失败。
         pub(crate) fn add_invalid_ui_plugin(&self, dir: &str, plugin_id: &str, plugin_name: &str) {
             self.write(
@@ -439,6 +565,14 @@ permissions = [{permissions}]
 
     /// 菜单夹具的一条：`(menu 名后缀, command 名, [(locale, 文案)])`。
     pub(crate) type MenuFixtureEntry<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+
+    /// 显式 slot/order 的菜单夹具一条：
+    /// `(menu 名后缀, command 名, [(locale, 文案)], slot, order)`。
+    pub(crate) type MenuSlotFixtureEntry<'a> =
+        (&'a str, &'a str, &'a [(&'a str, &'a str)], &'a str, i32);
+
+    /// 工具栏夹具的一条：`(按钮名后缀, [(locale, 文案)], icon 名, order)`。
+    pub(crate) type ToolbarFixtureEntry<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, i32);
 
     /// 菜单夹具的生成器：返回 `([[commands]] 声明文本, menus JSON 元素文本, 命令 id 列表)`。
     fn menu_fixture_parts(
