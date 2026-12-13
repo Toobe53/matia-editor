@@ -19,6 +19,21 @@ disk-check:
 	 fi; \
 	 echo "  ✅ 磁盘 $$((avail/1024/1024)) GB 可用"
 
+# ---------------------------------------------------------------- 门禁三档（docs/dev/ai-velocity-guide.md §2）
+# fast：worker 每次改完跑（<60s）；land：integrator 合并候选前跑（<5min）；gates：每批落地一次（全 22 步）。
+fast:
+	@$(MAKE) -s disk-check
+	cargo fmt --all --check
+	bash tools/check-code-rules.sh
+	cargo test --workspace --lib
+
+land:
+	@$(MAKE) -s fast
+	cargo test --workspace
+	python3 tools/check-dead-code.py
+	bash tools/check-verify-list.sh
+	python3 tools/check-standards.py
+
 gates:
 	@$(MAKE) -s disk-check
 	cargo fmt --all --check

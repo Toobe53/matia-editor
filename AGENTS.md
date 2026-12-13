@@ -2,6 +2,11 @@
 
 > 本文件是**唯一入口**。开工前先读本文件，再按需读 `docs/ai/context.md`。
 
+## 开发流程（2026-12-13 起，必读）
+
+每个新任务开工前读 `docs/dev/ai-velocity-guide.md`：**worker 只跑 `make fast`，全门由 integrator 每批跑一次；任务卡五要素；共享文档单写者；质量红线不降。**
+
+
 ## 你是谁、在什么项目里
 
 Matia：一个自研排版引擎的中文文档编辑器（Rust + egui + 鸿蒙）。

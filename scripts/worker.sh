@@ -88,9 +88,14 @@ cmd_gate() {
   local name="$1"; shift || true
   check_name "$name"
   wt_exists "$name" || die "没有 worktree：$(wt_path "$name")（先 init）"
-  local wt tgt fast=0
+  local wt tgt tier="fast"
   wt="$(wt_path "$name")"; tgt="$(target_of "$name")"
-  [ "${1:-}" = "--fast" ] && fast=1
+  case "${1:-}" in
+    --full) tier="full" ;;
+    --land) tier="land" ;;
+    --fast|"") tier="fast" ;;
+    *) die "未知档位：${1}（只许 --fast / --land / --full）" ;;
+  esac
   mkdir -p "$tgt"
 
   local sha t0 t1 pass=0 fail=0 log
@@ -130,22 +135,32 @@ cmd_gate() {
     fi
   }
 
-  say "worker=${name}  commit=${sha}  target=${tgt}"
-  local cmd
-  while IFS= read -r cmd; do
-    [ -z "$cmd" ] && continue
-    case "${fast}" in
-      1)
-        case "$cmd" in
-          *check-code-rules*|*check-verify-list*|*fmt\ --all\ --check*) run_cmd "$cmd" ;;
-          *) printf '  \033[2m– %-34s  (--fast 跳过)\033[0m\n' "$(printf '%s' "$cmd" | cut -c1-34)" ;;
-        esac
-        ;;
-      *) run_cmd "$cmd" ;;
-    esac
-  done <<EOF
+  say "worker=${name}  commit=${sha}  tier=${tier}  target=${tgt}"
+  case "${tier}" in
+    fast)
+      run_cmd 'cargo fmt --all --check'
+      run_cmd 'bash tools/check-code-rules.sh'
+      run_cmd 'cargo test --workspace --lib'
+      ;;
+    land)
+      run_cmd 'cargo fmt --all --check'
+      run_cmd 'bash tools/check-code-rules.sh'
+      run_cmd 'cargo test --workspace --lib'
+      run_cmd 'cargo test --workspace'
+      run_cmd 'python3 tools/check-dead-code.py'
+      run_cmd 'bash tools/check-verify-list.sh'
+      run_cmd 'python3 tools/check-standards.py'
+      ;;
+    full)
+      local cmd
+      while IFS= read -r cmd; do
+        [ -z "$cmd" ] && continue
+        run_cmd "$cmd"
+      done <<EOF
 $(gate_cmds)
 EOF
+      ;;
+  esac
   # 本任务自己的验收命令（如 bash bench/b1-stress-book/verify.sh）。
   # 为什么必须能并进来：`make gates` 只管全仓不变量，管不到「我这个交付物」；
   # 本轮就是踩了这个洞——全门 12/12 绿，而 B1 的 verify.sh 自己崩着，直到落地后才被人工发现。
@@ -162,8 +177,8 @@ EOF
   say "收据（直接贴 PR / 报给 integrator）"
   if [ "$fail" -eq 0 ]; then
     if [ "$dirty" -eq 0 ]; then
-      printf 'GREEN  commit=%s  worker=%s  gates=%d/%d  %ss  clean\n' \
-        "$sha" "$name" "$pass" "$((pass + fail))" "$((t1 - t0))"
+      printf 'GREEN  commit=%s  worker=%s  tier=%s  gates=%d/%d  %ss  clean\n' \
+        "$sha" "$name" "$tier" "$pass" "$((pass + fail))" "$((t1 - t0))"
     else
       printf 'GREEN  commit=%s  worker=%s  gates=%d/%d  %ss  未提交=%s（收据只覆盖已提交内容）\n' \
         "$sha" "$name" "$pass" "$((pass + fail))" "$((t1 - t0))" "$dirty"
