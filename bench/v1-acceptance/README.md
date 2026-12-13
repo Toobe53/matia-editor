@@ -116,7 +116,8 @@ canonical 70 856 字节（UTF-8）、14 个 `resources/figs/*.png`。
    没有排版语义，会按 `LayoutDiagnostic::UnsupportedNode` 报 `MT-2005`（stderr，不影响
    导出）。本样张**刻意不含**这些节点 —— 验收文档断言"构建 stderr 零诊断"，把
    "不支持节点会被点名" 作为限制记录在这里，而不是塞进样张制造噪音。
-4. **`features_required` 只声明 `table`**：`doc::SUPPORTED_FEATURES` 当前只有
+4. **`features_required` 已声明 R-56① 登记的 8 项**（`table/figure/footnote/toc/figure-list/crossref/page-number/header-footer`）：
+   早期 `doc::SUPPORTED_FEATURES` 只有
    `["table"]`（每往清单加一项都要先有"真的排出来了"的测试）。图/脚注/目录/交叉引用
    已经能排，但特性门尚未登记它们 —— 也就是说这些能力目前**不受** `features_required`
    保护（这一条本身是值得后续补的缺口）。

@@ -71,21 +71,20 @@ done
 [ -f "$FONT" ] || fail "找不到字体 ${FONT}（先 bash scripts/bootstrap.sh）"
 [ -f "$export3_manifest" ] || fail "找不到 bench/v1-acceptance/export3/Cargo.toml"
 
-# CLI：MATIA_CLI > $CARGO_TARGET_DIR/debug > target/debug；都没有就构建一次
-cli_in_target_dir() {
+# CLI：MATIA_CLI 覆盖；否则**总是增量构建一次**（避免用到旧 target 里的过期二进制——
+# 本次实测过：target/debug 旧 CLI 不认识新登记的 features_required，导致假红）。
+abs_target_root() {
   [ -n "${CARGO_TARGET_DIR:-}" ] || return 1
   case "$CARGO_TARGET_DIR" in
-    /*) printf '%s/debug/matia-cli' "$CARGO_TARGET_DIR" ;;
-    *) printf '%s/%s/debug/matia-cli' "$ROOT" "$CARGO_TARGET_DIR" ;;
+    /*) printf '%s' "$CARGO_TARGET_DIR" ;;
+    *) python3 -c 'import os,sys; print(os.path.normpath(os.path.join(sys.argv[1], sys.argv[2])))' "$ROOT" "$CARGO_TARGET_DIR" ;;
   esac
 }
+cli_in_target_dir() {
+  local root; root="$(abs_target_root)" || return 1
+  printf '%s/debug/matia-cli' "$root"
+}
 CLI="${MATIA_CLI:-}"
-if [ -z "$CLI" ] && candidate="$(cli_in_target_dir)"; then
-  [ -x "$candidate" ] && CLI="$candidate"
-fi
-if [ -z "$CLI" ] && [ -x "$ROOT/target/debug/matia-cli" ]; then
-  CLI="$ROOT/target/debug/matia-cli"
-fi
 if [ -z "$CLI" ]; then
   echo "  构建 matia-cli（cargo build -q -p matia-cli）…"
   cargo build -q -p matia-cli || fail "cargo build -p matia-cli 失败"
@@ -95,15 +94,14 @@ fi
 
 export3_bin() {
   if [ -n "${CARGO_TARGET_DIR:-}" ]; then
-    case "$CARGO_TARGET_DIR" in
-      /*) printf '%s/debug/matia-export3' "$CARGO_TARGET_DIR" ;;
-      *) printf '%s/%s/debug/matia-export3' "$ROOT" "$CARGO_TARGET_DIR" ;;
-    esac
+    local root; root="$(abs_target_root)" || return 1
+    printf '%s/debug/matia-export3' "$root"
     return 0
   fi
-  # 干净 shell（无 CARGO_TARGET_DIR）：依次找默认 target 与各 worker target，避免"两条命令"直接失败。
+  # 干净 shell（无 CARGO_TARGET_DIR）：优先本脚本专用 target，再找默认/各 worker target。
   local c
-  for c in "$ROOT/target/debug/matia-export3" "$ROOT"/target/*/debug/matia-export3; do
+  for c in     "$ROOT/target/export3/debug/matia-export3"     "$ROOT/bench/v1-acceptance/export3/target/debug/matia-export3"     "$ROOT/target/debug/matia-export3"     "$ROOT"/target/*/debug/matia-export3
+  do
     [ -x "$c" ] && { printf '%s' "$c"; return 0; }
   done
   return 1
@@ -114,9 +112,15 @@ if [ -z "$EXPORT3" ] && candidate="$(export3_bin)"; then
 fi
 if [ -z "$EXPORT3" ]; then
   echo "  构建 bench/v1-acceptance/export3（cargo build，manifest-path）…"
-  cargo build -q --manifest-path "$export3_manifest" --offline \
+  # 显式 target 目录：export3 是独立 crate，默认会落到它自己的 target/，与 CLI 的 target 不同。
+  EXPORT3_TGT="${CARGO_TARGET_DIR:-$ROOT/target/export3}"
+  case "$EXPORT3_TGT" in
+    /*) : ;;
+    *) EXPORT3_TGT="$(python3 -c 'import os,sys; print(os.path.normpath(os.path.join(sys.argv[1], sys.argv[2])))' "$ROOT" "$EXPORT3_TGT")" ;;
+  esac
+  CARGO_TARGET_DIR="$EXPORT3_TGT" cargo build -q --manifest-path "$export3_manifest" --offline \
     || fail "构建 export3 失败（若离线缺依赖，去掉 --offline 重跑一次）"
-  if candidate="$(export3_bin)"; then EXPORT3="$candidate"; fi
+  EXPORT3="$EXPORT3_TGT/debug/matia-export3"
 fi
 [ -x "${EXPORT3:-}" ] || fail "matia-export3 不可执行（可用 MATIA_EXPORT3=<路径> 覆盖）"
 
@@ -185,7 +189,9 @@ with zipfile.ZipFile(path) as zf:
     print("CHECKSUM_UNLISTED=%s" % ",".join(n for n in need[:3] if n not in listed))
     manifest = zf.read("manifest.json").decode("utf-8")
     print("HAS_TITLE=%d" % (1 if '"title"' in manifest else 0))
-    print("FEATURES=%s" % ("table" if '"table"' in manifest else "none"))
+    import json as _json
+    _feats = _json.loads(manifest).get("features_required", [])
+    print("FEATURES=%s" % (",".join(sorted(_feats)) if _feats else "none"))
     canonical = zf.read("content.canonical").decode("utf-8")
     print("FORMAT_VERSION=%s" % canonical.splitlines()[0].split("\t")[1])
 PYEOF
@@ -195,7 +201,8 @@ PYEOF
 [ "${RESOURCES:-0}" -eq 14 ] && [ "${RESOURCES_PNG:-0}" -eq 14 ] && ok "图资源 ${RESOURCES} 个（全部 .png）" || ng "图资源数量不是 14：${RESOURCES:-?}（png ${RESOURCES_PNG:-?}）"
 [ -z "${CHECKSUM_BAD:-}" ] && [ -z "${CHECKSUM_UNLISTED:-}" ] && ok "meta/checksums.txt 与实际条目一致" || ng "校验和不符：${CHECKSUM_BAD:-} ${CHECKSUM_UNLISTED:-}"
 [ "${HAS_TITLE:-0}" = "1" ] && ok "manifest 有 title（--headers 的偶数页页眉）" || ng "manifest 缺 title"
-[ "${FEATURES:-none}" = "table" ] && ok "features_required = [table]（SUPPORTED_FEATURES 当前唯一成员）" || ng "features_required 不是 [table]"
+EXPECTED_FEATURES="crossref,figure,figure-list,footnote,header-footer,page-number,table,toc"
+[ "${FEATURES:-none}" = "$EXPECTED_FEATURES" ] && ok "features_required = R-56① 登记的 8 项（逐项相等）" || ng "features_required 不是 8 项登记集：${FEATURES:-?}"
 [ "${FORMAT_VERSION:-?}" = "4" ] && ok "canonical format_version = 4（含第 6 列 props 的标题层级）" || ng "format_version = ${FORMAT_VERSION:-?}，期望 4"
 
 # ---------------------------------------------------------------- 3 构建

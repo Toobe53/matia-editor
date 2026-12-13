@@ -646,7 +646,10 @@ def make_manifest(node_count):
             "encrypted": False,
             # 只声明引擎真正支持的特性（SUPPORTED_FEATURES 当前只有 table，见
             # crates/matia-core/src/doc/mod.rs）。多声明任何一项 → MT-1005 拒绝打开。
-            "features_required": ["table"],
+            "features_required": [
+                "table", "figure", "footnote", "toc", "figure-list",
+                "crossref", "page-number", "header-footer"
+            ],
             "node_count": node_count,
         },
         ensure_ascii=False,
