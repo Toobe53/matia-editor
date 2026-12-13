@@ -611,9 +611,10 @@ fn test_table_cell_text_in_pdf_text_layer() {
         glyphs >= doc.rows.concat().chars().count(),
         "字形数必须覆盖单元格文本"
     );
-    // 负控制：`table` 进支持集后，`check_features` 仍逐项拒绝其它不支持特性（MT-1005）
+    // 负控制：`table` 进支持集后，`check_features` 仍逐项拒绝其它不支持特性（MT-1005）。
+    // R-56①：实例随支持集更新——`crossref` 已登记，改用仍不支持的 `math`；断言强度不变。
     assert!(check_features(&["table".to_string()]).is_ok());
-    let err = check_features(&["crossref".to_string()]).expect_err("crossref 仍不支持");
+    let err = check_features(&["math".to_string()]).expect_err("math 仍不支持");
     assert!(err.to_string().contains("MT-1005"), "负控制必须报 MT-1005");
 }
 
