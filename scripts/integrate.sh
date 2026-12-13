@@ -24,6 +24,9 @@
 #   ④ 绿则把整批按顺序落 main（用一次 `git merge --ff-only` 原子前移，避免半批落地）；
 #      红则指出哪个候选/哪一步红、回退临时树，**main 不动**；
 #   ⑤ 旧行为（逐候选合并 + 逐候选全门）与 `selftest` 原样保留；`--tier gates` 显式选旧行为。
+#   ⑥ 落地失败善后（R-55）：main 在集成期间被并发推进时，`git merge --ff-only` 必然再次失败——
+#      脚本在移除临时树**之前**把整批结果钉到 `refs/matia/batch-final/<时间>`（否则 final_sha
+#      失去唯一引用、gc 后可回收），并打印可执行善后：重跑本批（推荐）或 `git merge <rescue-ref>`。
 #
 # 环境变量（selftest 与排障用）：
 #   MATIA_REPO              仓库根（默认本仓）
@@ -33,6 +36,7 @@
 #   MATIA_KEEP=1            保留临时集成树（排障）
 #   MATIA_MIN_AVAIL_KB      磁盘阈值 KB（默认 10485760 = 10 GiB，思路同 make disk-check）
 #   MATIA_STALE_TARGET_DAYS 磁盘不足时只清「N 天以上未动」的 target/<worker>（默认 1）
+#                           低磁盘清理会逐条列出被删目录与本次阈值（上面两个参数都可调）
 #   MATIA_ALLOW_DIRTY=1     允许主干树有未提交改动（默认拒绝）
 #
 # 持久 target/integ：本脚本**从不删除** target/integ（构建缓存，见 guide §3.2）。
@@ -65,9 +69,9 @@ disk_preflight() {
   case "${avail_kb:-}" in ''|*[!0-9]*) return 0 ;; esac
   [ "$avail_kb" -lt "$min_kb" ] || return 0
 
-  warn "磁盘只剩 $((avail_kb / 1024)) MB（阈值 $((min_kb / 1024)) MB，同 make disk-check）"
+  warn "磁盘只剩 $((avail_kb / 1024)) MB（阈值 $((min_kb / 1024)) MB = MATIA_MIN_AVAIL_KB，同 make disk-check）"
   note "只清旧的 target/<worker>；target/integ 是持久构建缓存，不清理"
-  local days="${MATIA_STALE_TARGET_DAYS:-1}" tdir="$REPO/target" cleaned=0
+  local days="${MATIA_STALE_TARGET_DAYS:-1}" tdir="$REPO/target" cleaned=0 cleaned_names=""
   local tgt_real=""
   [ -e "$TGT" ] && tgt_real="$(cd "$TGT" 2>/dev/null && pwd -P)"
   if [ -d "$tdir" ]; then
@@ -84,20 +88,23 @@ disk_preflight() {
         note "跳过 target/${base}（= 本次集成 target，保留）"
         continue
       fi
-      note "清理旧 target/${base}（${days} 天以上未动，给集成树腾空间）"
-      rm -rf -- "$d" && cleaned=$((cleaned + 1))
+      note "清理旧 target/${base}（mtime > ${days} 天，给集成树腾空间）"
+      rm -rf -- "$d" && { cleaned=$((cleaned + 1)); cleaned_names="$cleaned_names $base"; }
     done < <(find "$tdir" -mindepth 1 -maxdepth 1 -type d -mtime "+$days" 2>/dev/null)
   fi
   if [ "$cleaned" -eq 0 ]; then
-    note "没有可清的旧 target/<worker>；请手动检查 target/<worker> 与 /tmp（不要删 target/integ）"
+    note "没有可清的旧 target/<worker>（清理条件：mtime > ${days} 天，MATIA_STALE_TARGET_DAYS 可调）"
+    note "请手动检查 target/<worker> 与 /tmp（不要删 target/integ）"
   else
-    note "已清 $cleaned 个旧 target/<worker>（${tdir}）；磁盘仍不足时请手工再清，保留 target/integ"
+    note "已清 ${cleaned} 个旧 target/<worker>（${tdir}）：${cleaned_names# }"
+    note "清理条件：可用 < ${min_kb} KB（MATIA_MIN_AVAIL_KB）且 mtime > ${days} 天（MATIA_STALE_TARGET_DAYS）"
+    note "磁盘仍不足时请手工再清，保留 target/integ"
   fi
   local after_kb
   after_kb="$(df -k "$REPO" 2>/dev/null | awk 'NR == 2 { print $4 }')"
   case "${after_kb:-}" in ''|*[!0-9]*) return 0 ;; esac
   [ "$after_kb" -ge "$min_kb" ] ||
-    warn "清理后仍只剩 $((after_kb / 1024)) MB；继续运行，但门禁可能因磁盘失败"
+    warn "清理后仍只剩 $((after_kb / 1024)) MB（阈值 ${min_kb} KB）；继续运行，但门禁可能因磁盘失败"
   return 0
 }
 
@@ -140,15 +147,27 @@ require_clean_tree() {
   return 0
 }
 
+# 落地 ff 失败时的善后（R-55①）：把集成结果钉到一个 ref 上。
+# 为什么必须钉：临时集成树随后会被移除，commit 失去唯一引用 → 没有 ref 的 sha 会被 git gc 回收，
+# 提示用户 `git merge <sha>` 就可能变成 Object does not exist。钉 ref 之后提示才是**可执行**的。
+# 为什么提示里不能再写 --ff-only：main 已被并发推进时 main 不再是该 sha 的祖先，--ff-only 必然再失败。
+pin_rescue_ref() { # <结果 sha> <batch|single> → stdout: ref 名；失败返回非 0
+  local sha="$1" label="$2" ref
+  ref="refs/matia/${label}-final/$(date +%Y%m%d-%H%M%S)"
+  g update-ref "$ref" "$sha" >/dev/null 2>&1 || return 1
+  printf '%s' "$ref"
+}
+
 # 在临时树里把候选合到 main，跑全门；成功返回 0 并 echo 合并后的 sha
 integrate_one() {
   local br="$1" dry="$2"
-  local tmp sha merge_sha
+  local tmp merge_sha base_sha
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/matia-integ.XXXXXX")"
 
   if ! g worktree add --detach "$tmp/wt" "$MAIN" >/dev/null 2>&1; then
     bad "无法创建集成树（$tmp/wt）"; rm -rf "$tmp"; return 1
   fi
+  base_sha="$(git -C "$tmp/wt" rev-parse HEAD)"
 
   say "候选 $br"
   note "基线 $MAIN = $(g rev-parse --short "$MAIN")"
@@ -194,13 +213,31 @@ integrate_one() {
   grep -E '✅|PASS|通过' "$log" | tail -3 | sed 's/^/     /'
 
   if [ "$dry" -eq 1 ]; then
-    note "--dry-run：不落地。合并结果 sha=${merge_sha}（可手工 git merge --ff-only ${merge_sha}）"
+    note "--dry-run：不落地。合并结果 sha=${merge_sha}"
+    note "（临时树随后移除，该 sha 无 ref 引用、gc 后不可恢复；要收口请正式跑：bash scripts/integrate.sh land ${br}）"
   else
     if g merge --ff-only "$merge_sha" >/dev/null 2>&1; then
       ok "已落地 $MAIN → $(g rev-parse --short "$MAIN")"
     else
-      bad "快进失败：main 在集成期间被改动，或工作树有冲突的未提交改动"
-      note "候选已通过全门，合并结果 sha=${merge_sha}；清理干净后 git merge --ff-only $merge_sha 收口"
+      local main_now rescue_ref=""
+      main_now="$(g rev-parse "$MAIN")"
+      if [ "$main_now" != "$base_sha" ]; then
+        bad "快进失败：${MAIN} 在集成期间被并发推进（$(g rev-parse --short "$base_sha") → $(g rev-parse --short "$MAIN")）；候选未落地"
+      else
+        bad "快进失败：${MAIN} 未前进，但主干树有冲突的未提交改动；候选未落地"
+      fi
+      note "候选已通过全门；合并结果 sha=${merge_sha}"
+      # R-55①：临时树马上移除 → 该 sha 需要 ref 才不会被 gc；然后再打印真能执行的善后。
+      rescue_ref="$(pin_rescue_ref "$merge_sha" single)" || rescue_ref=""
+      if [ -n "$rescue_ref" ]; then
+        ok "已在移除临时树前钉住结果：${rescue_ref} → ${merge_sha}"
+        note "善后（不要再用 --ff-only，它必然再次失败）："
+        note "  ① 推荐：重跑候选：bash scripts/integrate.sh land ${br}"
+        note "  ② 或直接合并：git merge ${rescue_ref}（跳过对新 main 的复验，风险自判）"
+        note "     收口后清理：git update-ref -d ${rescue_ref}"
+      else
+        warn "无法创建 rescue ref；临时树移除前请手工：git branch matia-single-final ${merge_sha}"
+      fi
       g worktree remove --force "$tmp/wt" >/dev/null 2>&1; rm -rf "$tmp"
       return 1
     fi
@@ -234,7 +271,7 @@ batch_fail() { # <tmp> <wt> <原因> <land 完成数> <候选总数> <gates 状�
   note "原因：${3}"
   note "候选 land：完成 ${4}/${5}（${LAND}）"
   note "gates：${6}（${GATES}）"
-  note "main 未动：$(g rev-parse --short "$MAIN")（batch 模式只在全绿后前进）"
+  note "main 未动（本批未推进）：$(g rev-parse --short "$MAIN")（batch 模式只在全绿后前进）"
   batch_cleanup "$1" "$2"
   return 1
 }
@@ -329,7 +366,20 @@ integrate_batch() {
   if ! ( cd "$wt" && CARGO_TARGET_DIR="$TGT" bash -c "$GATES" ) >"$glog" 2>&1 </dev/null; then
     g1="$(date +%s)"
     bad "批量 gates 未通过（步骤：gates，$((g1 - g0))s）；整批回退：$MAIN 未动"
-    note "各候选 land 都已绿，无法归因到单一候选：用各候选 land 收据二分定位，拆批重跑"
+    note "归因：每个候选的 land 都已绿，gates 红无法定位到单一候选（本脚本不做自动二分）"
+    note "善后：按 land 收据拆批/二分重跑（每批仍是 land×N + gates×1），建议先对半拆："
+    local half=$(( (n + 1) / 2 )) k=0 first="" second="" b2
+    for b2 in $brs; do
+      k=$((k + 1))
+      if [ "$k" -le "$half" ]; then first="$first $b2"; else second="$second $b2"; fi
+    done
+    if [ "$n" -eq 1 ]; then
+      note "  bash scripts/integrate.sh land${first}   # 单候选批：直接重跑"
+    else
+      note "  第一批：bash scripts/integrate.sh land --batch${first}"
+      note "  第二批：bash scripts/integrate.sh land --batch${second}"
+    fi
+    note "哪批 gates 红就继续对半拆；重跑时 MATIA_KEEP=1 可保留临时树与 land/gates 日志排障"
     printf '     %s\n' "---- gates 日志末 20 行 ----"
     tail -20 "$glog" | sed 's/^/     /'
     batch_fail "$tmp" "$wt" "批量 gates 未通过（步骤：gates；无法归因单一候选）" \
@@ -347,16 +397,41 @@ integrate_batch() {
   note "候选 land：${land_ok}/${n} 通过（${LAND}）"
   note "批量 gates：1/1 通过（${GATES}）"
   if [ "$dry" -eq 1 ]; then
-    note "--dry-run：不落地。整批合并结果 sha=${final_sha}（可手工 git merge --ff-only ${final_sha}）"
+    note "--dry-run：不落地。整批合并结果 sha=${final_sha}"
+    note "（临时树随后移除，该 sha 无 ref 引用、gc 后不可恢复；要收口请正式跑 batch）"
   else
     if g merge --ff-only "$final_sha" >/dev/null 2>&1; then
       ok "已按顺序整批落地 ${MAIN}：${base_short} → $(g rev-parse --short "$MAIN")"
       note "落地顺序：${merges# }（一次原子 ff，历史里的合并提交顺序就是候选顺序）"
     else
-      bad "落地 ff 失败：$MAIN 在批量集成期间被改动（或工作树有冲突的未提交改动）；main 未动"
-      note "整批已通过 land×${n} + gates×1，合并结果 sha=${final_sha}"
-      note "清理后手工收口：git merge --ff-only ${final_sha}"
-      batch_fail "$tmp" "$wt" "落地 ff 失败（步骤：land-to-main）" "$land_ok" "$n" "已通过"
+      local main_now main_short rescue_ref=""
+      main_now="$(g rev-parse "$MAIN")"
+      main_short="$(g rev-parse --short "$MAIN")"
+      if [ "$main_now" != "$base" ]; then
+        bad "落地 ff 失败：${MAIN} 在批量集成期间被并发推进（${base_short} → ${main_short}）；整批未落地"
+      else
+        bad "落地 ff 失败：${MAIN} 未前进，但主干树有冲突的未提交改动；整批未落地"
+      fi
+      note "整批已通过 land×${n} + gates×1；整批合并结果 sha=${final_sha}"
+      # R-55①：main 已前进 → --ff-only 必然再次失败（main 已不是 final_sha 的祖先）；
+      # 且临时集成树随后会被移除、final_sha 失去唯一引用（gc 后可回收）→ 先钉 ref 再给善后。
+      rescue_ref="$(pin_rescue_ref "$final_sha" batch)" || rescue_ref=""
+      if [ -n "$rescue_ref" ]; then
+        ok "已在移除临时树前钉住整批结果：${rescue_ref} → ${final_sha}"
+      else
+        warn "无法创建 rescue ref；临时树移除前请手工：git branch matia-batch-final ${final_sha}"
+      fi
+      note "善后（不要再用 --ff-only，它必然再次失败）："
+      note "  ① 推荐：重跑本批（旧 gates 是对旧 main 验证的，main 已前进后结论不再覆盖新基线）"
+      note "     bash scripts/integrate.sh land --batch${merges}"
+      note "  ② 或直接合并钉住的已验证结果（跳过对新 main 的复验，风险自行判断）："
+      if [ -n "$rescue_ref" ]; then
+        note "     git merge ${rescue_ref}"
+        note "     收口后清理钉住的 ref：git update-ref -d ${rescue_ref}"
+      else
+        note "     git merge ${final_sha}   # 先 git cat-file -e ${final_sha} 确认对象还在"
+      fi
+      batch_fail "$tmp" "$wt" "落地 ff 失败（步骤：land-to-main；${MAIN} 已前进）" "$land_ok" "$n" "已通过"
       return 1
     fi
   fi
@@ -584,7 +659,7 @@ SH
   local before after land_n gates_n
 
   # ---- batch 1/4：3 候选 → land×3 + gates×1 → 整批落地；target/integ 持久；旧 target/<worker> 按磁盘阈值清
-  say "batch selftest 1/4：3 候选 → 每候选 land + 全批 gates 只 1 次 → 整批落地"
+  say "batch selftest 1/5：3 候选 → 每候选 land + 全批 gates 只 1 次 → 整批落地"
   local A="$tmp/batch-green"; mkdir -p "$A/counts"
   (
     cd "$A" || exit 1
@@ -635,9 +710,15 @@ SH
   fi
   ok "3 候选 → land×${land_n} + gates×${gates_n} → main ${before:0:7}→${after:0:7}（含全部候选）"
   ok "target/integ 持久（keep.txt 仍在）；旧 target/wold 已按磁盘阈值清理"
+  # R-55④：低磁盘清理提示必须列出**被删目录**与**本次生效阈值**（两个阈值参数可调）
+  grep -qE '已清 1 个旧 target/<worker>.*wold' "$tmp/b1.log" ||
+    { bad "低磁盘清理提示没有列出被删目录"; grep -E '磁盘|清理|target' "$tmp/b1.log" | sed 's/^/     /'; exit 1; }
+  grep -q 'MATIA_STALE_TARGET_DAYS' "$tmp/b1.log" ||
+    { bad "低磁盘清理提示没有给出可调阈值名"; grep -E '磁盘|清理|阈值' "$tmp/b1.log" | sed 's/^/     /'; exit 1; }
+  ok "低磁盘清理提示列出被删目录（wold）与阈值（MATIA_MIN_AVAIL_KB / MATIA_STALE_TARGET_DAYS）"
 
-  # ---- batch 2/4：第 2 个候选 land 红 → 整批退回、main 不动、gates 未跑
-  say "batch selftest 2/4：第 2 个候选 land 红 → 整批退回，main 不动、gates 不跑"
+  # ---- batch 2/5：第 2 个候选 land 红 → 整批退回、main 不动、gates 未跑
+  say "batch selftest 2/5：第 2 个候选 land 红 → 整批退回，main 不动、gates 不跑"
   local B="$tmp/batch-land-red"; mkdir -p "$B/counts"
   (
     cd "$B" || exit 1
@@ -674,8 +755,8 @@ SH
   ok "land 红（w2/work，步骤=land）→ 整批退回；main 未动、gates 未跑"
   grep -E '原因：|main 未动' "$tmp/b2.log" | head -2 | sed 's/^/     /'
 
-  # ---- batch 3/4：全部 land 绿但 gates 红 → 整批退回、main 不动、gates 只跑 1 次
-  say "batch selftest 3/4：全部 land 绿但 gates 红 → main 不动，gates 只跑 1 次"
+  # ---- batch 3/5：全部 land 绿但 gates 红 → 整批退回、main 不动、gates 只跑 1 次
+  say "batch selftest 3/5：全部 land 绿但 gates 红 → main 不动，gates 只跑 1 次"
   local C="$tmp/batch-gates-red"; mkdir -p "$C/counts"
   (
     cd "$C" || exit 1
@@ -706,11 +787,16 @@ SH
   [ "$gates_n" = "1" ] || { bad "gates 应恰好 1 次，实际 $gates_n"; sed 's/^/     /' "$tmp/b3.log"; exit 1; }
   grep -q '步骤：gates' "$tmp/b3.log" || { bad "没有指出红在 gates 步骤"; sed 's/^/     /' "$tmp/b3.log"; exit 1; }
   grep -q 'main 未动' "$tmp/b3.log" || { bad "没有声明 main 未动"; sed 's/^/     /' "$tmp/b3.log"; exit 1; }
-  ok "gates 红（步骤=gates）→ 整批退回；main 未动；2 候选只跑 1 次 gates"
-  grep -E '原因：|main 未动' "$tmp/b3.log" | head -2 | sed 's/^/     /'
+  # R-55②：gates 红只能归因「步骤：gates」——必须明确建议按 land 收据拆批/二分重跑，且不自动二分
+  grep -q '本脚本不做自动二分' "$tmp/b3.log" ||
+    { bad "gates 红没有声明不自动二分"; sed 's/^/     /' "$tmp/b3.log"; exit 1; }
+  grep -qE '第一批：bash scripts/integrate.sh land --batch w1/work' "$tmp/b3.log" ||
+    { bad "gates 红没有给出拆批/二分重跑命令"; sed 's/^/     /' "$tmp/b3.log"; exit 1; }
+  ok "gates 红（步骤=gates）→ 整批退回；main 未动；2 候选只跑 1 次 gates；建议拆批/二分"
+  grep -E '原因：|归因：|第一批：|第二批：' "$tmp/b3.log" | head -4 | sed 's/^/     /'
 
-  # ---- batch 4/4：--tier land 别名（单候选）→ land×1 + gates×1 落地；target/integ 持久
-  say "batch selftest 4/4：--tier land 别名（1 候选）→ land×1 + gates×1 落地"
+  # ---- batch 4/5：--tier land 别名（单候选）→ land×1 + gates×1 落地；target/integ 持久
+  say "batch selftest 4/5：--tier land 别名（1 候选）→ land×1 + gates×1 落地"
   local D="$tmp/batch-tier"; mkdir -p "$D/counts"
   (
     cd "$D" || exit 1
@@ -740,9 +826,97 @@ SH
   [ -f "$D/target/integ/keep.txt" ] || { bad "持久 target/integ 被清空"; exit 1; }
   ok "--tier land → land×${land_n} + gates×${gates_n} → main ${before:0:7}→${after:0:7}；target/integ 持久"
 
+  # ---- batch 5/5（R-55①②）：main 在 batch 运行中被并发推进 → 落地 ff 失败，整批不落、main 不被本批推进；
+  #      提示必须是**可执行**的善后：钉住 final_sha（否则临时树移除后 gc 回收）+ `git merge <rescue-ref>`
+  #      或重跑 batch；绝不能再提示必然失败的 `git merge --ff-only`。
+  say "batch selftest 5/5：main 在 batch 期间前进 → 整批不落、main 不被本批推进、提示可执行善后"
+  cat > "$bin/gates-advance-main.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'gates\n' >> "${MATIA_TEST_COUNTS:?}/gates"
+# 模拟「batch 运行期间别人把 main 往前推了一步」：在 main 树提交一个新文件
+printf 'concurrent\n' > "${MATIA_TEST_MAIN_TREE:?}/concurrent.txt"
+git -C "${MATIA_TEST_MAIN_TREE:?}" add concurrent.txt
+git -C "${MATIA_TEST_MAIN_TREE:?}" commit -qm "concurrent: main 前进"
+git -C "${MATIA_TEST_MAIN_TREE:?}" rev-parse HEAD > "${MATIA_TEST_COUNTS:?}/advanced-main"
+exit 0
+SH
+  local E="$tmp/batch-main-advanced"; mkdir -p "$E/counts"
+  (
+    cd "$E" || exit 1
+    git init -q -b main .
+    git config user.email t@t; git config user.name t
+    printf 'a\n' > README.md
+    printf 'target/\n' > .gitignore
+    git add -A; git commit -qm "init"
+    for i in 1 2; do
+      git worktree add -q -b "w$i/work" "wt-$i" main
+      ( cd "wt-$i" && printf 'c%s\n' "$i" > "c$i.txt" && git add "c$i.txt" && git commit -qm "feat: c$i" )
+      git worktree remove --force "wt-$i"
+    done
+  ) || die "batch selftest 构造失败（main 前进例）"
+  before="$(git -C "$E" rev-parse main)"
+  if MATIA_REPO="$E" MATIA_LAND_CMD="bash $bin/land-ok.sh" \
+     MATIA_GATES_CMD="bash $bin/gates-advance-main.sh" MATIA_TEST_COUNTS="$E/counts" \
+     MATIA_TEST_MAIN_TREE="$E" \
+     bash "$0" land --batch w1/work w2/work >"$tmp/b5.log" 2>&1; then
+    bad "main 在 batch 期间已前进，却报告整批落地成功（false positive）"
+    sed 's/^/     /' "$tmp/b5.log"; exit 1
+  fi
+  after="$(git -C "$E" rev-parse main)"
+  local advanced rescue_ref rescue_sha
+  advanced="$(cat "$E/counts/advanced-main" 2>/dev/null || true)"
+  [ -n "$advanced" ] || { bad "夹具没有记录并发推进后的 main（gates 包装命令没跑？）"; sed 's/^/     /' "$tmp/b5.log"; exit 1; }
+  [ "$before" != "$advanced" ] || { bad "夹具没有让 main 前进（场景无效）"; exit 1; }
+  [ "$after" = "$advanced" ] ||
+    { bad "main 被本批改动了（应停在并发推进的 ${advanced:0:7}，实际 ${after:0:7}）"; sed 's/^/     /' "$tmp/b5.log"; exit 1; }
+  for i in 1 2; do
+    if git -C "$E" merge-base --is-ancestor "w$i/work" main; then
+      bad "main 前进后整批仍落进了 main（含 w$i/work）"; sed 's/^/     /' "$tmp/b5.log"; exit 1
+    fi
+  done
+  [ "$(git -C "$E" worktree list | wc -l | tr -d ' ')" = "1" ] ||
+    { bad "失败路径没有清理临时集成树"; git -C "$E" worktree list | sed 's/^/     /'; exit 1; }
+  land_n="$(cat "$E/counts/land" 2>/dev/null | wc -l | tr -d ' ')"
+  gates_n="$(cat "$E/counts/gates" 2>/dev/null | wc -l | tr -d ' ')"
+  [ "$land_n" = "2" ] || { bad "应跑 2 次 land，实际 $land_n"; sed 's/^/     /' "$tmp/b5.log"; exit 1; }
+  [ "$gates_n" = "1" ] || { bad "gates 应恰好 1 次，实际 $gates_n"; sed 's/^/     /' "$tmp/b5.log"; exit 1; }
+  grep -q '步骤：land-to-main' "$tmp/b5.log" ||
+    { bad "没有把失败归因到落 main 步骤（步骤：land-to-main）"; sed 's/^/     /' "$tmp/b5.log"; exit 1; }
+  grep -qE '已前进|并发推进' "$tmp/b5.log" ||
+    { bad "没有说明 main 在批量集成期间前进"; sed 's/^/     /' "$tmp/b5.log"; exit 1; }
+  if grep -q 'git merge --ff-only' "$tmp/b5.log"; then
+    bad "失败提示仍在建议 git merge --ff-only（main 已前进时必然再失败）"
+    grep -n 'ff-only' "$tmp/b5.log" | sed 's/^/     /'; exit 1
+  fi
+  grep -q '重跑本批' "$tmp/b5.log" ||
+    { bad "没有给出「重跑 batch」的善后路径"; sed 's/^/     /' "$tmp/b5.log"; exit 1; }
+  grep -qE 'land --batch' "$tmp/b5.log" ||
+    { bad "没有给出可执行的 land --batch 重跑命令"; sed 's/^/     /' "$tmp/b5.log"; exit 1; }
+  rescue_ref="$(git -C "$E" for-each-ref --format='%(refname)' | grep '^refs/matia/' | head -1)"
+  [ -n "$rescue_ref" ] ||
+    { bad "没有把 final_sha 钉到 ref（临时树移除后 gc 会回收）"; sed 's/^/     /' "$tmp/b5.log"; exit 1; }
+  rescue_sha="$(git -C "$E" rev-parse "$rescue_ref")"
+  for i in 1 2; do
+    git -C "$E" merge-base --is-ancestor "w$i/work" "$rescue_sha" ||
+      { bad "rescue ref 没有包含候选 w$i/work（钉错对象）"; exit 1; }
+  done
+  grep -qF "$rescue_ref" "$tmp/b5.log" ||
+    { bad "提示里没有给出钉住的 ref（用户无法执行）"; sed 's/^/     /' "$tmp/b5.log"; exit 1; }
+  grep -qE 'git merge .*batch-final' "$tmp/b5.log" ||
+    { bad "没有给出可执行的 git merge <rescue-ref> 善后"; sed 's/^/     /' "$tmp/b5.log"; exit 1; }
+  # 「可执行善后」不能只写在文案里：照提示执行 git merge <rescue-ref>，必须真的能把整批收进 main。
+  git -C "$E" merge --no-edit "$rescue_ref" >/dev/null 2>&1 ||
+    { bad "提示里的 git merge <rescue-ref> 实际执行失败"; sed 's/^/     /' "$tmp/b5.log"; exit 1; }
+  for i in 1 2; do
+    git -C "$E" merge-base --is-ancestor "w$i/work" main ||
+      { bad "按提示合并后 main 仍不含 w$i/work"; exit 1; }
+  done
+  ok "main 前进 → 整批未落（main 停在并发提交 ${advanced:0:7}）；rescue ref 钉住结果，提示的 git merge 可执行"
+  grep -E '原因：|已前进|钉住|git merge ' "$tmp/b5.log" | head -5 | sed 's/^/     /'
+
   rm -rf "$tmp"
   say "结论"
-  printf '  \033[32m✅ batch 自检通过（每候选 land×1 / 全批 gates×1 / 红候选退回 main 不动 / target/integ 持久）\033[0m\n'
+  printf '  \033[32m✅ batch 自检通过（每候选 land×1 / 全批 gates×1 / 红候选退回 main 不动 / target/integ 持久 / main 前进 fail-closed 且善后可执行）\033[0m\n'
 }
 
 case "${1:-}" in
