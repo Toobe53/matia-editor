@@ -1,0 +1,11 @@
+[package]
+name = "matia-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Matia 内核五域组合门面（排版/矢量/图像/动画/插件）—— 只做转发、不含业务"
+
+[dependencies]
+# 依赖方向（kernel-architecture §8.1）：matia-kernel → {core, graphics, image, anim, plugin, presenter}。
+# K0-a 骨架只有 layout 域可用，因此当前只依赖 matia-core；其余域建 crate 后再逐项加入。
+matia-core.workspace = true
