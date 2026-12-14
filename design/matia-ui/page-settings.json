@@ -1,0 +1,47 @@
+{
+  "screens": {
+    "01-editor.html": {
+      "original": {
+        "kind": "desktop",
+        "size": "1440x900"
+      }
+    },
+    "02-image.html": {
+      "original": {
+        "kind": "desktop",
+        "size": "1440x900"
+      }
+    },
+    "03-motion.html": {
+      "original": {
+        "kind": "desktop",
+        "size": "1440x900"
+      }
+    },
+    "04-interactive.html": {
+      "original": {
+        "kind": "desktop",
+        "size": "1440x900"
+      }
+    },
+    "05-publish.html": {
+      "original": {
+        "kind": "desktop",
+        "size": "1440x900"
+      }
+    },
+    "06-settings.html": {
+      "original": {
+        "kind": "desktop",
+        "size": "1440x900"
+      }
+    },
+    "07-plugin-workspace.html": {
+      "original": {
+        "kind": "desktop",
+        "size": "1440x900"
+      }
+    }
+  },
+  "format": "dsh-design-studio/page-settings@1"
+}

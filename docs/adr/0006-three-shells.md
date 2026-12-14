@@ -1,7 +1,9 @@
 # ADR-0006: 三壳架构：功能只写在 presenter / Three Shells, One Presenter
 
 - **日期 / Date**：2026-12-11
-- **状态 / Status**：已接受（Accepted）
+- **状态 / Status**：**部分取代（Superseded in part）by ADR-0025**（2026-12-14）：
+  "壳"从三壳改为 **Flutter 单壳**；但**"功能只写在 presenter、壳层零业务"这条核心约束不变**，
+  并在 ADR-0025 升级为硬纪律 A4/H5。
 - **关联 / Related**：PRD 铁律 A1〔D35〕；开发文档 §1.3、§10
 
 ## 1. 背景 / Context

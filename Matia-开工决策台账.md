@@ -229,3 +229,29 @@ ratex = "0.0.1"   # RaTeX - placeholder
 
 **推论**：S-19/S-20/S-21 在 `spec-gaps.md` 标为已裁决可派；新增任务：
 T-072（编号默认启用+基线变更）、T-073（S-19 文本层 100%）、T-074（pyo3 spike）、T-075（T-017 图像管线，含 `png` 依赖）、T-076（表格 span 拒绝 + 纯文字图标）。
+
+---
+
+## 2026-12-14 第二批技术栈裁决（D-22：抛弃 egui，全套 Flutter + 内核五域 + 插件能力全开放）
+
+**用户裁决（原话要点）**：保证桌面/移动/鸿蒙体验一致（默认手机小屏设备使用简易编辑方案）；换壳全套 Flutter UI 开发；
+针对性能调优；针对图形性能优化；接受测试体系重建；把这些写到开发文档和项目基底里；抛弃 egui 方案；
+新增对 core 内核的设计，支持排版/矢量图绘制/图像处理/动画设计/插件引擎整合在一起；
+**项目灵魂是插件**——不同行业的人有自己的工作方式，插件调用引擎的全部能力给各行各业提供便利；
+更细节的设计方案以大白话问用户；最后整理完所有内容、更新所有相关文档，保证下次无人值守开发用最新设计方案。
+
+| # | 决定 | 落地物 | 状态 |
+|---|---|---|---|
+| D-22.1 | **UI 壳：抛弃 egui，全套 Flutter 单壳**（macOS/Windows/Linux/Android/iOS/OHOS 一套 Dart）；v1 egui 壳冻结在 `c989f26`，只作行为基准 | ADR-0025、`docs/dev/flutter-shell-spec.md` | 已定，**未实装**（MIG-0 起） |
+| D-22.2 | **三端一致 + 手机小屏默认简易编辑模式**：4 条机检判据（命令快照 / 命令面板数据 / 三产物字节 / 工作区语义树）；能力分级由 Rust `CapabilityProfile` 给，Dart 只渲染 | ADR-0025 §2–§3 | 已定，未实装 |
+| D-22.3 | **接受测试体系重建**：内核门（H1–H4/确定性/三产物）保留，新增 ABI 契约 / Flutter widget+golden / integration+perf 四层；重建窗口内**内核 353 不变量与三产物 sha 不得放宽** | `flutter-shell-spec.md` §9 | 已定，MIG-1 起生效 |
+| D-22.4 | **内核服务化五域**：排版/矢量/图像/动画/插件 + 共享底座（Doc/Txn/Scene/Resource/Cache/Diag）；新增 `matia-kernel` 门面；graphics/image/anim 域尚未建 | ADR-0026、`docs/dev/kernel-architecture.md`、work-split §2.11 | 已定，K0–K5 迁移 |
+| D-22.5 | **插件能力模型（项目灵魂）**：五域能力全开放但权限门控（约 61 方法）、三档运行时（桌面 CPython / 鸿蒙 wasmi / 声明式）、插件可定义行业工作区（12 种面板白名单）、H4/一次调用一事务/三产物不受插件影响三条红线不变 | ADR-0027、`docs/dev/plugin-capability-model.md`、work-split §2.12 | 已定，P0–P5 迁移 |
+| D-22.6 | **性能与图形性能目标**：内核预算（排版 ≤30 ms/页、光栅 ≤15 ms/页、图形合成 ≤8 ms/帧、4K 解码 ≤50 ms、动画采样 ≤1 ms/帧）+ Flutter 壳预算（启动 ≤1.0 s、打字 p95 ≤16 ms、翻页 ≤50 ms、100 页 RSS ≤350 MB） | `kernel-architecture.md` §7、`flutter-shell-spec.md` §7–§8 | 已定，逐项进 gate |
+| D-22.7 | **执行顺序**：旧批次表（work-split §3.1 的 1–6 批）冻结；从 **K0 + MIG-0** 起步，按 K → MIG → P 依赖顺序；每批 3–5 worker + 独立 worktree/target + 租约，integrator 收口 | work-split §2.10–§2.12 | 已定 |
+| D-22.8 | **设计基准**：v2 UI 以 `design/matia-ui/`（7 屏 + tokens.css）与 `docs/dev/design-system-v3.md` 为准；旧 `shell-ui-spec.md` 只保留布局语义/命令面板/快捷键/无障碍作为回归基准 | 设计稿 + design-system-v3.md | 已定 |
+| D-22.9 | **开放问题 Q1–Q10** 见 `progress/待你拍板-内核与换壳设计细节.md`；每条给推荐默认值，**到点未拍板走默认**，并回填对应文档 | 待拍板文件 | 待用户 |
+
+**文档已同步（2026-12-14）**：`AGENTS.md`（地基表/口径纪律/H5–H7/文档地图）、`Matia-产品需求文档-v2.0.md`（顶部转向声明、§1.3/§1.4、§12.1、§22、§24.1、〔D19〕〔D37〕）、
+`Matia-产品开发文档-v1.1.md`（顶部转向声明）、ADR-0003/0006（状态改 Superseded）、`docs/dev/desktop-shell.md` 与 `shell-ui-spec.md`（v1 冻结 banner）、
+`docs/dev/work-split.md`（§2.10–§2.12 三队列）、`docs/dev/design-system-v3.md`（新）、ADR-0025/0026/0027、`flutter-shell-spec.md`、`kernel-architecture.md`、`plugin-capability-model.md`（新）。

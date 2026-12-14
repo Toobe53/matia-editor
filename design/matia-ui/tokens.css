@@ -1,0 +1,82 @@
+/* Matia · 桌面界面设计变量（v2 重设计）
+   视觉基底：素瓷纸面（KotoCanvas 参考）——纯白纸、暖石侧栏、发丝边、深墨字，
+   唯一主色钴蓝；绿与琥珀只做状态标记。所有文字色在对应底色上对比度 ≥ 4.5:1。
+   与 Matia 既有 12 个主题 token 的映射见 README.md。 */
+
+:root {
+  color-scheme: light;
+
+  /* 底色台阶 */
+  --bg: #FFFFFF;
+  --side: #F6F6F3;
+  --side-2: #EEEEE9;
+  --track: #EBEBE6;
+  --sunk: #FAFAF8;
+  --canvas: #F0F0EB;
+  --paper: #FFFFFF;
+  --paper-ink: #23231F;
+
+  /* 发丝边 */
+  --line: #E4E4DF;
+  --line-2: #D6D6D0;
+  --line-3: #C4C4BD;
+  --paper-edge: #E6E6E0;
+  --paper-rule: #ECECE6;
+  --paper-line: #C9C9C2;
+  --rule-strong: #1F1F1C;
+
+  /* 文字三档 */
+  --ink: #141413;
+  --text: #2B2B28;
+  --muted: #57564F;
+  --faint: #6B6A63;
+
+  /* 唯一主色：钴蓝 */
+  --accent: #1D4ED8;
+  --accent-ink: #1E40AF;
+  --accent-tint: #EEF2FD;
+  --accent-soft: #DCE5FB;
+  --accent-line: #BCCDF6;
+
+  /* 状态标记 */
+  --green: #15803D;
+  --green-ink: #166534;
+  --green-tint: #EDF7F0;
+  --green-line: #CBE6D4;
+  --amber: #B45309;
+  --amber-ink: #92400E;
+  --amber-tint: #FBF3E8;
+  --amber-line: #F0DABC;
+
+  /* 白板点阵 / 网格 */
+  --dot: #D9D9D2;
+
+  /* 字号（界面） */
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-14: 14px;
+  --fs-15: 15px;
+  --fs-16: 16px;
+  --fs-18: 18px;
+
+  /* 圆角 */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r: 8px;
+  --r-lg: 12px;
+
+  /* 投影：只留一层极轻的悬浮 + 纸张 */
+  --lift: 0 1px 2px rgb(20 20 19 / 0.05), 0 4px 12px rgb(20 20 19 / 0.04);
+  --paper-lift: 0 1px 2px rgb(20 20 19 / 0.06), 0 10px 30px rgb(20 20 19 / 0.07);
+  --sheet: 0 18px 48px rgb(20 20 19 / 0.18), 0 2px 8px rgb(20 20 19 / 0.08);
+
+  /* 动效 */
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  /* 字体 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "HarmonyOS Sans SC", "Noto Sans CJK SC", sans-serif;
+  --font-serif: "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif CJK SC", serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}

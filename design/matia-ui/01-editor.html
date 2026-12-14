@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-state="default">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1440">
+<meta name="dsh-design" content="desktop">
+<title>编辑主屏 · Matia</title>
+<meta name="dsh-states" content="default:编辑主屏, palette:命令面板">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="i-mark" viewBox="0 0 16 16"><rect x="3" y="2" width="10" height="12" rx="1.2"/><path d="M5.6 5.2h4.8M5.6 8h4.8M5.6 10.8h2.8"/></symbol>
+  <symbol id="i-chev-left" viewBox="0 0 16 16"><path d="M9.8 3.6 5.4 8l4.4 4.4"/></symbol>
+  <symbol id="i-chev-right" viewBox="0 0 16 16"><path d="M6.2 3.6 10.6 8l-4.4 4.4"/></symbol>
+  <symbol id="i-chev-down" viewBox="0 0 16 16"><path d="M3.6 6.2 8 10.6l4.4-4.4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7.1" cy="7.1" r="4.1"/><path d="M10.2 10.2 13.6 13.6"/></symbol>
+  <symbol id="i-export" viewBox="0 0 16 16"><path d="M8 2.8v7.4M5.1 5.6 8 2.8l2.9 2.8"/><path d="M2.9 9.4v3.4h10.2V9.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13 9.4A5.6 5.6 0 0 1 6.6 3a5.6 5.6 0 1 0 6.4 6.4Z"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><circle cx="3.4" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="12.6" cy="8" r="1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 16 16"><rect x="2.4" y="3" width="11.2" height="10" rx="1.4"/><path d="M6.4 3v10"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 16 16"><path d="M2.4 4.2h3.6l1.3 1.7h6.3v6.1H2.4z"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 16 16"><path d="M4 2.6h5l3 3v7.8H4z"/><path d="M9 2.6v3h3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3.4v9.2M3.4 8h9.2"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 16 16"><path d="M3.4 8h9.2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.2 8.4l3.1 3.1 6.5-6.7"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></symbol>
+  <symbol id="i-link" viewBox="0 0 16 16"><path d="M6.6 9.4l2.8-2.8"/><path d="M6.2 6.2 5 7.4a2.1 2.1 0 0 0 3 3l1.2-1.2"/><path d="M9.8 9.8 11 8.6a2.1 2.1 0 0 0-3-3L6.8 6.8"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.6" y="7" width="8.8" height="6.2" rx="1.2"/><path d="M5.8 7V5.4a2.2 2.2 0 0 1 4.4 0V7"/></symbol>
+  <symbol id="i-blocks" viewBox="0 0 16 16"><rect x="2.8" y="2.8" width="4.6" height="4.6" rx="1"/><rect x="8.6" y="2.8" width="4.6" height="4.6" rx="1"/><rect x="2.8" y="8.6" width="4.6" height="4.6" rx="1"/><rect x="8.6" y="8.6" width="4.6" height="4.6" rx="1"/></symbol>
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="M5.2 3.4 12.6 8l-7.4 4.6z"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.4" y="5.4" width="8" height="8" rx="1.2"/><path d="M10.6 5.4V2.6H2.6v8h2.8"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1.8 8S4.2 3.9 8 3.9 14.2 8 14.2 8 11.8 12.1 8 12.1 1.8 8 1.8 8Z"/><circle cx="8" cy="8" r="1.9"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 16 16"><rect x="2.6" y="2.6" width="4.4" height="4.4"/><rect x="9" y="2.6" width="4.4" height="4.4"/><rect x="2.6" y="9" width="4.4" height="4.4"/><rect x="9" y="9" width="4.4" height="4.4"/></symbol>
+  <symbol id="i-zoom-in" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10 10l3.4 3.4M5.2 7h3.6M7 5.2v3.6"/></symbol>
+  <symbol id="i-zoom-out" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10 10l3.4 3.4M5.2 7h3.6"/></symbol>
+  <symbol id="i-fit" viewBox="0 0 16 16"><rect x="2.4" y="3.4" width="11.2" height="9.2" rx="1.2"/><path d="M5.6 6.4h4.8v3.2H5.6z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.4"/><path d="M8 4.8V8l2.2 1.5"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 16 16"><path d="M8 2.2 13 4v3.6c0 3-2.2 5-5 6.2-2.8-1.2-5-3.2-5-6.2V4z"/><path d="M5.8 8l1.6 1.6 2.8-3"/></symbol>
+  <symbol id="i-book" viewBox="0 0 16 16"><path d="M8 3.4C6.6 2.4 4.6 2.2 2.6 2.6v9.4c2-.4 4-.2 5.4.8 1.4-1 3.4-1.2 5.4-.8V2.6c-2-.4-4-.2-5.4.8Z"/><path d="M8 3.4v9.4"/></symbol>
+  <symbol id="i-save" viewBox="0 0 16 16"><path d="M3 3h8.2L13 4.8V13H3z"/><path d="M5.2 3v3.4h5.2V3M5.2 13v-3.4h5.6V13"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 16 16"><path d="M3 5h10M3 11h10"/><circle cx="6" cy="5" r="1.7"/><circle cx="10" cy="11" r="1.7"/></symbol>
+  <symbol id="i-image" viewBox="0 0 16 16"><rect x="2.6" y="3.2" width="10.8" height="9.6" rx="1.4"/><circle cx="5.9" cy="6.4" r="1.1"/><path d="M3.4 11.4 6.9 8.4l2.1 1.8 2.5-2.4 1.9 1.8"/></symbol>
+  <symbol id="i-film" viewBox="0 0 16 16"><rect x="2.6" y="3.4" width="10.8" height="9.2" rx="1.2"/><path d="M5.2 3.4v9.2M10.8 3.4v9.2M2.6 6.6h2.6M2.6 9.4h2.6M10.8 6.6h2.6M10.8 9.4h2.6"/></symbol>
+  <symbol id="i-cursor" viewBox="0 0 16 16"><path d="M4.2 3.2v8.1l2.2-1.8 1.5 2.9 1.6-.9-1.5-2.8 2.8-.4z"/></symbol>
+  <symbol id="i-puzzle" viewBox="0 0 16 16"><path d="M6.2 3v2.4M9.8 3v2.4"/><path d="M5.4 5.4h5.2v3.2a2.6 2.6 0 0 1-5.2 0z"/><path d="M8 11.2V13"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.4"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9 11 5M5 11l-1.1 1.1"/></symbol>
+  <symbol id="i-database" viewBox="0 0 16 16"><ellipse cx="8" cy="4.4" rx="4.6" ry="1.8"/><path d="M3.4 4.4v7.2c0 1 2.1 1.8 4.6 1.8s4.6-.8 4.6-1.8V4.4"/><path d="M3.4 8c0 1 2.1 1.8 4.6 1.8s4.6-.8 4.6-1.8"/></symbol>
+</svg>
+
+<header class="top">
+  <nav class="crumb" aria-label="位置">
+    <span class="ws"><svg class="i"><use href="#i-mark"/></svg></span>
+    <a href="01-editor.html">工作区</a>
+    <span class="sep"><svg class="i xs"><use href="#i-chev-right"/></svg></span>
+    <a href="01-editor.html">书稿</a>
+    <span class="sep"><svg class="i xs"><use href="#i-chev-right"/></svg></span>
+    <span class="cur">1.3 表格与三线表</span>
+  </nav>
+
+  <nav class="wsw" aria-label="工作区">
+    <a class="on" href="01-editor.html"><svg class="i"><use href="#i-doc"/></svg>写作</a>
+    <a href="02-image.html"><svg class="i"><use href="#i-image"/></svg>图像</a>
+    <a href="03-motion.html"><svg class="i"><use href="#i-film"/></svg>演示</a>
+    <a href="04-interactive.html"><svg class="i"><use href="#i-cursor"/></svg>交互</a>
+    <a href="07-plugin-workspace.html"><svg class="i"><use href="#i-puzzle"/></svg>题库<span class="pv">插件</span></a>
+  </nav>
+
+  <div class="acts">
+    <span class="saved"><span class="dot"></span>已保存</span>
+    <button class="ib" aria-label="搜索"><svg class="i"><use href="#i-search"/></svg></button>
+    <a class="ib" href="06-settings.html" aria-label="设置与插件"><svg class="i"><use href="#i-settings"/></svg></a>
+    <a class="btn primary" href="05-publish.html"><svg class="i sm"><use href="#i-export"/></svg>发布</a>
+  </div>
+</header>
+
+<div class="body with-aside">
+  <aside class="side" aria-label="书稿与目录">
+    <button class="find">
+      <svg class="i sm"><use href="#i-search"/></svg>搜索书稿与命令
+      <span class="kbd">⌘K</span>
+    </button>
+
+    <nav class="nav"><svg class="i sm"><use href="#i-book"/></svg>书稿<span class="n">21 页</span></nav>
+    <nav class="nav"><svg class="i sm"><use href="#i-clock"/></svg>最近打开<span class="n">4</span></nav>
+
+    <div class="sec"><span>目录</span><span class="n">第 1 章 · 9 节</span></div>
+    <div class="docrow">
+      <svg class="i sm"><use href="#i-doc"/></svg>
+      <span class="nm">排版几何基础</span>
+      <span class="ext">.md</span>
+    </div>
+
+    <div class="tree">
+      <a class="item" href="01-editor.html"><span class="no">1.1</span><span class="nm">版心、页距与基线网格</span><span class="pg">1</span></a>
+      <a class="item" href="01-editor.html"><span class="no">1.2</span><span class="nm">断行、禁则与两端对齐</span><span class="pg">1</span></a>
+      <a class="item on" href="01-editor.html"><span class="no">1.3</span><span class="nm">表格与三线表</span><span class="pg">3</span></a>
+      <a class="item" href="01-editor.html"><span class="no">1.4</span><span class="nm">图、题注与图目录</span><span class="pg">5</span></a>
+      <a class="item" href="01-editor.html"><span class="no">1.5</span><span class="nm">脚注与交叉引用</span><span class="pg">9</span></a>
+      <a class="item" href="01-editor.html"><span class="no">1.6</span><span class="nm">中英混排与标点</span><span class="pg">12</span></a>
+      <a class="item" href="01-editor.html"><span class="no">1.7</span><span class="nm">目录、页码与页眉页脚</span><span class="pg">16</span></a>
+      <a class="item" href="01-editor.html"><span class="no">1.8</span><span class="nm">习题与延伸</span><span class="pg">19</span></a>
+      <a class="item" href="01-editor.html"><span class="no">—</span><span class="nm">小结</span><span class="pg">21</span></a>
+    </div>
+
+    <div class="sec"><span>同源内容</span><span class="n">.mta 单源</span></div>
+    <div class="tracks">
+      <a class="track" href="01-editor.html"><svg class="i"><use href="#i-doc"/></svg>版式<span class="tr">21 页</span></a>
+      <a class="track" href="03-motion.html"><svg class="i"><use href="#i-film"/></svg>动效时间轴<span class="tr">12 段</span></a>
+      <a class="track" href="04-interactive.html"><svg class="i"><use href="#i-cursor"/></svg>交互<span class="tr">8 处</span></a>
+      <a class="track" href="04-interactive.html"><svg class="i"><use href="#i-database"/></svg>数据表<span class="tr">3 张</span></a>
+    </div>
+
+    <div class="side-foot">
+      <span class="dot"></span>本地工作区
+      <span class="mono">自动保存 30s</span>
+    </div>
+  </aside>
+
+  <main class="canvas">
+    <div class="pagepill">
+      <button class="pbtn" aria-label="上一页"><svg class="i sm"><use href="#i-chev-left"/></svg></button>
+      <span class="pg">第 <b>3</b> / 21 页</span>
+      <button class="pbtn" aria-label="下一页"><svg class="i sm"><use href="#i-chev-right"/></svg></button>
+      <span class="div"></span>
+      <button class="pbtn" aria-label="缩小"><svg class="i sm"><use href="#i-zoom-out"/></svg></button>
+      <span class="zoom">90%</span>
+      <button class="pbtn" aria-label="放大"><svg class="i sm"><use href="#i-zoom-in"/></svg></button>
+      <button class="pbtn" aria-label="适应页面"><svg class="i sm"><use href="#i-fit"/></svg></button>
+      <span class="div"></span>
+      <button class="pbtn on" aria-label="显示基线网格与页边距"><svg class="i sm"><use href="#i-grid"/></svg></button>
+    </div>
+
+    <div class="stage">
+      <article class="paper">
+        <div class="rhead">第 1 章　排版几何基础</div>
+        <div class="rhead-rule"></div>
+
+        <h2 class="h2"><span class="no">1.3</span>表格与三线表</h2>
+        <p>表格在版面上一向是麻烦制造者：列宽由内容与网格共同决定，行高受基线网格约束，跨页时还要照顾表头重印与断行禁则。三线表只保留顶线、表头下线与底线，其余框线一律省略，这是学术与教材排版的通行做法。</p>
+        <p>表 1-1 给出本章的版心与页距参数。列宽在内容宽度与四分网格之间取整，行高向上取到基线网格的整数倍；<span class="sel">单元格内文字按禁则断行，数字列右对齐并保留表头重印所需的重复行</span>。这样跨页时读者不必回头找列义，也不必在续页重新对齐目视基线。</p>
+
+        <p class="tcap"><b>表 1-1</b>　版心与页距参数（节选；全表 60 行）</p>
+        <table class="tbl">
+          <thead>
+            <tr><th style="width:112px">参数</th><th style="width:98px">取值</th><th>说明</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>版心宽</td><td>120 mm</td><td>左右页距各 25 mm，装订边另加 5 mm</td></tr>
+            <tr><td>正文行距</td><td>1.55 倍</td><td>取基线网格 14 pt 的整数倍，末行不贴底</td></tr>
+            <tr><td>三线线宽</td><td>1.5 / 0.75 / 1.5 pt<sup class="fn">1</sup></td><td>顶线 / 表头下线 / 底线</td></tr>
+            <tr><td>跨页处理</td><td>表头重印</td><td>续页重复 1 行表头，不重复表题</td></tr>
+          </tbody>
+        </table>
+        <p class="tbl-note">续页重复表头 · 60 行全表分 2 页排完</p>
+
+        <p>浮动的图、表按“先近后远”放置：优先与本页正文同页，放不下时才顺延到下一页，原位置只留“见<span class="xref">图 1-4</span>”的引用锚点。图题在下、表题在上，题注比正文小一号，且不参与正文的行距伸缩。</p>
+
+        <figure class="fig">
+          <svg viewBox="0 0 300 116" role="img" aria-label="三线表线位示意：顶线 1.5 pt，表头下线 0.75 pt，底线 1.5 pt">
+            <path d="M24 14h272" stroke="#1F1F1C" stroke-width="2.4"/>
+            <path d="M24 36h272" stroke="#55554F" stroke-width="1"/>
+            <path d="M24 70h272" stroke="#1F1F1C" stroke-width="2.4"/>
+            <text x="28" y="29" font-family="Songti SC, serif" font-size="8.5" fill="#23231F">参数</text>
+            <text x="126" y="29" font-family="Songti SC, serif" font-size="8.5" fill="#23231F">取值</text>
+            <text x="196" y="29" font-family="Songti SC, serif" font-size="8.5" fill="#23231F">说明</text>
+            <text x="28" y="62" font-family="Songti SC, serif" font-size="8.5" fill="#23231F">版心宽</text>
+            <text x="126" y="62" font-family="Songti SC, serif" font-size="8.5" fill="#23231F">120 mm</text>
+            <text x="196" y="62" font-family="Songti SC, serif" font-size="8.5" fill="#23231F">左右页距各 25 mm</text>
+            <text x="0" y="16.5" font-family="SF Mono, monospace" font-size="6" fill="#6B6A63">1.5</text>
+            <text x="0" y="38.5" font-family="SF Mono, monospace" font-size="6" fill="#6B6A63">0.75</text>
+            <text x="0" y="72.5" font-family="SF Mono, monospace" font-size="6" fill="#6B6A63">1.5</text>
+            <path d="M16 14h6M16 36h6M16 70h6" stroke="#C4C4BD" stroke-width="0.6" stroke-dasharray="1.5 1.5"/>
+            <text x="24" y="94" font-family="PingFang SC, sans-serif" font-size="7" fill="#6B6A63">顶线</text>
+            <text x="72" y="94" font-family="PingFang SC, sans-serif" font-size="7" fill="#6B6A63">表头</text>
+            <text x="112" y="94" font-family="PingFang SC, sans-serif" font-size="7" fill="#6B6A63">数据行</text>
+            <text x="168" y="94" font-family="PingFang SC, sans-serif" font-size="7" fill="#6B6A63">底线</text>
+            <path d="M40 78v8M88 78v8M128 78v8M184 78v8" stroke="#D6D6D0" stroke-width="0.6"/>
+          </svg>
+          <figcaption class="figcap"><b>图 1-4</b>　三线表的线位：顶线 1.5 pt、表头下线 0.75 pt、底线 1.5 pt</figcaption>
+        </figure>
+
+        <p>跨页表在续页重印表头时，表头行不参与正文的行距伸缩，也不重复表题；若续页只剩表头而无数据行，宁可整表下移一页，也不留孤行。这与正文的寡行控制同源，属于同一套断行与分页约束。</p>
+
+        <div class="fnote">
+          <span class="frule"></span>
+          <p><sup class="fn">1</sup>　印刷线宽在 300 dpi 输出时按 0.5 pt 四舍五入；PDF 内以 1/1000 pt 定点存储，不经过浮点。</p>
+        </div>
+        <div class="folio">3</div>
+      </article>
+    </div>
+  </main>
+
+  <aside class="aside" aria-label="大纲与页面版式">
+    <div class="ahead">大纲<span class="n">第 1 章</span></div>
+    <div class="olist">
+      <a class="orow" href="01-editor.html"><span class="no">1.1</span><span class="nm">版心、页距与基线网格</span><span class="pg">1</span></a>
+      <a class="orow" href="01-editor.html"><span class="no">1.2</span><span class="nm">断行、禁则与两端对齐</span><span class="pg">1</span></a>
+      <a class="orow on" href="01-editor.html"><span class="no">1.3</span><span class="nm">表格与三线表</span><span class="pg">3</span></a>
+      <a class="orow" href="01-editor.html"><span class="no">1.4</span><span class="nm">图、题注与图目录</span><span class="pg">5</span></a>
+      <a class="orow" href="01-editor.html"><span class="no">1.5</span><span class="nm">脚注与交叉引用</span><span class="pg">9</span></a>
+      <a class="orow" href="01-editor.html"><span class="no">1.6</span><span class="nm">中英混排与标点</span><span class="pg">12</span></a>
+      <a class="orow" href="01-editor.html"><span class="no">1.7</span><span class="nm">目录、页码与页眉页脚</span><span class="pg">16</span></a>
+      <a class="orow" href="01-editor.html"><span class="no">1.8</span><span class="nm">习题与延伸</span><span class="pg">19</span></a>
+      <a class="orow" href="01-editor.html"><span class="no">—</span><span class="nm">小结</span><span class="pg">21</span></a>
+    </div>
+
+    <div class="ahead">本页版式<span class="n">A4 · 单栏</span></div>
+    <div class="props">
+      <div class="prop"><span class="k">版心</span><span class="v">120 × 170 mm</span></div>
+      <div class="prop"><span class="k">页边距</span><span class="v">上 25 / 下 25 mm</span></div>
+      <div class="prop"><span class="k">基线网格</span><span class="v">14 pt · 14 行</span></div>
+      <div class="prop"><span class="k">正文字体</span><span class="v">思源宋体 10.5 pt</span></div>
+      <div class="prop"><span class="k">页眉</span><span class="v">第 1 章 · 奇偶对称</span></div>
+      <div class="prop"><span class="k">页码</span><span class="v">页脚右侧</span></div>
+    </div>
+
+    <div class="ahead">被引用<span class="n">2</span></div>
+    <a class="ref" href="01-editor.html">
+      <span class="rh"><svg class="i xs"><use href="#i-link"/></svg>表 1-1 <span class="rf">正文 1.3 第 2 段</span></span>
+      <p>版心与页距参数 · 全表 60 行，跨页重印表头</p>
+    </a>
+    <a class="ref" href="01-editor.html">
+      <span class="rh"><svg class="i xs"><use href="#i-link"/></svg>图 1-4 <span class="rf">正文 1.3 第 4 段</span></span>
+      <p>三线表线位 · 顶线 / 表头下线 / 底线</p>
+    </a>
+
+    <div class="ahead">诊断<span class="n">本页</span></div>
+    <div class="diag">
+      <svg class="i sm"><use href="#i-check"/></svg>无排版诊断
+      <span class="mono">0 警告 · 0 溢出</span>
+    </div>
+  </aside>
+</div>
+
+<footer class="status">
+  <span class="cell"><span class="dot"></span>已保存</span>
+  <span class="mid">·</span>
+  <span class="cell mono">排版几何基础.md</span>
+  <span class="mid">·</span>
+  <span class="cell">第 3 / 21 页</span>
+  <span class="mid">·</span>
+  <span class="cell">5,842 字</span>
+  <span class="mid">·</span>
+  <span class="cell">宋体 10.5 pt / 黑体 9 pt</span>
+  <span class="mid">·</span>
+  <span class="cell mono">.mta 单源 · 3 产物</span>
+  <span class="grow"></span>
+  <span class="cell ok"><svg class="i xs"><use href="#i-clock"/></svg>排版 3.0 ms <span class="mono">/ 预算 30 ms</span></span>
+  <span class="mid">·</span>
+  <span class="cell mono">v1.0.0 · 验收 40/40</span>
+</footer>
+
+<div class="scrim"></div>
+<div class="palette" role="dialog" aria-label="命令面板">
+  <div class="p-search">
+    <svg class="i"><use href="#i-search"/></svg>
+    <span class="ph">发布</span>
+    <span class="kbd">esc</span>
+  </div>
+    <div class="p-list">
+    <div class="p-group">最近使用</div>
+    <div class="p-row on">
+      <svg class="i sm"><use href="#i-export"/></svg>发布全部产物
+      <span class="cat">文件 · PDF / 演示 / 交互</span><span class="kbd">⌘⇧P</span>
+    </div>
+    <div class="p-row"><svg class="i sm"><use href="#i-image"/></svg>切换工作区：图像 <span class="cat">视图</span><span class="kbd">⌃⌘2</span></div>
+    <div class="p-row"><svg class="i sm"><use href="#i-film"/></svg>切换工作区：演示 <span class="cat">视图</span><span class="kbd">⌃⌘3</span></div>
+    <div class="p-row"><svg class="i sm"><use href="#i-cursor"/></svg>切换工作区：交互 <span class="cat">视图</span><span class="kbd">⌃⌘4</span></div>
+    <div class="p-group">全部命令 · 248</div>
+    <div class="p-row"><svg class="i sm"><use href="#i-settings"/></svg>设置 › 插件 <span class="cat">设置</span><span class="kbd">⌘,</span></div>
+    <div class="p-row"><svg class="i sm"><use href="#i-save"/></svg>保存 <span class="cat">文件</span><span class="kbd">⌘S</span></div>
+    <div class="p-row"><svg class="i sm"><use href="#i-shield"/></svg>运行排版诊断 <span class="cat">工具</span><span class="kbd">⌘⇧D</span></div>
+  </div>
+  <div class="p-foot">
+    <span><span class="kbd">↑</span> <span class="kbd">↓</span> 选择</span>
+    <span><span class="kbd">↵</span> 运行</span>
+    <span><span class="kbd">esc</span> 关闭</span>
+    <span class="right">248 条命令 · 中文</span>
+  </div>
+</div>
+
+</body>
+</html>

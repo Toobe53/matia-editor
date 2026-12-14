@@ -5,6 +5,14 @@
 > 决策：**35 条工程决策（〔ED01〕–〔ED35〕）**，全部由项目所有者拍板。
 > 上游：《Matia-产品需求文档 v2.0》（28 章 / 55 条决策 / **140 人月**）
 
+> **⚠️ 2026-12-14 第二批转向（最新，与本文冲突时以本节为准）**：技术栈由"全 Rust + egui"改为
+> **Rust 内核 + Flutter 单壳**（ADR-0025）；内核服务化五域（ADR-0026）；插件能力模型（ADR-0027）。
+> 受影响的本文内容：§1〔ED01〕/〔ED03〕技术栈、§10 模块契约（新增 graphics/image/anim/kernel/abi crate）、
+> §12 扩展点（插件五域能力）、§22 导出器（三产物不变）、§26 性能预算（新增图形/动画预算）、
+> §30 版本矩阵（ABI v3）。**工程决策 ED01–ED35 的"纪律"部分继续有效**（确定性、H1–H4、
+> 依赖方向、质量红线）；只把"壳用什么"换成 Flutter。最新设计以三篇 ADR 与
+> `docs/dev/flutter-shell-spec.md` / `docs/dev/kernel-architecture.md` / `docs/dev/plugin-capability-model.md` 为准。
+
 ## 变更记录
 
 | 版本 | 变更 | 依据 |

@@ -352,6 +352,56 @@ grep -rn 'test_contract_block_height_and_page_fields' crates/        # → 0 命
 
 ---
 
+### 2.10 MIG 队列：egui → Flutter 单壳（ADR-0025，2026-12-14 新增）
+
+> **规则**：MIG-0/1 由 1 个 integrator 串行做（先把 ABI 与帧通道跑通）；MIG-2 起可按屏拆 3–5 个 worker
+> （写入 `flutter/lib/screens/<屏>`，一个屏一个独占目录）。**所有 MIG 任务都禁止改 `crates/matia-*` 的业务行为**；
+> 内核侧只允许加 ABI 转调（`matia-abi`）与门禁脚本。**报绿必须带 `make land-flutter` 收据 + commit。**
+
+| 编号 | 任务（交付物可运行 + 可断言） | 独占文件 | 依赖 | 验收命令 | 状态 |
+|---|---|---|---|---|---|
+| **MIG-0** | 工程基座：新 `crates/matia-abi`（v3 函数表 + C ABI 导出）+ `abi/v3/functions.txt` 单一真源 + 绑定生成脚本（MIG-0 新建，输出 `flutter/lib/ffi/matia_ffi.dart`）+ `flutter/` 工程（7 路由空壳、主题 token 从 `design/matia-ui/tokens.css` 平移）+ CI `make fast-flutter` / `make land-flutter` | `crates/matia-abi/**` `abi/v3/**` `flutter/**`（含新建的生成脚本）`Makefile` CI | 无（不依赖任何 K 任务） | `cargo test -p matia-abi`；绑定生成脚本 `--check` 通过（生成物与仓库一致）；`make fast-flutter`；`flutter analyze` 0 error；7 路由可导航 | **待做（下一步）** |
+| **MIG-1** | 帧显示最小闭环：打开 `.mta`→`matia_layout`→取页帧→Flutter 显示（先 `ui.Image` 回退，再 macOS/Windows 零拷贝）；阅读模式 7 屏骨架；对照 v1 壳整页截图逐像素 | `flutter/lib/reader/**` `flutter/lib/ffi/frame.dart` | MIG-0 | `flutter test`；`make land-flutter`；`flutter run -d macos --integration-test` 打开样例书；**像素对照差异 ≤0.1%（1440×900，对齐 design/matia-ui/01-editor.html 的纸张区）** | 待做 |
+| **MIG-2** | 七工作区 UI：按 `design/matia-ui/` 实现写作/图像/演示/交互/发布/设置/插件工作区（描述符渲染器 + 12 种面板 + 命令面板 248 条从 presenter 取）；IME/光标/选区/触控 | `flutter/lib/screens/<屏>/**` `flutter/lib/descriptor/**` `flutter/lib/palette/**` | MIG-1、K1/K2/K3（图像/图形/动画数据面） | 每屏 golden；`flutter test`；命令面板条数/ID 与 `presenter::registry()` JSON 快照一致（机器比对）；打字 p95 ≤16 ms（120 Hz ≤8.3 ms） | 待做 |
+| **MIG-3** | 导出/发布：PDF/SVG/HTML 经 ABI 导出 + 发布屏三产物（`.mdeck` 在 MIG-4 后接）；桌面打包（macOS 签名/公证、Windows MSI）+ 首次启动引导 | `flutter/lib/screens/05-publish/**` `packaging/**` `.github/workflows/desktop-*.yml` | MIG-2 | 三产物与 CLI 逐字节相同；安装包在干净机器可启动；发布耗时 ≤30 ms/页（单形态） | 待做 |
+| **MIG-4** | 内核五域接线（图像工作区图形/图像、演示时间轴、交互数据、插件三档）：依赖 K1–K4 落地；`.mdeck` 打包与播放器 `player.html` | `flutter/lib/screens/{02,03,04}**` `flutter/lib/plugin/**` | K1/K2/K3/K4 | 五域 e2e 示例（编号/参考文献/题库/图形/图像/动画各 1）；Tier A/B 对拍；`.mdeck` 哈希校验 | 待做 |
+| **MIG-5** | 三端一致 + 移动/鸿蒙 + 性能收口：Android/iOS Flutter 构建与手机简易模式；鸿蒙 Flutter-OH 3.41 spike + DMA 零拷贝；四条机检判据；性能门 | `flutter/lib/platform/**` `flutter/ohos/**` `docs/verify/flutter.verify.md` | MIG-2/3/4、OHOS spike | 四判据全绿（命令快照/命令面板 JSON/三产物字节/工作区语义树）；性能表（启动/打字/翻页/缩放/内存）达标；鸿蒙真机出帧 | 待做 |
+
+> **MIG-2 拆分建议**（一个 worker 一屏，互不抢文件）：W1 01 写作+命令面板；W2 02 图像+图形库；W3 03 演示+时间轴；
+> W4 04 交互+05 发布；W5 06 设置+07 插件工作区+描述符渲染器。共享文件 `app.dart`/路由表/主题由 MIG-1 的 integrator 单写。
+
+### 2.11 K 队列：内核服务化五域（ADR-0026，2026-12-14 新增）
+
+> **规则**：K0 必须先做（行为零变化的门面化，防止后面五域各自为政）；K1–K4 可并行 2–3 路；
+> 每域落地都必须扩 `docs/verify/` 条目 + 像素对照 + 性能数字。**禁止在 K 任务里顺手"优化排版算法"**——单独提 ADR。
+
+| 编号 | 任务 | 独占文件 | 依赖 | 验收命令 | 状态 |
+|---|---|---|---|---|---|
+| **K0** | `matia-kernel` 组合门面：open/save/apply/layout/scene/frame/export 转调现有 core+presenter；`matia-ffi` 改薄层转调 kernel；CLI 改走 kernel。**行为零变化** | `crates/matia-kernel/**`（新）`crates/matia-ffi/src/lib.rs` `crates/matia-cli/src/main.rs` | 无 | `make gates` exit 0；三产物 sha 与迁移前相同；`grep -rn 'matia_core::' crates/matia-cli/src` → 0（只经 kernel） | **待做（MIG-0 同期）** |
+| **K1** | graphics 域：`matia-graphics`（路径/12 类参数化图形/标注箭头/吸附）+ `PageItem::Vector` + PDF/SVG/TikZ 导出 + 图形编辑器所需测量 API | `crates/matia-graphics/**`（新）`core/src/page/mod.rs`（新变体）`render/{pdf,svg,html}.rs`（分支） | K0 | 图形→PDF/SVG 与参考图逐像素（≤0.1%）；12 类图库 snapshot；吸附单测；**图形合成 ≤8 ms/帧（1080p，200 图元）**；`check-code-rules` 扩 `graphics/` 禁 f32/f64 | 待做 |
+| **K2** | image 域：`matia-image`（PNG/JPEG/WebP、Lanczos、ICC→sRGB、裁剪、矩形/圆/路径蒙版、alpha/SMask、缩略图、LRU 缓存）+ PDF SMask | `crates/matia-image/**`（新）`core/src/render/pdf.rs`（SMask） | K0 | 解码失败报 `MT-4001` 不静默；ICC ΔE≤2；4K 解码 ≤50 ms；缓存命中 ≥95%；PDF alpha 图在三阅读器一致 | 待做 |
+| **K3** | anim 域：`matia-anim`（时间轴/关键帧/缓动/触发器/`sample(t)`）+ `.mdeck` 打包（source.json/layout.bin/timeline.json/interactions.json/fonts/player.html） | `crates/matia-anim/**`（新）`core/src/mtafile/**`（包格式版本） | K0、K2 | `sample(t)` 同 t 同输出；预览 ≥60 fps；`.mdeck` 往返哈希一致、只读校验拒绝编辑；player.html 在浏览器播放样例 | 待做 |
+| **K4** | plugin host：worker 进程管理 + RPC 帧 + 三档运行时（Tier A CPython / Tier B wasmi / Tier C 声明式）+ 五域能力 API + 工作区描述符注册 | `crates/matia-plugin/**` `plugins/**` | K0、K1–K3（能力面） | ADR-0027 §7 验收表全绿；Tier A/B 对拍；崩溃回滚；超时杀进程；描述符非法拒绝 | 待做 |
+| **K5** | 收口：Scene 统一（layout 无损展开）、五层缓存、性能回归、像素对照基线、`docs/verify/` 与 work-split 回写 | `core/src/scene/**`（新）`docs/verify/*.verify.md` | K1–K4 | `make gates` exit 0；Scene 重建后像素差 0；性能预算表全达标；不变量清单缺失 0 | 待做 |
+
+### 2.12 P 队列：插件能力与行业工作区（ADR-0027，2026-12-14 新增）
+
+> **规则**：P 队列依赖 K4；每加一个能力面，必须同步加**权限说明 + 示例插件 + e2e 测试**，否则不算完成。
+> 插件不许改内核：只准调 `matia-plugin` 暴露的端口；任何"插件直接调 `matia_core`"都违反 H4/H6（评审拦截）。
+
+| 编号 | 任务 | 独占文件 | 依赖 | 验收命令 | 状态 |
+|---|---|---|---|---|---|
+| **P1** | 五域能力 API：doc 12 + layout 8 + graphics 8 + image 7 + anim 7 + export 3 + compute 9 + ui 7 + system 5（约 61 方法），权限门控与预算 | `crates/matia-plugin/src/api/**`（新）`crates/matia-plugin/src/permission.rs` | K4 | 每域 1 个 e2e 插件；H4 grep 无 `Tree/Node` 指针；权限拒绝测试；Tier B 预算测试 | 待做 |
+| **P2** | 工作区描述符渲染器（Flutter 端）：`matia.workspace/1` schema + 12 种面板 + 未知字段容错 + 三端语义树 golden | `flutter/lib/descriptor/**` `crates/matia-plugin/src/workspace.rs` | MIG-2、P1 | 12 面板 golden；非法描述符拒绝 + 提示不崩；三端语义树快照一致；≤64 KiB/深度≤8 限制测试 | 待做 |
+| **P3** | 行业示例插件 6 个：题库/GB 7714/物理图形库/合同条款/企业月报/课件动效，各带工作区描述符 | `plugins/<id>/**`（新 6 目录） | P1、P2 | 每个插件 e2e（输入→Patch→导出）；题库 200 题 ≤1 s（桌面）；工作区可切换/隐藏；卸载干净 | 待做 |
+| **P4** | 真实运行时：Tier A CPython worker（S-20 收口，pyo3 + 进程隔离）、Tier B wasmi（鸿蒙）、Tier C 声明式执行器 | `crates/matia-plugin/src/runtime/**` `spike/pyo3/**`（转正） | K4、P1 | Tier A/B 对拍逐字节；死循环 trap；崩溃隔离；鸿蒙真机跑 Tier B 示例；`deny.toml` 例外有 ADR | 待做 |
+| **P5** | 插件开发体验：`matia plugin run <dir>` 热加载 + `matia plugin check` 静态校验 + SDK 文档 + 打包工具 | `crates/matia-cli/src/plugin*.rs` `docs/dev/plugin-sdk.md` | P1–P4 | 新插件 10 分钟跑通（按文档 step 复现）；check 能抓权限/描述符/预算错误；日志可读 | 待做 |
+
+> **v1 历史批次（§3.1 的 1–6 批）已经全部交付并冻结**；从 2026-12-14 起，无人值守只从 **K0 + MIG-0** 开工，
+> 按 K → MIG → P 的依赖顺序排；每次派活前读本文件 §2.10–§2.12 与三篇 ADR，不要按旧批次表派。
+
+---
+
 ## 3. 批次表、集成检查点、可分工判据
 
 ### 3.1 批次表

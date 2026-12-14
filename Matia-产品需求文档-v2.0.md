@@ -5,6 +5,12 @@
 > 决策总数：**55 条**（D01–D55，附录 A）。
 > 配套：`Matia-决策记录-55条.md`、`Matia-产品说明-面向决策者.docx`
 
+> **⚠️ 2026-12-14 第二批转向（最新，与下文冲突时以本节为准）**：UI 壳由 egui 改为 **Flutter 单壳**
+> （macOS/Windows/Linux/Android/iOS/OHOS 一套 Dart，ADR-0025），内核服务化为五域布局/矢量/图像/动画/插件
+> （ADR-0026，`docs/dev/kernel-architecture.md`），插件能力模型全开放 + 插件定义行业工作区（ADR-0027，
+> `docs/dev/plugin-capability-model.md`）。**〔D19〕与 §24.1 的"全 Rust + egui/eframe"表述已被取代**；
+> 本文其余"做什么"的需求不变。迁移路线见 `docs/dev/flutter-shell-spec.md` 与 `docs/dev/work-split.md` §2.10–§2.12。
+
 ## 0. 版本变更（v1.0 → v2.0）
 
 | 类 | 变更 | 依据 |
@@ -44,10 +50,15 @@
 | A1 | 功能只能写在 `matia-presenter`，壳层只允许窗口/输入/系统能力三类代码 `〔D35〕` | code review + `shell/` 禁止业务逻辑 |
 | A2 | 布局只按断点（sm/md/lg）重排，禁止按设备分支 `〔D36〕` | grep `cfg(target_os` 不得影响布局 |
 | A3 | 排版确定性：同输入必同输出，坐标逐位相同 `〔D35〕` | CI 跨平台 PDF 文本层对比 |
+| A4 | **壳层零业务**（v2 强化，ADR-0025）：Flutter/Dart 只做渲染与输入，文档判断/排版/撤销/权限全在 Rust | `flutter/` 禁止业务关键词；功能只准调 ABI 命令 |
+| A5 | **三端一致**（v2 新增）：同文档在三端出同一 `LayoutResult`、同一三产物字节、同一命令表、同一工作区语义树 | 四条机检判据（flutter-shell-spec §2.2） |
 
 ### 1.4 非目标（贴墙清单）
 
-实时协作 · 海报/社媒图 · 移动端精简版 · 低代码平台 · AI 写正文 · 读 `.tex` 正文 · 云端编译 · 模板商城（V1–V3）· 嵌套表格 · 手写公式识别
+实时协作 · 海报/社媒图 · 低代码平台 · AI 写正文 · 读 `.tex` 正文 · 云端编译 · 模板商城（V1–V3）· 嵌套表格 · 手写公式识别
+
+> **移动端说明（2026-12-14 改）**：原"移动端精简版"从非目标中移除——v2 起提供**手机小屏默认简易编辑模式**
+> （能力分级由 Rust `CapabilityProfile` 给出，Dart 只渲染；见 ADR-0025 §3）。"功能全量移植到手机"仍不是目标。
 
 ---
 
@@ -136,7 +147,9 @@
 
 ### 4.3 不做
 
-实时协作 · AI 写正文 · 读 `.tex` 正文 `〔D25〕` · 移动端精简版 `〔D35〕` · 云端编译 · 海报设计 · 嵌套表格 · 手写公式识别
+实时协作 · AI 写正文 · 读 `.tex` 正文 `〔D25〕` · 云端编译 · 海报设计 · 嵌套表格 · 手写公式识别
+
+> （"移动端精简版"已于 2026-12-14 移出非目标：改为手机小屏默认简易编辑模式，见 §1.4 与 ADR-0025 §3。）
 
 ---
 
@@ -533,17 +546,22 @@ ExerciseSet（题组：例题组 / 练习组 / 习题组 / 试卷）
 
 ### 12.1 分层 `〔D35〕〔D37〕〔D38〕`
 
+> **2026-12-14 更新（ADR-0025，取代本节 v1 图标）**：壳层统一为 **Flutter 单壳**，五平台一套 Dart；
+> 内核新增五域与 `matia-kernel` 门面（ADR-0026）。
+
 ```
-matia-core      (开源 Apache-2.0)  纯计算：布局结果 + 命中测试，零 OS 依赖
-      ↕ 只传结构体
-matia-presenter (闭源)             纯逻辑：命令、工作区、布局模型、撤销、AI patch
-      ↕ egui::RawInput / FullOutput（纯数据）
-shell-ohos      (优先)             ArkTS + XComponent + eframe-ohos
-shell-desktop   (第二壳)           eframe/winit + muda + rfd
-shell-android / shell-ios          eframe/winit 移动后端
+matia-core      (开源 Apache-2.0)  纯计算：五域（layout 已实现；graphics/image/anim 目标）+ 场景图
+      ↕ 服务接口
+matia-presenter (闭源)             纯逻辑：命令、工作区、布局模型、撤销、AI patch、插件 API
+      ↕ matia-kernel 组合门面
+matia-abi v3    (C ABI)            dart:ffi 直连的唯一稳定面（约 60 函数）
+      ↕
+flutter-shell   (唯一壳)            Flutter 3.47+，一套 Dart 覆盖 macOS/Windows/Linux/Android/iOS/OHOS
 ```
 
-shell 允许的代码：窗口/表面、输入事件转发、系统能力（文件/剪贴板/菜单/通知）、生命周期。**禁止**：文档操作、布局计算、排版逻辑、平台特判的功能开关。
+Flutter 壳允许的代码：窗口/表面、输入事件转发、系统能力（文件/剪贴板/菜单/通知）、生命周期、按描述符渲染。
+**禁止**：文档操作、布局计算、排版逻辑、平台特判的功能开关（A1/A4）。v1 的 egui/eframe 壳已冻结（`c989f26`），
+仅作行为参照，不再演进。
 
 ### 12.2 命令系统
 
@@ -1081,25 +1099,31 @@ fix   = "apply_style(path='heading.chapter', name='章标题')"
 
 ### 22.1 平台矩阵
 
+> **2026-12-14 更新（ADR-0025）**：下表"壳"列全部改为 **Flutter 单壳**（一套 Dart）：
+> 桌面/移动用 Flutter stable 3.47+；鸿蒙用社区 Flutter-OH 3.41 fork。文档给出的"成熟度/Tier"是
+> **Rust 内核交叉编译**的成熟度，与 UI 壳无关。Rust 目标三元组不变。
+
 | 平台 | 壳 | 目标三元组 | Rust 支持 | 成熟度 | 交付 |
 |---|---|---|---|---|---|
-| **鸿蒙（手机/平板/二合一 PC）** | ArkTS + XComponent + eframe-ohos | `aarch64-unknown-linux-ohos` | Tier 3 | 需 spike | **M3（重点）** `〔D37〕` |
-| macOS | eframe/winit | `aarch64-apple-darwin` / `x86_64-apple-darwin` | Tier 1 | 高 | M2 |
-| Windows | eframe/winit | `x86_64-pc-windows-msvc` | Tier 1 | 高 | M2 |
-| Linux（含 UOS/麒麟） | eframe/winit | `x86_64-unknown-linux-gnu` / `loongarch64-unknown-linux-gnu` | Tier 1 / 2 | 高/中 | M2 |
-| 安卓 | eframe/winit | `aarch64-linux-android` | Tier 2 | 中 | M5 |
-| iOS | eframe/winit | `aarch64-apple-ios` | Tier 2 | 中 | M5 |
+| **鸿蒙（手机/平板/二合一 PC）** | **Flutter-OH 3.41 fork** | `aarch64-unknown-linux-ohos` | Tier 3 | 需 spike | **M3（重点）** `〔D37〕` |
+| macOS | **Flutter 3.47+** | `aarch64-apple-darwin` / `x86_64-apple-darwin` | Tier 1 | 高 | M2 |
+| Windows | **Flutter 3.47+** | `x86_64-pc-windows-msvc` | Tier 1 | 高 | M2 |
+| Linux（含 UOS/麒麟） | **Flutter 3.47+** | `x86_64-unknown-linux-gnu` / `loongarch64-unknown-linux-gnu` | Tier 1 / 2 | 高/中 | M2 |
+| 安卓 | **Flutter 3.47+** | `aarch64-linux-android` | Tier 2 | 中 | M5 |
+| iOS | **Flutter 3.47+** | `aarch64-apple-ios` | Tier 2 | 中 | M5 |
 
-桌面壳是**第二个壳**（`〔D38〕`），存在意义是让 `presenter` 先在成熟的 winit 上稳定，再去啃鸿蒙。
+三端一致由 ADR-0025 §2.2 四条机检判据保证（命令快照/命令面板数据/三产物字节/工作区语义树）。
+手机小屏默认进入**简易编辑模式**（能力分级来自 Rust `CapabilityProfile`）。
 
 ### 22.2 鸿蒙架构
 
+> **2026-12-14 更新（ADR-0025）**：UI 层由 ArkTS+eframe-ohos 改为 **Flutter-OH 3.41 + 平台通道 + Dart 渲染**；
+> Rust 内核经 `matia-abi` 由 Dart 调用，不再经过 NAPI/eframe。下列 v1 图仅作历史参照。
+
 ```
-ArkTS 壳：窗口/生命周期/XComponent(surface)/输入法代理/文件 picker/原生菜单
-   ↕ NAPI
-Rust：matia_ohos（NAPI 模块）+ eframe-ohos 后端（OH_NativeXComponent → NativeWindow → EGL/GLES）
-   ↕
-matia-core + matia-presenter（与桌面同一份代码）
+Flutter-OH 壳：窗口/生命周期/输入法/文件 picker/原生菜单（Dart + 平台通道）
+   ↕ matia-abi v3（dart:ffi；帧纹理经平台零拷贝通道，MIG-1 先走 ui.Image 回退）
+Rust：matia-core + 五域 + matia-presenter + matia-kernel（与桌面同一份代码）
 ```
 
 不走"winit 跑在鸿蒙"，因为 winit 的 OHOS 后端是社区 PR、无官方维护；参照 `ohos_figcraft` / `ohos_designcraft` 的成熟路线。
@@ -1165,13 +1189,17 @@ matia-core + matia-presenter（与桌面同一份代码）
 
 ### 24.1 技术栈 `〔D19〕`
 
-全 Rust：`matia-core`（开源 Apache-2.0）+ `matia-presenter`（闭源）+ 多壳。egui 只当"面板系统 + GPU 三角形渲染器"，**页面文字全部来自自研 shaping 输出转 mesh**。
+> **2026-12-14 更新（取代原 D19 表述）**：UI 壳 **Flutter 单壳**（ADR-0025），内核全 Rust：
+> `matia-core`（排版/字体/shape/render，Apache-2.0）+ 五域（`matia-graphics` / `matia-image` / `matia-anim` / 插件）+ `matia-presenter`（闭源，唯一业务层）
+> + `matia-kernel` 门面 + `matia-abi` v3（C ABI，`dart:ffi` 直连）。Flutter 只做窗口/输入/显示与描述符渲染；
+> **页面文字与图形全部来自 Rust 内核**，壳层不参与排版。v1 的 egui/eframe 壳冻结归档（`c989f26`）。
+> 依赖与版本：Flutter 3.47+ / OHOS Flutter-OH 3.41 fork；细节见 `docs/dev/flutter-shell-spec.md` §1、§4。
 
 ### 24.2 依赖表
 
 | 用途 | crate | 许可 |
 |---|---|---|
-| UI 外壳 | `eframe` / `egui` | MIT/Apache-2.0 |
+| UI 外壳 | **Flutter 3.47+（Dart，BSD-3-Clause）；OHOS 用 Flutter-OH 3.41 fork（BSD-3-Clause）** | BSD-3-Clause |
 | GPU 后端 | `wgpu`（默认）/ `glow` | MIT/Apache-2.0 |
 | 字体表解析 | `ttf-parser` / `skrifa` | MIT/Apache-2.0 |
 | 公式 | `ratex` | MIT |
@@ -1403,7 +1431,7 @@ matia-core + matia-presenter（与桌面同一份代码）
 |---|---|---|---|---|---|
 | R01 | **100 人月 vs 24 个月资金** | 极高 | 致命 | 第 12 个月 M1 未过 | §26.3 裁剪方案；M2 结束即资金终点 |
 | R02 | 自研 shaping 在中文复杂场景翻车 | 中高 | 高 | 标点挤压误差 > 1% | 熔断：改用现成 shaping（铁律 2 让步） |
-| R03 | `eframe-ohos` 跑不通 | 中 | 高 | M3 第 3 个月无第一帧 | 鸿蒙降级为"只读 + 导出" |
+| R03 | **Flutter-OH 3.41 fork 跑不通**（v1 为 eframe-ohos，2026-12-14 换） | 中 | 高 | M3 第 3 个月无第一帧 | 鸿蒙降级为"只读 + 导出" |
 | R04 | Rust Tier 3 工具链不稳 | 中 | 中 | 升级 Rust 后鸿蒙构建挂 | 锁版本 + 自建 CI 镜像 |
 | R05 | 鸿蒙中文输入法体验差 | 中高 | 高 | 候选窗错位/丢键 | M1 末 2 周 IME spike；退化到 ArkTS 代输入 |
 | R06 | 软著/上架延误 | 中 | 中 | 第 9 个月未提交软著 | 第 6 个月启动 |
@@ -1449,7 +1477,7 @@ matia-core + matia-presenter（与桌面同一份代码）
 | 〔D16〕 | 砍谁 | 三个都要，接受 30 个月 | §26 |
 | 〔D17〕 | 语言范围 | 含 RTL/多语种 | §4.2 |
 | 〔D18〕 | 工期缺口 | 自己+AI 吃下 | §26.1 |
-| 〔D19〕 | 技术栈 | 全 Rust + egui/eframe | §24.1 |
+| 〔D19〕 | 技术栈 | **已改（2026-12-14）：Rust 内核 + Flutter 单壳**（ADR-0025；原"全 Rust + egui/eframe"作废） | §24.1 |
 | 〔D20〕 | 界面形态 | 多模式/多工作区/可客制化 | §13 |
 | 〔D21〕 | 验收基准 | 三份都建 | §3.3 |
 | 〔D22〕 | 开源 | 引擎 Apache-2.0 + 编辑器闭源 | §24.1 |
@@ -1467,7 +1495,7 @@ matia-core + matia-presenter（与桌面同一份代码）
 | 〔D34〕 | 色彩管理 | `lcms2` | §16.2 |
 | 〔D35〕 | 移动/桌面 | 功能 100% 一致 | §1.3 §27.2 |
 | 〔D36〕 | 响应式断点 | sm<600 / md600–840 / lg≥840 | §13.1 |
-| 〔D37〕 | 鸿蒙架构 | ArkTS+eframe-ohos→XComponent+NAPI | §22.2 |
+| 〔D37〕 | 鸿蒙架构 | **已改（2026-12-14）：Flutter-OH 3.41 + dart:ffi**（ADR-0025；原 ArkTS+eframe-ohos 作废） | §22.2 |
 | 〔D38〕 | 桌面壳定位 | 第二个壳 | §22.1 |
 | **D39** | 纸张 | 预设集（含 16开/大16开/B4/A3）+ 自定义 | §6.1 |
 | **D40** | 分栏 | V2 做双栏（含栏平衡/跟栏脚注/跨栏图） | §6.4 §7.2 |

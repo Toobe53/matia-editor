@@ -1,5 +1,11 @@
 # 桌面壳 UI 规格：主题 token + VS Code 式布局 + 命令面板
 
+> **⚠️ 2026-12-14：本文件的"egui 实现"部分仅适用于已冻结的 v1 壳（`c989f26`）。**
+> v2 的视觉与信息架构基准是 `design/matia-ui/`（7 屏可交互设计稿 + `tokens.css`）与
+> `docs/dev/design-system-v3.md`；壳实现平台是 Flutter（ADR-0025，`flutter-shell-spec.md`）。
+> 本文件继续有效的是：**五区/六区布局语义、12 个语义色 token 的命名、命令面板行为、快捷键表、
+> 无障碍与可配置原则**——这些要在 Flutter 壳里逐条对齐，作为 v2 的回归基准。
+
 > **状态**：规格 + **已实现**（T-V1：`0d24deb`/`86c783d`/`29eec43`，经 `2d01370` 进 main；
 > `cargo test -p matia-desktop` 51 passed、`--smoke-test` PASS、样张三形态 sha 不变）。
 > 上位决策：`Matia-开工决策台账.md` 的 **D-18**（参照 VS Code：简洁高效；多主题；自定义布局；

@@ -1,7 +1,8 @@
 # ADR-0003: 技术栈：全 Rust + egui，鸿蒙走 ArkTS 壳 / Rust + egui, HarmonyOS via ArkTS Shell
 
 - **日期 / Date**：2026-12-11
-- **状态 / Status**：已接受（Accepted）
+- **状态 / Status**：**已取代（Superseded）by ADR-0025**（2026-12-14：UI 壳改 Flutter 单壳；内核仍全 Rust）。
+  本文保留作历史记录：其中"内核自研 + 浮点定点纪律 + egui 只当面板与三角形渲染器"的论证仍解释 v1 的选择。
 - **关联 / Related**：开发文档 §1〔ED01〕〔ED03〕；PRD §22
 
 ## 1. 背景 / Context

@@ -6,22 +6,31 @@
 
 每个新任务开工前读 `docs/dev/ai-velocity-guide.md`：**worker 只跑 `make fast`，全门由 integrator 每批跑一次；任务卡五要素；共享文档单写者；质量红线不降。**
 
+> **2026-12-14 技术栈转向（第二批，已拍板）**：**抛弃 egui，UI 全套 Flutter（ADR-0025）；内核服务化五域（ADR-0026）；插件能力模型（ADR-0027）。**
+> 这是**目标架构**，今天还没实装：`crates/` 里没有 `matia-graphics` / `matia-image` / `matia-anim` / `matia-kernel`，
+> Flutter 壳一行没写，`matia-ffi` 仍是 14 个函数。开工前先读 `docs/dev/flutter-shell-spec.md` 与
+> `docs/dev/kernel-architecture.md`；写法与迁移顺序见 `docs/dev/work-split.md` §2.10–§2.12。
+> v1 的 egui 壳（`crates/matia-desktop`）**冻结在 `c989f26`**：不再加功能，只允许修阻塞迁移的 bug。
+
 
 ## 你是谁、在什么项目里
 
-Matia：一个自研排版引擎的中文文档编辑器（Rust + egui + 鸿蒙）。
+Matia：**内核自研、插件为灵魂**的中文文档编辑器——一份 `.mta` 同时产出 PDF 文稿、演示文档（动效）、交互文件。
+技术栈：Rust 内核（`matia-core` + 五域）+ **Flutter 单壳**（macOS/Windows/Linux/Android/iOS/OHOS 一套 Dart），
+经 `matia-abi` v3 C ABI + `dart:ffi` 直连。UI 壳迁移中（MIG-0…MIG-5），v1 egui 壳冻结。
 
-## 地基（2026-12-12 转向后，先看这张表再动手）
+## 地基（2026-12-14 转向后，先看这张表再动手）
 
 | 层 | 谁来做 | 依据 | 现状 |
 |---|---|---|---|
-| **图像引擎**：栅格化 / 排版几何（KP 断行、分页、禁则、网格、两端对齐） | **自研**（不变） | ADR-0001（核心主张未变） | 已有代码 |
+| **UI 壳** | **Flutter 单壳**（一套 Dart，三端一致；手机小屏默认简易编辑模式） | **ADR-0025** + `docs/dev/flutter-shell-spec.md` | **未实装**：今天只有 v1 egui 壳（冻结，`c989f26`）；Flutter 版本 MIG-0 起 |
+| **功能层** | 只写在 presenter（Rust），壳层零业务 | ADR-0006 + ADR-0025 | 已有（commands/undo/edit/plugin 端口），迁移中不改语言 |
+| **内核**：排版 / 矢量 / 图像 / 动画 / 插件 五域 + 共享底座 | **自研**（图像引擎核心主张不变；文字 shaping 用 HarfBuzz） | **ADR-0026** + `docs/dev/kernel-architecture.md` | **只有 layout 域完整**；graphics/image/anim 域与 `matia-kernel` 门面**尚未建**；image 仅 PNG 解码 + `PageItem::Image`；anim 无代码 |
 | **文字整形 shaping**（GSUB/GPOS/kerning/连字/附标/竖排变体/变体选择） | **HarfBuzz**（不再自研） | **ADR-0018** | **已接入**（T-20/21/22/25 完成；T-23 簇禁则、T-24 缓存待做） |
-| **插件引擎**（Python 先行，C# 第二阶段） | **新子系统，项目最核心的差异化能力** | **ADR-0019** + **ADR-0021 §6**（运行时按平台分档：桌面 CPython / 鸿蒙 pure-Python-on-wasm） | **骨架 + 命令表 + 撤销分桶 + 文档 API 端口 + 宿主计算 + UI 描述符/加载/安装 + 桌面主题渲染已落地（T-063…T-068 + 加载/安装/渲染阶段，Mock/端口层）；真实 CPython/wasmi 未接（S-20）** |
-| **功能层** | 只写在 presenter | ADR-0006 | 已有（546 行） |
+| **插件引擎**（Python 先行，C# 第二阶段） | **项目灵魂，最核心差异化**：调用引擎五域全部能力 + 定义行业工作区 | **ADR-0019/0021/0022/0027** + `docs/dev/plugin-capability-model.md` | **骨架 + 命令表 + 撤销分桶 + 文档 API 端口 + 宿主计算 + UI 描述符/加载/安装 + 桌面主题渲染已落地（Mock/端口层）；真实 CPython/wasmi 未接（S-20）；五域能力 API 未扩** |
 | **长度** | 一律定点整数 `Length(i32)`，1/1000pt | ADR-0002（不变） | 已有 |
 
-**新原则一句话**：**能用成熟开源方案的地方都用，但都要针对本项目改造；只有图像引擎自研。**
+**新原则一句话**：**能用成熟开源方案的地方都用，但都要针对本项目改造；只有图像引擎与内核排版自研；UI 壳不是竞争力，用 Flutter。**
 
 > **口径纪律（最容易犯的错）**：**"已决定" ≠ "已支持"。**
 > `grep -rn 'harfrust' crates/ --include=*.rs` 今天**有命中**（`shape/` 已接入，T-20/21/22/25 已完成），
@@ -36,6 +45,11 @@ Matia：一个自研排版引擎的中文文档编辑器（Rust + egui + 鸿蒙�
 > 而且**不许做数据加工**——整篇文档的 json 往返在 wasmi 上是桌面的 **3621 倍**（2000 节点 6.4 ms → 23 139 ms）。
 > 只许写"鸿蒙上插件跑纯 Python 包 + 规则级，数据加工留给宿主（`matia.compute`）或改走声明式（Tier C）"。
 > 细则：`docs/dev/plugin-spec.md` §3.15 与 §3.12 的 27 行 Tier B 表。
+>
+> **2026-12-14 新口径（第二批转向）**：**不许写"已支持 Flutter / 三端一致 / 插件可调用引擎全部能力 / 图形域已支持"。**
+> 自证命令：`ls crates | grep -E 'graphics|image|anim|kernel'`（今天为空）、`grep -rn 'dart:ffi\|flutter' crates/`（今天为 0）、
+> `grep -c no_mangle crates/matia-ffi/src/lib.rs`（今天 14）。只许写"已决定 Flutter 单壳（ADR-0025），实装见 MIG-0…MIG-5"/
+> "内核五域目标架构见 ADR-0026，graphics/image/anim 尚未建"。
 
 ## 四条硬禁令（违反即失败）
 
@@ -89,6 +103,14 @@ let adv = Length::from_milli((pos.x_advance as f32 / 64.0 * 1000.0).round() as i
 - 违反表现：`matia-plugin` 暴露 `fn tree(&self) -> &Tree`、插件侧出现 `*mut Node`、
   在 Python 里 `doc._raw` 之类。检查方式见 `docs/dev/standards/01-api.md` §2.1（尚未机械化，靠评审）。
 
+### v2 新增纪律（2026-12-14，与四条禁令同级）
+
+| # | 禁令 | 为什么 | 检查 |
+|---|---|---|---|
+| **H5** | **Dart 侧不许写业务逻辑**（文档判断、排版计算、编号、撤销合并、插件权限判定） | 三端一致 + 测试体系都靠"业务只在 Rust" | review + `flutter/` 下禁止出现文档/排版算法关键词；功能只准调 ABI 命令 |
+| **H6** | **壳层只许经 `matia-kernel` / `matia-abi` 访问内核**，不许直连 `matia_core::layout` 等内部 crate | ABI 是唯一稳定面，否则 CLI/测试/壳三套路径 | `flutter/` 只依赖生成的 `matia_ffi.dart`；Rust 壳层 crate 依赖白名单 |
+| **H7** | **工作区/插件描述符不许执行代码**：JSON 只按 12 种面板白名单渲染，不执行描述符里的代码/URL | 安全边界（插件不可注入可执行 UI） | `workspace.json` schema 校验 + 渲染器只认白名单 kind |
+
 ## HarfBuzz 接入：6 项改造（ADR-0018 的清单落到文件与函数）
 
 明细见 `docs/dev/engine-capability-spec.md` §3.3（含签名与验收判据）。这里只给**索引**：
@@ -124,6 +146,9 @@ python3 tools/check-standards.py      # G2c：改文档/ADR/规范族后必跑�
 cargo test --workspace
 bash tools/check-verify-list.sh
 bash scripts/sample.sh          # 出样张，肉眼确认版面没坏
+# Flutter 壳（MIG-1 起，未实装前不适用）：
+make fast-flutter               # dart analyze + flutter test（worker 用）
+make land-flutter               # 收口：gate + golden + 像素对照（integrator 用）
 ```
 
 ## 五个必答（写在 PR 描述里）
@@ -133,8 +158,12 @@ bash scripts/sample.sh          # 出样张，肉眼确认版面没坏
 ## 文档地图
 
 `Matia-产品需求文档-v2.0.md`（做什么）· `Matia-产品开发文档-v1.1.md`（怎么建）
-`docs/adr/`（为什么，**0018/0019 是本次转向的原始决策**）· `docs/dev/`（坐标/双版式/输出契约等专题）·
-`docs/dev/engine-capability-spec.md`（能力边界 + HarfBuzz 6 项改造 + 插件接口）· `docs/verify/`（不变量清单）
+`docs/adr/`（为什么，**0018/0019 是 2026-12-12 转向；0025/0026/0027 是 2026-12-14 转向**）·
+**`docs/dev/flutter-shell-spec.md`（Flutter 单壳 + ABI v3 + 迁移 MIG-0…MIG-5）** ·
+**`docs/dev/kernel-architecture.md`（内核五域 + Scene + 迁移 K0…K5）** ·
+**`docs/dev/plugin-capability-model.md`（插件能力矩阵 + 工作区描述符）** ·
+`docs/dev/design-system-v3.md` + `design/matia-ui/`（v2 UI 设计基准）·
+`docs/dev/engine-capability-spec.md`（能力边界）· `docs/verify/`（不变量清单）· `docs/dev/work-split.md`（任务队列 §2.10–§2.12）
 
 ## 禁止
 

@@ -1,5 +1,10 @@
 # 桌面壳 v0（T-024）：架构决策与实测
 
+> **⚠️ 2026-12-14：本文件描述的 egui 桌面壳已冻结（`c989f26`），不再作为目标架构。**
+> v2 的 UI 壳是 Flutter 单壳（ADR-0025），规格见 `docs/dev/flutter-shell-spec.md`。
+> 本文件保留的价值：v1 壳的**行为基准**（打开→看排版→导出 PDF、五区布局、命令面板、无头截图与 smoke 装置），
+> 以及"内核 → 壳"的数据流实测（整页光栅 13.8 ms、三产物同源、壳与 CLI 导出逐字节相同），这些是迁移的验收对照。
+
 > 版本：2026-12-12　状态：**v0 可运行**（打开 → 看排版 → 导出 PDF）
 > 代码：`crates/matia-desktop/`（新 crate，约 2.0k 行含测试）
 > 依据：`docs/dev/product-boundary.md` §2（GUI 规格）、`docs/dev/engine-capability-spec.md` §6（接口契约）

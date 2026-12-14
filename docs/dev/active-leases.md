@@ -60,6 +60,15 @@
 | s1-props | `crates/matia-core/src/doc/mod.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s1-props | `crates/matia-core/src/layout.rs` | 2026-12-13T00:30+08:00 | — | D-11 | **done**（91d56a1） |
 | s2-notdef | `crates/matia-core/src/line/mod.rs` | 2026-12-13T00:30+08:00 | 2026-12-13T02:00+08:00 | D-13 | done |
+| docpivot | `docs/adr/{0025,0026,0027}*.md` · `docs/dev/{flutter-shell-spec,kernel-architecture,plugin-capability-model,design-system-v3}.md` · `AGENTS.md` · PRD/PDD · ADR-0003/0006 状态 · `work-split.md` · 决策台账 · `progress/待你拍板-*` | 2026-12-14T11:00+08:00 | — | 第二批转向文档 | **done（工作树，待本批提交）** |
+| k0 | `crates/matia-kernel/**`（新，含 `lib.rs` 门面/`scene.rs`/`session.rs`/`frame.rs`） | 2026-12-14T11:50+08:00 | — | K0（见 work-split §2.11） | **reserved（下一批开工）** |
+| mig0 | `crates/matia-abi/**`（新）· `abi/v3/functions.txt`（新）· `flutter/**`（新）· 绑定生成脚本（新） | 2026-12-14T11:50+08:00 | — | MIG-0（见 work-split §2.10） | **reserved（下一批开工，可与 K0 并行）** |
+
+> **2026-12-14 第二批转向新增的 W-EX 面**（迁移期先登记再动；新 crate 之间互不冲突，但门面单写者）：
+> `crates/matia-kernel/src/lib.rs`（门面唯一写者）、`abi/v3/functions.txt`（ABI 单一真源）、
+> `flutter/lib/ffi/matia_ffi.dart`（**生成物，禁止手改**）、`docs/dev/{kernel-architecture,flutter-shell-spec,plugin-capability-model}.md`（单写者）。
+> 新 crate `matia-graphics` / `matia-image` / `matia-anim` 各自独立、互不重叠；K1–K3 并行时按 crate 分租约。
+
 
 ## 14 个 W-EX 文件（同一时间只许一个 worker）
 
