@@ -16,32 +16,43 @@
 
 权限名沿用 `crates/matia-plugin/src/permission.rs`（7 个既有），**扩展**如下（新权限需在 manifest 声明、安装时授权）：
 
-| 域 | 能力（插件 API） | 方法数 | 权限 | Tier A | Tier B | Tier C |
-|---|---|---|---|---|---|---|
-| **doc** | `get_node/walk/children/get_text/get_props/set_props/set_text/insert/remove/move/selection/transaction` | 12 | `doc.read`/`doc.write` | ✅ | ✅（≤128 节点/钩子） | ❌ |
-| **layout** | `page_count/page_geom/block_geom/line_geom/outline/notes/diagnostics/request_relayout` | 8 | `layout.read`（新） | ✅ | ✅（只读） | ❌ |
-| **graphics** | `figure_create/figure_update/path_build/path_transform/measure/snap_query/export_svg/export_tikz` | 8 | `graphics.write`（新） | ✅ | ⚠️ 只读 + 声明式（Tier C 描述符） | 声明式 |
-| **image** | `decode/metadata/thumbnail/crop/mask/resize/icc_convert` | 7 | `image.read`/`image.write`（新） | ✅ | ⚠️ 元数据/缩略图 | ❌ |
-| **anim** | `timeline_create/track_add/keyframe_add/easing_set/trigger_set/sample/export_mdeck` | 7 | `anim.write`（新） | ✅ | ❌（鸿蒙只播放） | 声明式 |
-| **export** | `export(fmt, opts)`、`read_layout_view`、`write_file`（自定义格式自己写） | 3 | `export.*`/`fs.write` | ✅ | ⚠️ 仅内置格式 | ❌ |
-| **compute** | `sum/mean/median/std/matrix/mul/unit_convert/round/decimal` | 9 | 无（宿主沙箱） | ✅ | ✅（宿主算，替代 numpy） | ❌ |
-| **ui** | `command_register/menu_register/toolbar_register/panel_register/status_register/theme_set/workspace_register` | 7 | `ui.menu`/`ui.workspace`（新） | ✅ | ✅（声明式） | ✅（JSON） |
-| **system** | `fs_read/fs_write/fs_list/net_get/exec`（受权限） | 5 | `fs.*`/`net`/`exec` | ✅ | ⚠️ 网络可选、exec 禁止 | ❌ |
+> **2026-12-14 D-23.6 修订**：插件**全平台能力对等**。下表不再按平台分列能力；运行时实现（Tier A/B/C）
+> 只影响**性能**与**系统策略**，不影响能力可用性（详见 §3）。
 
-**计数**：插件 API 合计约 **61 个方法**（Tier A），Tier B 可用约 40 个（只读/规则/声明式），Tier C 全部为 JSON。
+| 域 | 能力（插件 API） | 方法数 | 权限 | 全平台 |
+|---|---|---|---|---|
+| **doc** | `get_node/walk/children/get_text/get_props/set_props/set_text/insert/remove/move/selection/transaction` | 12 | `doc.read`/`doc.write` | ✅ |
+| **layout** | `page_count/page_geom/block_geom/line_geom/outline/notes/diagnostics/request_relayout` | 8 | `layout.read` | ✅ |
+| **graphics** | `figure_create/figure_update/path_build/path_transform/measure/snap_query/export_svg/export_tikz/asset_define/constraint_check` | 10 | `graphics.write` | ✅（素材约束由宿主校验） |
+| **image** | `decode/metadata/thumbnail/crop/mask/resize/icc_convert/adjust/filter` | 9 | `image.read`/`image.write` | ✅ |
+| **anim** | `timeline_create/track_add/keyframe_add/easing_set/trigger_set/sample/export_mdeck` | 7 | `anim.write` | ✅ |
+| **export** | `export(fmt, opts)`、`read_layout_view`、`write_file`（自定义格式自己写） | 3 | `export.*`/`fs.write` | ✅（内置格式由内核；插件格式自己写文件） |
+| **compute** | `sum/mean/median/std/matrix/mul/unit_convert/round/decimal` | 9 | 无（宿主沙箱） | ✅ |
+| **ui** | `command_register/menu_register/toolbar_register/panel_register/status_register/theme_set/workspace_register` | 7 | `ui.menu`/`ui.workspace` | ✅（声明式） |
+| **system** | `fs_read/fs_write/fs_list/net_get/exec`（受权限与平台策略） | 5 | `fs.*`/`net`/`exec` | ⚠️ 受系统策略（移动端 `exec` 默认禁；能力不阉割，但需声明并由宿主解释） |
+
+**计数**：五域 + export + compute + ui 合计 **65 个方法**；system 另 5 个受平台策略约束。
+**全平台同一能力面**：桌面、移动、鸿蒙都暴露这 65 个方法，只允许性能差异，不允许出现"桌面专用"能力。
 **红线**：H4 不碰文档内存；一次调用 = 一个事务 = 一个 `Patch`；插件不许注册内置 `Exporter`；
 三产物（PDF/SVG/HTML）不受插件影响；Tier B 不许把整篇文档搬进 Python（≤128 节点/钩子，超 `MT-7034`）。
 
-## 3. 三档运行时（继承 ADR-0021，扩能力面）
+## 3. 三档运行时（D-23.6 修订：能力对等，性能分级）
 
-| 档 | 运行时 | 能力面 | 交付物 | 跨端一致性 |
+> **用户裁决（2026-12-14，Q6）**：插件**全平台支持（含移动端）**，**必须有调用 Matia 内核所有功能的能力**。
+> 因此三档只决定"用什么运行时跑"，**不决定插件能调多少能力**：三档都暴露同样的 65 个方法。
+
+| 档 | 运行时 | 能力面 | 典型性能 | 交付物 |
 |---|---|---|---|---|
-| **Tier A** | 桌面 CPython（pyo3，S-20）worker 进程；可用 numpy 等第三方库 | 全 61 方法 | Python 包 `plugin.toml` + `__init__.py` | 桌面三平台一致 |
-| **Tier B** | 鸿蒙 wasmi（pure-Python） | 规则级：doc 读写 + layout 只读 + compute + 声明式 UI；图形/图像/动画只读或禁止 | Python 纯包 + 声明 | 与 Tier A 结果一致的部分必须逐字节一致；不足处声明 `requires_tier_a` 并显式降级 |
-| **Tier C** | 无代码（宿主执行） | 声明式：命令别名/菜单/面板/工作区/主题/导出模板 | JSON（`workspace.json` + 规则） | 全平台一致 |
+| **Tier A** | 桌面 CPython（pyo3，S-20）worker 进程；可装 C 扩展/numpy 等 | **全 65 方法**（含图形/图像/动画编辑） | 原生；钩子预算 200 ms | Python 包 `plugin.toml` + `__init__.py` |
+| **Tier B** | 移动/鸿蒙 wasmi（pure-Python-on-wasm） | **全 65 方法**；图形/图像/动画等重活**宿主 RPC 代理执行**，wasm 侧只做规则与调度 | 单次钩子预算 2000 ms；无 C 扩展 | Python 纯包 + 声明 |
+| **Tier C** | 无代码（宿主执行） | 声明式：命令别名/菜单/面板/工作区/主题/导出模板/素材库/动画转换模板 | 全平台一致；无运行时代码 | JSON（`workspace.json` + 规则） |
 
-判定：manifest `[plugin] tier = "a" | "b" | "c"`；宿主按平台实际能力选最高可用档，**不足时必须提示**：
-"此插件需要桌面版完整能力（Tier A），当前鸿蒙版仅支持规则级"。
+**判定与提示口径**：
+- manifest `[plugin] tier = "a" | "b" | "c"` 只声明最低运行时要求；宿主按平台选**可用且最高**的档；
+- **允许**出现"桌面用 Tier A、移动用 Tier B"的同一插件，**不允许**出现"移动端少一半能力"；
+- 若某方法在 Tier B 由宿主代理，行为与 Tier A **必须逐字节一致**（同一 Rust 实现），只有耗时不同；
+- 旧字段 `requires_tier_a` **废弃**（保留解析但忽略并告警），旧"Tier B 能力子集表"（`docs/dev/plugin-spec.md` §3.15）
+  已被本节取代，实施时删除或标注。
 
 ## 4. 工作区描述符（插件定义行业工作区）
 
@@ -138,8 +149,60 @@ golden 测试按"结构快照"比对，不比对设备像素密度。
 | 预算 | 超时/超节点/超内存 → 中止 + 回滚 + 提示 |
 | 性能 | 编号 200 题 ≤1 s（桌面）/≤5 s（鸿蒙）；不得拖慢排版 >10% |
 
-## 8. 待拍板
+## 8. Q6/Q7/Q9 已拍板（2026-12-14 D-23）
 
-- Q6 插件能力深度（是否给 Tier B 开放 graphics 只读/anim 播放）
-- Q7 工作区描述符范围（12 面板是否够；`webview` 是否进 v2）
-- Q9 插件 SDK 形态（Python 优先 + JSON 声明式；C# 何时做）
+| # | 最终口径 |
+|---|---|
+| Q6 | 插件**全平台能力对等（65 方法）**，含移动/鸿蒙；取消能力阉割与 `requires_tier_a`；重活由宿主 RPC 代理，S-20 仍是唯一真实运行时前置 |
+| Q7 | 工作区**12 面板白名单拼积木**，不执行描述符中的代码/URL（H7）；`webview` 仍按 M3 评估，v2 不启用 |
+| Q9 | 测试四层 + 迁移期双基准；插件 SDK 维持 Python 优先 + JSON 声明式，C# 留到第二阶段 |
+
+## 9. 素材库与素材属性（D-23.4，规范见 `docs/dev/asset-library-spec.md`）
+
+> 用户原话（m02424）：「插件可以定义素材库，给不同的素材定义属性（比如定义了一个烧杯，设定烧杯图像里只能装
+> 液体，符合一些实验属性，不能穿模（排版错误））」。
+
+**三件事**：
+
+1. **素材库**：插件用 `asset_library.json`（`matia.asset-library/1`）声明一组可复用素材——参数化图形实例、
+   图片、组合体；素材可带 slots（可替换文本/图片位）与默认样式。
+2. **素材属性**：每个素材带 typed attributes（如 `capacity=250ml`、`material=glass`、`subject=chemistry`），
+   属性对排版可见（题注/图注/校验/筛选都能用），不是插件私有备注。
+3. **约束**：插件声明约束，**宿主在放置/排版/保存前校验**（插件代码不参与校验路径）：
+   - `inside(slot, [深色液体])`——烧杯只能装液体；
+   - `not_overlap(self, others)`——两个烧杯不能叠放穿模；
+   - `capacity(slot) ≥ volume(holder)`——液体体积不超过容器容量；
+   - `coupled(a, b, min_gap)`——装置与支架的距离约束；
+   - `limits(attr, min, max)`——通用数值范围。
+
+**违规表现**：不是崩溃也不是静默修正，而是**排版错误**（`MT-8601` 穿模/`MT-8602` 容量超限/`MT-8603` 属性缺失/
+`MT-8604` 素材版本不匹配……），带节点 id、几何、冲突对象与修复建议，进入诊断面板（见 06-settings 同款诊断区）。
+
+**插件 API**：`graphics.asset_define(library_json)`、`graphics.constraint_check(node)`；素材库面板由
+`ui.panel_register` 用 12 面板白名单里的 `list` + `table` + `preview` 组合。
+
+**验收**：素材库加载/哈希校验；六种约束各有正反测试；穿模诊断可定位可修；确定性（同输入同诊断）。
+**非目标**：物理仿真、自由手绘素材、插件执行任意校验代码。
+
+## 10. 动画元数据与插件转换（D-23.5，规范见 `docs/dev/mta-animation-spec.md`）
+
+> 用户原话（m02424）：「导出的是元数据，软件默认是浏览器播放包，通过插件可以转成各种动画文件（mta 需要一个
+> 类似于 flash 那样的动画规范，由于内核开源，任何人都可以开发 mta 动画播放与交互器）」。
+
+**内核职责**：
+- `.mta` 内保存完整时间轴/关键帧/触发器（ADR-0015 已定：动画 = 布局在时间上的采样，PDF 忽略）；
+- 发布时导出**元数据** `anim.json`（`matia.anim/1`）+ 默认 `.mdeck` 浏览器播放包（player.html 消费元数据）；
+- `anim.sample(t)` 供预览/试验；`anim.export_mdeck` 打包；**内核不把动画烘成视频/GIF**。
+
+**插件职责（运行期导出，不进内核 ExporterId）**：
+- 读 `anim.json`，用 `fs.write` 写 Lottie/AE 脚本/MP4 等外部格式（格式由插件负责正确性）；
+- 插件可在发布面板注册"转换目标"命令（`export` 权限 + `ui.command_register`）；
+- 插件不得改写宿主导出的元数据内容（只读 `anim.sample`/`read_layout_view`）。
+
+**开放生态**：规范公开且版本化，第三方可实现播放器/交互器；官方提供参考播放器（`web/player`）与一致性测试集。
+**验收**：元数据 schema 往返哈希稳定；参考播放器在 t 时刻输出与 `anim.sample(t)` 一致；第三方按规范实现能过测试集。
+
+## 11. 修订记录
+
+- **2026-12-14（D-23.2/.3/.4/.5/.6）**：能力面 61→**65**（image.adjust/filter、graphics.asset_define/constraint_check）；
+  三档改"能力对等、性能分级"；新增素材库/属性/约束（§9）与动画元数据/插件转换（§10）；小屏改为只读预览（见 flutter-shell-spec）。

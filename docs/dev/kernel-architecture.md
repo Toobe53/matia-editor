@@ -73,34 +73,46 @@
 - **不做**：自由贝塞尔手绘（M5）、位图滤镜、图层蒙版、3D。
 - **验收**：参数化图形 → PDF/SVG 与参考图逐像素（ADR-0020）；路径导出 vs 参考 SVG 结构等价；
   吸附测试（网格/对象/交点/角度）；性能：200 图元场景合成 ≤8 ms/帧（1080p）。
+- **素材库与约束（D-23.4 新增）**：插件可声明 `asset_library.json`（素材 + 属性 + 约束），宿主在放置/排版时
+  校验（`inside`/`not_overlap`/`capacity`/`coupled`/`limits`），违规产出 `MT-86xx` 排版错误（可定位可修）；
+  规范见 `docs/dev/asset-library-spec.md`；校验必须确定性、可测试，不能由插件代码旁路。
 
 ### 2.3 image（图像域，新）
 
-- **职责**：解码（PNG/JPEG/WebP，纯 Rust 优先）、缩放（Lanczos3/双线性）、ICC→sRGB、裁剪、矩形/圆/路径蒙版、
-  alpha/SMask、DPI、缩略图、资源缓存。
+- **职责（D-23.3 升级为完善引擎）**：解码（PNG/JPEG/WebP，纯 Rust 优先）、缩放（Lanczos3/双线性）、ICC→sRGB、
+  裁剪、矩形/圆/路径蒙版、alpha/SMask、DPI、缩略图、资源缓存；**亮度/对比度/饱和度等调整、滤镜算子
+  （模糊/锐化/边缘/灰度等）、批处理**；默认 UI 只暴露"插图处理"（放置/尺寸/裁剪/分辨率/印刷检查），
+  专业面板由插件用 `image.adjust`/`image.filter` 等能力扩展。
 - **数据模型**：`ImageResource { id, pixels, format, dpi, color_space }`；`SceneImage { res, src_rect, dst_rect, mask, opacity }`。
 - **PDF 输出**：alpha 图必须写 SMask（当前缺口 R-30）；SVG 用 `<image>` + `<clipPath>`/`<mask>`；HTML 内联 data URI 或资源目录。
-- **不做**：滤镜、特效、非破坏调整层（PRD §15.4）。
+- **不做**：RAW 解码、AI 抠图、专业调色工作流、非破坏调整层/图层合成（v3 再议）。
 - **验收**：解码失败报 `MT-4001` 不静默降级；ICC 转换色差 ΔE≤2（测试图）；4K 解码 ≤50 ms；缓存命中 ≥95%（重复引用）。
 
 ### 2.4 anim（动画域，新）
 
-- **职责**：时间轴（多轨道）、关键帧（属性/图层/转场）、缓动（ease-out 等固定集合）、触发器（进入/点击/计时）、
-  采样器 `sample(t) -> SceneDelta`、`.mdeck` 打包（source.json / layout.bin / timeline.json / interactions.json / fonts / player.html）。
+- **职责（D-23.5 升级为 Flash 式完备引擎）**：多页、多轨道、关键帧（属性/图层/转场）、**完整缓动集合
+  （incl. cubic-bezier）**、**运动路径、蒙版、符号嵌套（Flash 式 symbol）**、触发器（进入/点击/计时/交互）、
+  采样器 `sample(t) -> SceneDelta`、`.mdeck` 打包（source.json / layout.bin / timeline.json / interactions.json /
+  fonts / player.html）；**元数据导出 `anim.json`**（发布物是元数据，默认浏览器播放包）。
 - **模型**：动画 = **布局采样**（ADR-0015）：每个关键帧在时间轴上是 `LayoutResult` 的一个采样点；
   属性动画作用于 `Scene` 图元（位置/透明度/缩放/裁剪），不改排版几何。
 - **播放**：桌面/移动预览由内核采样、Flutter 渲染；发布走 `player.html`（HTML/CSS/JS，ADR-0016 单向包）。
-- **不做**：脚本动画（`onFrame` 执行任意代码）、3D、视频合成。
+- **不做**：任意脚本逐帧动画（`onFrame` 执行任意代码；安全与确定性）、3D、视频合成；
+  插件可把元数据转成 Lottie/AE/视频等外部格式（插件运行期导出，不进内核 `Exporter`）。
+- **开放规范（D-23.5）**：`.mta` 动画/交互规范公开、版本化，面向第三方播放器/交互器实现；
+  见 `docs/dev/mta-animation-spec.md`（播放器契约、格式、扩展、兼容性）。
 - **验收**：`sample(t)` 确定性（同 t 同输出）；预览 ≥60 fps；`.mdeck` 往返校验哈希；发布包只读校验（不可编辑）。
 
 ### 2.5 plugin host（插件域，扩展现有）
 
 - **职责**：worker 进程管理（Tier A）/wasm 沙箱（Tier B）/声明式（Tier C）、RPC 帧、权限、预算、事务、
   命令/面板/工作区描述符注册、插件生命周期、日志。
+- **全平台能力对等（D-23.6）**：三档运行时都暴露**同一套 65 个能力方法**（含移动端/鸿蒙）；
+  图形/图像/动画等重活由宿主代理执行；差异只在性能与第三方库，**不允许能力阉割**或 `requires_tier_a` 降级。
 - **接口**：`plugin::Host { install/enable/disable/list/invoke/command_list/workspace_descriptor/events }`；
   插件能力 API 由 `plugin-capability-model.md` 定义（与五域一一映射）。
 - **红线**：H4（不碰文档内存）、一次调用 = 一个事务 = 一个 Patch、命令命名空间 `plugin.<id>.<name>`、
-  不许注册内置 Exporter、Tier B 节点预算（128）/时间预算（2000 ms）。
+  不许注册内置 Exporter、Tier B 节点预算（128，默认值可显式放宽）/时间预算（2000 ms，默认值）。
 - **验收**：示例插件（编号/参考文献/题库）三端跑通；崩溃回滚测试；权限拒绝测试；超时杀进程测试。
 
 ## 3. 场景图（Scene）
@@ -204,17 +216,24 @@ matia-cli        CLI（改走 kernel）
 ### 8.2 迁移顺序（K 队列，见 work-split §2.11）
 
 1. **K0 门面**：建 `matia-kernel`，把 open/layout/frame/export 包进去；FFI 转调；旧测试全绿（行为零变化）。
-2. **K1 graphics**：`matia-graphics` + `PageItem::Vector` + 三格式导出 + 参数化图库（12 类）。
-3. **K2 image**：扩解码/缩放/ICC/裁剪/蒙版/SMask/缓存。
-4. **K3 anim**：时间轴/采样/`.mdeck` 打包 + 播放器样例。
+2. **K1 graphics**：`matia-graphics` + `PageItem::Vector` + 三格式导出 + 参数化图库（12 类）；
+   **K1-A 素材库与约束**（`asset_library.json` schema + 校验器 + `MT-86xx` 诊断，规范见 `asset-library-spec.md`）。
+3. **K2 image**：扩解码/缩放/ICC/裁剪/蒙版/SMask/缓存 + **调整/滤镜/批处理/色彩管理**（完善引擎，默认 UI 只给插图处理）。
+4. **K3 anim**：时间轴/采样/`.mdeck` 打包 + 播放器样例 + **完整动画引擎（运动路径/蒙版/符号嵌套/完整缓动/`anim.json` 元数据）**，
+   规范见 `mta-animation-spec.md`。
 5. **K4 plugin host**：worker/RPC/三档/工作区描述符（与 MIG-4 并行）。
 6. **K5 收口**：Scene 统一、缓存/性能、像素对照、文档与不变量更新。
 
 **顺序理由**：K0 不改变任何行为，先把"谁调谁"理顺；K1/K2 是图像工作区的前置；K3 依赖 K1/K2；
 K4 依赖五域接口稳定；K5 是质量收口。
 
-## 9. 待拍板细节
+## 9. Q3/Q4/Q5/Q6/Q8/Q10 已拍板（2026-12-14 D-23）
 
-见 `progress/待你拍板-内核与换壳设计细节.md`：
-Q3 图像处理边界、Q4 矢量范围、Q5 动画范围、Q6 插件能力深度、Q8 迁移节奏、Q10 鸿蒙优先级。
-默认值已写进本文与三篇 ADR；老板改哪条，就改对应小节并更新 work-split。
+| # | 最终口径（详见决策台账 D-23） |
+|---|---|
+| Q3 | 图像引擎完善（调整/滤镜/批处理/色彩管理）；默认 UI 只给"插图处理"，专业功能插件扩展 |
+| Q4 | 默认基础矢量；插件定义素材库/属性/约束，宿主校验穿模 → `MT-86xx`（`asset-library-spec.md`） |
+| Q5 | 动画引擎功能完备（Flash 式、与矢量结合）；导出元数据（`anim.json`）；默认浏览器播放包；规范公开（`mta-animation-spec.md`） |
+| Q6 | 插件全平台能力对等（65 方法），重活宿主代理；取消能力阉割 |
+| Q8 | 先桌面 → 移动 → 鸿蒙；架构按三端设计 |
+| Q10 | 鸿蒙最后做；无第一帧则降级只读+预览发布 |

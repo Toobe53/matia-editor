@@ -49,8 +49,11 @@ v1（HEAD `c989f26`）的桌面壳是 egui/eframe 实现的（16,337 行 Rust）
    - 同一 `.mta` 输入 → 同一 `LayoutResult` → 三产物字节一致（跨平台，CI 对比）；
    - 同一份 UI 描述符（插件工作区）在三端渲染出同一语义布局（密度可差，结构不差）。
    差异**只允许**：窗口/输入方式/屏幕密度/平台权限。
-5. **手机小屏默认简易编辑模式**（<600dp）：能力集合由 presenter 的"能力分级"给出，Dart 只按分级渲染；
-   完整编辑需平板/桌面，或用户显式进入"高级模式"（有风险提示）。功能矩阵见 `docs/dev/flutter-shell-spec.md` §2.3。
+5. **小屏（<600dp）默认只读预览**（D-23.2 最终口径，2026-12-14 用户拍板）：
+   手机只提供阅读、翻页、缩放、演示播放、导出物预览；**不可编辑、不可安装插件、不提供手机"高级模式"**。
+   完整工作只在 ≥600dp 的大屏（平板、折叠屏展开、桌面）进行。能力集合由 presenter 的
+   `CapabilityProfile` 给出（`Preview` / `Full` 两档，按断点与可用空间选择），Dart 只按 profile 渲染，
+   Dart 侧不得自行判断设备类型。功能矩阵见 `docs/dev/flutter-shell-spec.md` §2.3。
 6. **性能目标与调优**按 `docs/dev/flutter-shell-spec.md` §9–§10 执行；图形性能按 §10 的 GPU/缓存策略执行。
 7. **测试体系重建**：Rust 内核门禁保留；Flutter 侧新建 widget/golden/integration/性能四层门禁；
    egui 壳相关测试归档（不再作为合入门禁）。细节见 `flutter-shell-spec.md` §11。
@@ -99,3 +102,16 @@ v1（HEAD `c989f26`）的桌面壳是 egui/eframe 实现的（16,337 行 Rust）
 2. 鸿蒙 Flutter-OH 在 MIG-2 结束后仍无第一帧，且"只读 + 导出"的降级也不可接受；
 3. 三端一致四条机检判据在迁移完成后仍持续不达标（说明"业务只在 Rust"的边界被破坏）；
 4. Flutter 许可或分发政策变化（BSD-3 之外的附加限制、应用商店拒收）。
+
+## 8. 修订记录 / Amendments
+
+### 2026-12-14 D-23（Q1–Q10 拍板回填）
+
+- **§3.5 修订（D-23.2）**：原"手机小屏默认简易编辑模式 + 可显式开高级模式"作废；改为
+  **小屏只读预览、完整工作只在大屏（≥600dp，含折叠屏展开与平板）**。手机不提供编辑入口，
+  `CapabilityProfile::Preview` 只读；`Preview` 与 `Full` 的命令集合是**子集关系**（同一份
+  `CommandDescriptor` 过滤），由 presenter 给出，Dart 不硬编码。
+- **交付顺序（D-23.8）**：先桌面（macOS/Windows），再移动（Android/iOS），最后鸿蒙（Flutter-OH）；
+  架构仍第一天按三端设计，MIG-5 收口按此顺序验收。
+- Q1/Q7/Q9/Q10 确认默认口径，无改动；详见 `Matia-开工决策台账.md` D-23 与
+  `progress/待你拍板-内核与换壳设计细节.md` 裁决表。

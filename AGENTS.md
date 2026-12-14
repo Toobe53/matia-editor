@@ -23,11 +23,11 @@ Matia：**内核自研、插件为灵魂**的中文文档编辑器——一份 `
 
 | 层 | 谁来做 | 依据 | 现状 |
 |---|---|---|---|
-| **UI 壳** | **Flutter 单壳**（一套 Dart，三端一致；手机小屏默认简易编辑模式） | **ADR-0025** + `docs/dev/flutter-shell-spec.md` | **未实装**：今天只有 v1 egui 壳（冻结，`c989f26`）；Flutter 版本 MIG-0 起 |
+| **UI 壳** | **Flutter 单壳**（一套 Dart，三端一致；手机小屏默认**只读预览** D-23.2） | **ADR-0025** + `docs/dev/flutter-shell-spec.md` | **未实装**：今天只有 v1 egui 壳（冻结，`c989f26`）；Flutter 版本 MIG-0 起 |
 | **功能层** | 只写在 presenter（Rust），壳层零业务 | ADR-0006 + ADR-0025 | 已有（commands/undo/edit/plugin 端口），迁移中不改语言 |
 | **内核**：排版 / 矢量 / 图像 / 动画 / 插件 五域 + 共享底座 | **自研**（图像引擎核心主张不变；文字 shaping 用 HarfBuzz） | **ADR-0026** + `docs/dev/kernel-architecture.md` | **只有 layout 域完整**；graphics/image/anim 域与 `matia-kernel` 门面**尚未建**；image 仅 PNG 解码 + `PageItem::Image`；anim 无代码 |
 | **文字整形 shaping**（GSUB/GPOS/kerning/连字/附标/竖排变体/变体选择） | **HarfBuzz**（不再自研） | **ADR-0018** | **已接入**（T-20/21/22/25 完成；T-23 簇禁则、T-24 缓存待做） |
-| **插件引擎**（Python 先行，C# 第二阶段） | **项目灵魂，最核心差异化**：调用引擎五域全部能力 + 定义行业工作区 | **ADR-0019/0021/0022/0027** + `docs/dev/plugin-capability-model.md` | **骨架 + 命令表 + 撤销分桶 + 文档 API 端口 + 宿主计算 + UI 描述符/加载/安装 + 桌面主题渲染已落地（Mock/端口层）；真实 CPython/wasmi 未接（S-20）；五域能力 API 未扩** |
+| **插件引擎**（Python 先行，C# 第二阶段） | **项目灵魂，最核心差异化**：调用引擎五域全部能力 + 定义行业工作区 | **ADR-0019/0021/0022/0027** + `docs/dev/plugin-capability-model.md` | **骨架 + 命令表 + 撤销分桶 + 文档 API 端口 + 宿主计算 + UI 描述符/加载/安装 + 桌面主题渲染已落地（Mock/端口层）；真实 CPython/wasmi 未接（S-20）；五域能力 API 未扩**；目标=全平台能力对等 65 方法（D-23.6） |
 | **长度** | 一律定点整数 `Length(i32)`，1/1000pt | ADR-0002（不变） | 已有 |
 
 **新原则一句话**：**能用成熟开源方案的地方都用，但都要针对本项目改造；只有图像引擎与内核排版自研；UI 壳不是竞争力，用 Flutter。**
@@ -50,6 +50,11 @@ Matia：**内核自研、插件为灵魂**的中文文档编辑器——一份 `
 > 自证命令：`ls crates | grep -E 'graphics|image|anim|kernel'`（今天为空）、`grep -rn 'dart:ffi\|flutter' crates/`（今天为 0）、
 > `grep -c no_mangle crates/matia-ffi/src/lib.rs`（今天 14）。只许写"已决定 Flutter 单壳（ADR-0025），实装见 MIG-0…MIG-5"/
 > "内核五域目标架构见 ADR-0026，graphics/image/anim 尚未建"。
+>
+> **D-23 补充（2026-12-14）**：**插件全平台能力对等（65 方法，D-23.6）**——旧"Tier B 只读/禁数据加工"的**能力阉割表已被取代**，
+> 三档只是运行时（Tier A CPython 桌面 / Tier B WASM 移动·鸿蒙 / Tier C 声明式），重活走**宿主 RPC 代理**；
+> 128 节点/2000 ms 仅 Tier B 默认预算。**动画走 Flash 式开放规范**（`docs/dev/mta-animation-spec.md`，D-23.5）；
+> **插件可定义素材库/属性/约束**（`docs/dev/asset-library-spec.md`，穿模 `MT-86xx`，D-23.4）；**手机小屏只读预览**（D-23.2）。
 
 ## 四条硬禁令（违反即失败）
 
@@ -134,7 +139,7 @@ let adv = Length::from_milli((pos.x_advance as f32 / 64.0 * 1000.0).round() as i
 | **依赖方向** | `matia-plugin → {core, presenter}`；**`presenter` 不得依赖 `matia-plugin`**（否则 CLI/FFI 全部被迫背 Python 运行时） | T-063 |
 | **独立撤销栈** | 每个插件一个桶，撤销/重做不跨插件、不跨来源（`undo.rs::mergeable` 用 `discriminant` 比较 → 加 `Plugin(String)` 后**必须改成精确比较**，否则两个插件的改动会被误合并） | T-065 |
 | **命令命名空间** | 插件命令 ID 一律 `plugin.<plugin_id>.<name>`，**不进**内置 230 条 `COMMAND_COUNT` | T-064 |
-| **Tier B 禁止数据加工**（ADR-0021 §6.1 实测后新增，2026-12-12） | 鸿蒙（Tier B）插件**不许把整篇文档搬进 Python 加工**：单次钩子累计搬入节点数 ≤ `TIER_B_NODE_LIMIT`（**128**），超即 `MT-7034`；钩子预算桌面 **200 ms** / 鸿蒙 **2000 ms**，超即中止并提示。**插件给选择器和规则，让宿主干活**——`json.dumps(doc.walk())` 这类写法在 wasmi 上是桌面的 **3621 倍** | T-066（文档 API 的 Tier B 档次）+ T-068（`matia.compute`，鸿蒙没有 numpy 的替代物） |
+| **Tier B 默认预算（已被 D-23.6 取代其"能力阉割"部分；预算仍有效）** | 鸿蒙/移动（Tier B）插件单次钩子累计搬入节点数默认 ≤ `TIER_B_NODE_LIMIT`（**128**）、钩子预算桌面 **200 ms** / 鸿蒙 **2000 ms**；但**能力不阉割**——重活由**宿主 RPC 代理**执行，插件仍可调用全部 65 方法（只是慢）。`json.dumps(doc.walk())` 这类写法在 wasmi 上仍是桌面的 3621 倍，仍然禁止"整篇搬进 Python"的写法 | T-066 + T-068（`matia.compute`）；D-23.6 / ADR-0027 §3.2 |
 
 ## 改完必须跑（顺序固定）
 
@@ -162,6 +167,8 @@ make land-flutter               # 收口：gate + golden + 像素对照（integr
 **`docs/dev/flutter-shell-spec.md`（Flutter 单壳 + ABI v3 + 迁移 MIG-0…MIG-5）** ·
 **`docs/dev/kernel-architecture.md`（内核五域 + Scene + 迁移 K0…K5）** ·
 **`docs/dev/plugin-capability-model.md`（插件能力矩阵 + 工作区描述符）** ·
+**`docs/dev/asset-library-spec.md`（素材库/属性/约束，D-23.4）** ·
+**`docs/dev/mta-animation-spec.md`（动画/交互开放规范，D-23.5）** ·
 `docs/dev/design-system-v3.md` + `design/matia-ui/`（v2 UI 设计基准）·
 `docs/dev/engine-capability-spec.md`（能力边界）· `docs/verify/`（不变量清单）· `docs/dev/work-split.md`（任务队列 §2.10–§2.12）
 

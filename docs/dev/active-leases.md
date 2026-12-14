@@ -63,6 +63,8 @@
 | docpivot | `docs/adr/{0025,0026,0027}*.md` · `docs/dev/{flutter-shell-spec,kernel-architecture,plugin-capability-model,design-system-v3}.md` · `AGENTS.md` · PRD/PDD · ADR-0003/0006 状态 · `work-split.md` · 决策台账 · `progress/待你拍板-*` | 2026-12-14T11:00+08:00 | — | 第二批转向文档 | **done（工作树，待本批提交）** |
 | k0 | `crates/matia-kernel/**`（新，含 `lib.rs` 门面/`scene.rs`/`session.rs`/`frame.rs`） | 2026-12-14T11:50+08:00 | — | K0（见 work-split §2.11） | **reserved（下一批开工）** |
 | mig0 | `crates/matia-abi/**`（新）· `abi/v3/functions.txt`（新）· `flutter/**`（新）· 绑定生成脚本（新） | 2026-12-14T11:50+08:00 | — | MIG-0（见 work-split §2.10） | **reserved（下一批开工，可与 K0 并行）** |
+| d23spec | `docs/dev/asset-library-spec.md`（新）· `docs/dev/mta-animation-spec.md`（新） | 2026-12-14T12:00+08:00 | — | D-23.4/D-23.5（规范冻结） | **done**（2026-12-14，单写者已释放） |
+| d23docs | `Matia-产品需求文档-v2.0.md` · `Matia-产品开发文档-v1.1.md` · `AGENTS.md` · `docs/dev/{spec-gaps,work-split,active-leases}.md` | 2026-12-14T12:00+08:00 | — | D-23 回填（文档同步） | **done**（2026-12-14，单写者已释放） |
 
 > **2026-12-14 第二批转向新增的 W-EX 面**（迁移期先登记再动；新 crate 之间互不冲突，但门面单写者）：
 > `crates/matia-kernel/src/lib.rs`（门面唯一写者）、`abi/v3/functions.txt`（ABI 单一真源）、

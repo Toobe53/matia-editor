@@ -12,6 +12,11 @@
 > §30 版本矩阵（ABI v3）。**工程决策 ED01–ED35 的"纪律"部分继续有效**（确定性、H1–H4、
 > 依赖方向、质量红线）；只把"壳用什么"换成 Flutter。最新设计以三篇 ADR 与
 > `docs/dev/flutter-shell-spec.md` / `docs/dev/kernel-architecture.md` / `docs/dev/plugin-capability-model.md` 为准。
+>
+> **D-23 补充（2026-12-14，与上文同等效力）**：手机小屏**只读预览**（D-23.2）；插件**全平台能力对等 65 方法**、
+> 重活宿主 RPC（D-23.6）；动画 **Flash 式开放规范** `docs/dev/mta-animation-spec.md`（D-23.5）；
+> 插件可定义**素材库/属性/约束** `docs/dev/asset-library-spec.md`（D-23.4）；图像引擎补完善、
+> 默认 UI 只暴露插图处理（D-23.3）；交付顺序**先桌面 → 移动 → 鸿蒙**（D-23.8）。
 
 ## 变更记录
 
