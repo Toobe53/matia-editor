@@ -1,8 +1,11 @@
 # 模块地图与常见任务（AI 上下文补充）
 
-> **2026-12-14 第二批转向后更新**：UI 全套 Flutter 单壳（ADR-0025）、内核服务化五域（ADR-0026）、
-> 插件能力模型（ADR-0027）。本文件的"状态"列区分【已有】与【待建】，**待建的模块今天不存在**，别假设有。
-> 自证：`ls crates | grep -E 'graphics|image|anim|kernel|abi'`（今天为空）；`grep -rn 'dart:ffi' crates/`（0）；
+> **2026-12-14 第二批转向后更新（K0/K1-a 骨架已建）**：UI 全套 Flutter 单壳（ADR-0025）、内核服务化五域（ADR-0026）、
+> 插件能力模型（ADR-0027）。本文件的"状态"列区分【已有】、【骨架】与【待建】：`matia-kernel` 门面骨架已建
+> （K0-a/K0-b，graphics 等域模块仍为占位）、`matia-graphics` 仅节点/路径骨架（K1-a，未接渲染/PageItem/导出）；
+> 其余待建模块今天不存在，别假设有。
+> 自证：`ls crates | grep -E 'image|anim|abi'`（今天为空；`matia-graphics`/`matia-kernel` 已建骨架）；
+> `grep -rn 'dart:ffi' crates/`（0）；
 > `grep -c no_mangle crates/matia-ffi/src/lib.rs`（14，过渡面）。
 > 架构细节：`docs/dev/flutter-shell-spec.md`、`docs/dev/kernel-architecture.md`、`docs/dev/plugin-capability-model.md`；
 > 任务队列：`docs/dev/work-split.md` §2.10–§2.12。
@@ -34,10 +37,10 @@ flutter/（Dart 单壳，七路由）
 | `matia-core::font/outline` | 度量（skrifa 只读表）+ 字形轮廓 | 换字体文件（6 条度量断言会红） | 已有 |
 | `matia-core::shape` | HarfBuzz 适配：26.6↔1/1000pt 整数换算、`ShapedRun`、features | 出现 `break_/paginate/justify`；经 f32/f64；依赖 system font | 已有 T-21/22/25；T-23/24 待做 |
 | `matia-core::render` | v1 三投影（PDF/SVG/HTML）历史实现 | 各自做 y 翻转 | **冻结**（v1 基准）；K1 后迁 `matia-graphics::render` |
-| **`matia-graphics`** | **图形域**：路径、12 类参数化图形、标注箭头、吸附、SVG/TikZ/PDF 矢量导出、Scene 矢量图元 | f32/f64；图层蒙版/滤镜/位图特效；M5 前不做手绘压感 | **待建（K1）** |
+| **`matia-graphics`** | **图形域**：路径、12 类参数化图形、标注箭头、吸附、SVG/TikZ/PDF 矢量导出、Scene 矢量图元 | f32/f64；图层蒙版/滤镜/位图特效；M5 前不做手绘压感 | **骨架（K1-a：仅节点/路径）**，未接渲染/PageItem/导出 |
 | **`matia-image`** | **图像域**：PNG/JPEG/WebP 解码、缩放/ICC/裁剪/蒙版/SMask、缩略图缓存 | 滤镜/调色/图层合成（非目标） | **待建（K2）** |
 | **`matia-anim`** | **动画域**：时间轴/关键帧/固定缓动/触发器、`sample(t)`、`.mdeck` 数据面 | 脚本动画/3D/视频合成 | **待建（K3）** |
-| **`matia-kernel`** | **门面**：五域 + 共享底座（Doc/Txn/Scene/Resource/Cache/Diag）唯一稳定面 | 暴露内部类型给壳；绕过 budget 统计 | **待建（K0）** |
+| **`matia-kernel`** | **门面**：五域 + 共享底座（Doc/Txn/Scene/Resource/Cache/Diag）唯一稳定面 | 暴露内部类型给壳；绕过 budget 统计 | **门面骨架已建（K0-a/K0-b）**；graphics 等域模块仍为占位 |
 | **`matia-abi`** | **C ABI v3**：函数表单一真源、版本化、错误码、绑定生成 | 手工两份函数表；生命周期不确定的裸指针 | **待建（MIG-0）**（现有 `matia-ffi` 14 函数为过渡） |
 | **`flutter/`** | **单壳**：七路由（/editor /image /motion /interactive /publish /settings /workspace/*）、IME、触控、多窗口 | Dart 业务（H5）；直连内核 crate（H6）；执行描述符代码（H7） | **待建（MIG-0…5）** |
 | `matia-presenter` | 命令表（内置 230 条）、撤销栈、patch 事务、插件端口 | 壳层含业务；依赖 `matia-plugin` | 已有；迁移不改语言 |
@@ -61,7 +64,7 @@ flutter/（Dart 单壳，七路由）
 | 改版面参数 | `layout::PageSetup`（字段只增不删） | `layout` 单测 + 样张对比 |
 | 调字体度量/轮廓 | `font` / `outline.rs` | `test_*_deterministic` |
 | 接/改 shaping | `shape/` + `line/mod.rs::Token` + `layout/build.rs::place_line` | shaping 单测 + 阿拉伯文样张 + 禁则/断点仍绿 |
-| **加图形能力** | `crates/matia-graphics`（新）、`matia-kernel` 门面、`abi/v3/functions.txt` 加函数 | 图形渲染单测 + 三产物字节不变 + 预算（合成 ≤8 ms/帧） |
+| **加图形能力** | `crates/matia-graphics`（K1-a 骨架）、`matia-kernel` 门面、`abi/v3/functions.txt` 加函数 | 图形渲染单测 + 三产物字节不变 + 预算（合成 ≤8 ms/帧） |
 | **加图像能力** | `crates/matia-image`（新）、同上 | 解码/缩放/ICC 单测 + 4K ≤50 ms + 内存上限 |
 | **加动画能力** | `crates/matia-anim`（新）+ `Scene::sample(t)` + `.mdeck` 输出 | 采样 ≤1 ms/帧 + player 回放一致 |
 | **加 ABI 函数** | `abi/v3/functions.txt`（单一真源）→ 生成 Dart 绑定 → `matia-abi` 实现 | ABI 契约测试（签名/错误码/生命周期）+ 源快照 |
@@ -91,7 +94,7 @@ flutter/（Dart 单壳，七路由）
 11. **插件命令不许进 `COMMAND_COUNT`**（`registry().len() == 230` 是三端一致硬门）。
 12. **插件标题不许进 i18n 5 语言 key 集合**，走插件自带 `title` 字段回落。
 13. **shaping 缓存键不能含指针/时间/迭代顺序**；features 用 bitset 而不是 `Vec<String>`。
-14. **`shape/` 已纳入 G2b R1 扫描**（`R1_SCAN_DIRS` 含 line/page/shape/edit），别再造第二个浮点通道。
+14. **`shape/` 与 `matia-graphics` 已纳入 G2b R1 扫描**（`R1_SCAN_ROOTS` 含 line/page/shape/edit 与 `crates/matia-graphics/src`），别再造第二个浮点通道。
 15. **Flutter 帧通道别在 Dart 里做像素转换**：MIG-1 先用 `ui.Image` 回退（一次拷贝），零拷贝通道按平台表接入；
     所有拷贝路径都要进 budget 统计，否则"三端一致"在低端机上破。
 16. **业务逻辑进 Dart 会同时破三端一致和测试**（H5）：任何判断/计算先问"内核有没有"。

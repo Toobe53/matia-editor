@@ -2,8 +2,9 @@
 """静态规则检查（开发规范 §5/§8/§14；ADR-0002/0006）。
 
 检查项（命中即失败）：
-  R1 core 的 line/page/shape/edit 目录出现 f32/f64（ADR-0002；shape/ 由 ADR-0018 纳入，
-     edit/ 由 T-E9 纳入）
+  R1 core 的 line/page/shape/edit 目录与 matia-graphics crate 出现 f32/f64
+     （ADR-0002；shape/ 由 ADR-0018 纳入，edit/ 由 T-E9 纳入，
+      matia-graphics 由 K1-b 纳入）
   R2 core 非测试代码出现 unwrap()/expect()/panic!/println!/dbg!（开发规范 §3/§4）
   R3 core/presenter/cli/i18n 出现 unsafe（P2P：应改用安全抽象；FFI 层除外）
   R4 出现 Box::leak 但同一行没有 LEAK-OK 标记
@@ -367,17 +368,26 @@ infos = []
 #     所以 `\bf32\b` 对最常见的写法视而不见。这个洞是「注入 1.0f32 必须红」的
 #     负控制当场暴露的——没有那条夹具，R1 会一直半瞎着却显示绿。
 R1_FLOAT = re.compile(r'\bf32\b|\bf64\b|\d(?:f32|f64)\b')
-# R1 的扫描目录表（ADR-0002）。
+# R1 的扫描根表（ADR-0002）。
 # 加目录的判据：该目录**存长度**或**做长度换算**。`shape/` 于 T-21 加入 ——
 # 它是 HarfBuzz 26.6 定点进引擎的唯一闸口（STD-A16），漏扫等于把 H2 的铁律
 # 变成"只要把换算写在 shape/ 就没人管"。负控制：tools/fixtures/r1-float/run.sh
-# 对表中**每个**目录各注入一次浮点，任何一次不红即 exit 1（新增目录自动被覆盖）。
+# 对表中**每个**扫描根各注入一次浮点，任何一次不红即 exit 1（新增目录自动被覆盖）。
 # `edit/` 于 T-E9 加入（编辑层规格 §1.6 验收：`grep ... edit/` 必须 0 命中 f32/f64）。
 # 编辑层全程跑整数坐标（L1 毫点 / L3 像素），任何浮点都意味着坐标换算破线，
 # 与 line/page/shape 同罪。回归锁：r1-float/run.sh 断言表里必须有 edit（与 shape 同款）。
-R1_SCAN_DIRS = ("line", "page", "shape", "edit")
-for _r1_dir in R1_SCAN_DIRS:
-    for f in glob.glob(f"crates/matia-core/src/{_r1_dir}/**/*.rs", recursive=True):
+# `crates/matia-graphics/src` 于 K1-b 加入：图形域只做 1/1000pt 定点几何
+# （节点/路径骨架用 [`Length`]，ADR-0002），出现浮点与 line/page/shape/edit 同罪。
+# 回归锁：r1-float/run.sh 断言表里必须有 matia-graphics（与 shape/edit 同款）。
+R1_SCAN_ROOTS = (
+    "crates/matia-core/src/line",
+    "crates/matia-core/src/page",
+    "crates/matia-core/src/shape",
+    "crates/matia-core/src/edit",
+    "crates/matia-graphics/src",
+)
+for _r1_root in R1_SCAN_ROOTS:
+    for f in sorted(glob.glob(f"{_r1_root}/**/*.rs", recursive=True)):
         for ln, line in enumerate(open(f, encoding="utf-8"), 1):
             code = line.split("//")[0]
             if R1_FLOAT.search(code):

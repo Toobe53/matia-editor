@@ -57,10 +57,13 @@ pub enum PathError {
 ///
 /// 通过 [`Path::from_path_cmds`] 构造的路径保证：非空路径以 `MoveTo` 开头，
 /// 每条子路径在 `Close` 之后必须重新 `MoveTo` 才能继续绘制。
+///
+/// `segments` 字段仅 crate 内可见，外部无法绕过 [`Path::from_path_cmds`]
+/// 直接拼出违反上述不变量的序列。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Path {
     /// 按顺序排列的路径段。
-    pub segments: Vec<PathSegment>,
+    pub(crate) segments: Vec<PathSegment>,
 }
 
 impl Path {
