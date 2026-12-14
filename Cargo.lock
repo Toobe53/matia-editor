@@ -1344,6 +1344,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "matia-graphics"
+version = "0.1.0"
+dependencies = [
+ "matia-core",
+]
+
+[[package]]
 name = "matia-i18n"
 version = "0.1.0"
 dependencies = [

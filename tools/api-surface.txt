@@ -479,6 +479,11 @@ matia-ffi/lib.rs	matia_release_frame	契约
 matia-ffi/lib.rs	matia_set_font	契约
 matia-ffi/lib.rs	matia_set_page	契约
 matia-ffi/lib.rs	matia_version	契约
+matia-graphics/node.rs	new	非契约
+matia-graphics/path.rs	empty	非契约
+matia-graphics/path.rs	from_path_cmds	非契约
+matia-graphics/path.rs	is_empty	非契约
+matia-graphics/path.rs	len	非契约
 matia-i18n/lib.rs	is_rtl	非契约
 matia-i18n/lib.rs	t	非契约
 matia-plugin/error.rs	new	非契约
