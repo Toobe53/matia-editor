@@ -1,0 +1,62 @@
+# matia ABI v3 冻结函数清单 — 约 60 个代表函数的单一真源（MIG-0，只增不删）
+# 列: group<TAB>name<TAB>ret<TAB>args<TAB>thread | args=name:type,... 或 - | 类型: void/i32/u32/u64/usize/*const|*mut (u8|u32|u64|MatiaHandle|FrameView)
+生命周期	matia_kernel_open	u64	doc:*const u8,doc_len:usize,font:*const u8,font_len:usize	sync
+生命周期	matia_kernel_close	i32	kernel:u64	sync
+生命周期	matia_abi_version	u64	major:*mut u32,minor:*mut u32	sync
+生命周期	matia_last_error	i32	kernel:u64	sync
+生命周期	matia_free	i32	h:*mut MatiaHandle	sync
+生命周期	matia_version	*const u8	-	sync
+文档	matia_open	*mut MatiaHandle	ptr:*const u8,len:usize	sync
+文档	matia_open_font	*mut MatiaHandle	ptr:*const u8,len:usize,font_ptr:*const u8,font_len:usize	sync
+文档	matia_save	i32	kernel:u64,out_ptr:*mut u8,out_len:*mut u64	sync
+文档	matia_doc_len	u64	h:*mut MatiaHandle	sync
+文档	matia_page_count	u32	h:*mut MatiaHandle	sync
+文档	matia_apply_txn	i32	kernel:u64,txn:*const u8,txn_len:usize	sync
+文档	matia_undo	i32	kernel:u64	sync
+文档	matia_redo	i32	kernel:u64	sync
+文档	matia_selection_set	i32	kernel:u64,start:u64,end:u64	sync
+排版/页面	matia_layout	i32	h:*mut MatiaHandle	sync
+排版/页面	matia_set_font	i32	h:*mut MatiaHandle,font_ptr:*const u8,font_len:usize	sync
+排版/页面	matia_set_page	i32	h:*mut MatiaHandle,page:u32	sync
+排版/页面	matia_page_size_px	i32	h:*mut MatiaHandle,dpi:u32,out_w:*mut u32,out_h:*mut u32	sync
+排版/页面	matia_page_geom	i32	kernel:u64,page:u32,out_x:*mut u32,out_y:*mut u32,out_w:*mut u32,out_h:*mut u32	sync
+排版/页面	matia_outline	i32	kernel:u64,out_ptr:*mut u8,out_len:*mut u64	sync
+帧/纹理	matia_acquire_frame	*const FrameView	h:*mut MatiaHandle,width:u32,height:u32	sync
+帧/纹理	matia_present	i32	h:*mut MatiaHandle	sync
+帧/纹理	matia_release_frame	i32	h:*mut MatiaHandle,view:*const FrameView	sync
+帧/纹理	matia_set_zoom	i32	kernel:u64,zoom_milli:u32	sync
+帧/纹理	matia_request_page	i32	kernel:u64,page:u32	sync
+命令	matia_command_list	i32	kernel:u64,out_ptr:*mut u8,out_len:*mut u64	sync
+命令	matia_command_invoke	i32	kernel:u64,id:*const u8,id_len:usize,args:*const u8,args_len:usize	sync
+命令	matia_command_state	i32	kernel:u64,id:*const u8,id_len:usize,out_ptr:*mut u8,out_len:*mut u64	sync
+命令	matia_keymap	i32	kernel:u64,out_ptr:*mut u8,out_len:*mut u64	sync
+查询/事件	matia_poll_event	i32	kernel:u64,out_ptr:*mut u8,out_len:*mut u64	sync
+查询/事件	matia_subscribe	u64	kernel:u64,mask:u32	sync
+查询/事件	matia_diagnostics	i32	kernel:u64,out_ptr:*mut u8,out_len:*mut u64	sync
+查询/事件	matia_task_submit	u64	kernel:u64,kind:u32,args:*const u8,args_len:usize	async
+导出	matia_export_pdf	u64	kernel:u64,out_path:*const u8,out_path_len:usize	async
+导出	matia_export_svg	u64	kernel:u64,out_path:*const u8,out_path_len:usize	async
+导出	matia_export_html	u64	kernel:u64,out_path:*const u8,out_path_len:usize	async
+导出	matia_export_mdeck	u64	kernel:u64,out_path:*const u8,out_path_len:usize	async
+图形	matia_graphics_scene	i32	kernel:u64,scene:u64,out_ptr:*mut u8,out_len:*mut u64	sync
+图形	matia_graphics_figure_create	u64	kernel:u64,scene:u64,figure:*const u8,figure_len:usize	sync
+图形	matia_graphics_path_begin	i32	kernel:u64,scene:u64	sync
+图形	matia_graphics_path_line_to	i32	kernel:u64,scene:u64,x:u32,y:u32	sync
+图形	matia_graphics_path_close	i32	kernel:u64,scene:u64	sync
+图像	matia_image_decode	i32	kernel:u64,data:*const u8,data_len:usize,out_ptr:*mut u8,out_len:*mut u64	sync
+图像	matia_image_thumbnail	i32	kernel:u64,id:u64,width:u32,height:u32,out_ptr:*mut u8,out_len:*mut u64	sync
+图像	matia_image_metadata	i32	kernel:u64,id:u64,out_ptr:*mut u8,out_len:*mut u64	sync
+图像	matia_image_mask	i32	kernel:u64,id:u64,out_ptr:*mut u8,out_len:*mut u64	sync
+动画	matia_anim_timeline	i32	kernel:u64,out_ptr:*mut u8,out_len:*mut u64	sync
+动画	matia_anim_sample	i32	kernel:u64,t_ms:u64,out_ptr:*mut u8,out_len:*mut u64	sync
+动画	matia_anim_play_control	i32	kernel:u64,op:u32	sync
+动画	matia_anim_keyframe_set	i32	kernel:u64,t_ms:u64,value:*const u8,value_len:usize	sync
+插件	matia_plugin_install	i32	kernel:u64,path:*const u8,path_len:usize	sync
+插件	matia_plugin_enable	i32	kernel:u64,plugin_id:*const u8,plugin_id_len:usize,enabled:u32	sync
+插件	matia_plugin_command_invoke	i32	kernel:u64,plugin_id:*const u8,plugin_id_len:usize,command:*const u8,command_len:usize,args:*const u8,args_len:usize	sync
+插件	matia_plugin_workspace_descriptor	i32	kernel:u64,plugin_id:*const u8,plugin_id_len:usize,out_ptr:*mut u8,out_len:*mut u64	sync
+插件	matia_plugin_list	i32	kernel:u64,out_ptr:*mut u8,out_len:*mut u64	sync
+诊断/设置	matia_font_status	i32	kernel:u64,out_ptr:*mut u8,out_len:*mut u64	sync
+诊断/设置	matia_perf_stats	i32	kernel:u64,out_ptr:*mut u8,out_len:*mut u64	sync
+诊断/设置	matia_settings_get	i32	kernel:u64,key:*const u8,key_len:usize,out_ptr:*mut u8,out_len:*mut u64	sync
+诊断/设置	matia_settings_set	i32	kernel:u64,key:*const u8,key_len:usize,value:*const u8,value_len:usize	sync
