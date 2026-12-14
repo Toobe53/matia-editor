@@ -7,7 +7,7 @@
 #![deny(unsafe_code)] // 开发规范 §8：默认禁止 unsafe（FFI 层除外）
 mod zipread;
 
-use matia_core::facade::LayoutEngine as _;
+use matia_kernel::facade::LayoutEngine as _;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -152,9 +152,9 @@ fn cmd_build(args: &[String]) -> ExitCode {
     // 注意与 `render::Capabilities` 分层：那边说「输出格式能承载什么」，这里说
     // 「这份文档要求的东西这一版引擎做不做得到」。
     let required = extract_json_str_array(&manifest, "\"features_required\"");
-    if let Err(e) = matia_core::doc::check_features(&required) {
+    if let Err(e) = matia_kernel::doc::check_features(&required) {
         eprintln!("{e}");
-        let supported = matia_core::doc::SUPPORTED_FEATURES;
+        let supported = matia_kernel::doc::SUPPORTED_FEATURES;
         if supported.is_empty() {
             eprintln!("本版本支持的特性：（暂无）——只有段落/标题能真正排出来");
         } else {
@@ -173,7 +173,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     };
     // R-38：canonical 是外部输入，必须走**严格字节入口**——非法 UTF-8 → MT-1002，
     // 不做 `from_utf8_lossy` 的有损替换（坏字节静默变 U+FFFD = 接受一份被改写过的文档）。
-    let tree = match matia_core::doc::Tree::from_canonical_bytes(&canonical) {
+    let tree = match matia_kernel::doc::Tree::from_canonical_bytes(&canonical) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("{e}");
@@ -186,7 +186,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     // 坏图/超限只跳过并打诊断，不阻断整份文档（`--strict` 级的用户显式要求才该阻断；
     // v1 的 `build` 没有这个开关，默认非阻断）。无 `resources/` 条目 → 空表 + 空诊断，
     // 后面的统一入口（`LayoutOptions.resources`）与旧 `layout()` 结果逐字段相同。
-    let (resources, resource_issues) = matia_core::doc::resources::decode_resources(&bytes);
+    let (resources, resource_issues) = matia_kernel::doc::resources::decode_resources(&bytes);
     for issue in &resource_issues {
         eprintln!("警告：图像资源已跳过 {issue}");
     }
@@ -208,22 +208,22 @@ fn cmd_build(args: &[String]) -> ExitCode {
         }
     };
 
-    let mut setup = matia_core::layout::PageSetup::a4_default();
-    setup.body_size = matia_core::geom::Length::from_milli((size_pt * 1000.0) as i32);
+    let mut setup = matia_kernel::layout::PageSetup::a4_default();
+    setup.body_size = matia_kernel::geom::Length::from_milli((size_pt * 1000.0) as i32);
     // ---------- 排版入口（R-39 统一入口）----------
     // 一个入口同时承载两样东西：图资源表（V-1）与页眉页脚（V-2）。
     // 默认只给资源表（无 `resources/` 时与旧 `layout()` 结果逐字段相同）；
     // `--headers` 时再给页眉页脚——含图文档也**同时生效**，不再"保图舍页眉页脚"。
     // 页眉页脚进 PDF/SVG/HTML 的同一份 `Page.items`；导出哪些格式由 `--format` 决定（R-56②）。
-    let layout_options = matia_core::layout::LayoutOptions {
+    let layout_options = matia_kernel::layout::LayoutOptions {
         resources: Some(&resources),
-        furniture: headers.then_some(matia_core::layout::FurnitureOpts {
+        furniture: headers.then_some(matia_kernel::layout::FurnitureOpts {
             doc_title: doc_title.as_deref(),
             enabled: true,
         }),
     };
     let (res, layout_diagnostics) =
-        match matia_core::layout::layout_with_options(&tree, &font, &setup, &layout_options) {
+        match matia_kernel::layout::layout_with_options(&tree, &font, &setup, &layout_options) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("MT-2002 排版失败：{e}");
@@ -260,7 +260,10 @@ fn cmd_build(args: &[String]) -> ExitCode {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "doc".into())
     };
-    let jobs: Vec<(matia_core::render::registry::ExporterId, std::path::PathBuf)> = formats
+    let jobs: Vec<(
+        matia_kernel::render::registry::ExporterId,
+        std::path::PathBuf,
+    )> = formats
         .iter()
         .map(|id| {
             let path = if output_as_dir {
@@ -273,8 +276,8 @@ fn cmd_build(args: &[String]) -> ExitCode {
         .collect();
 
     // 每个格式都走**唯一入口** `Registry::export`（与桌面/验收同一条路径，R-56② 要求）。
-    let registry = matia_core::render::registry::Registry::with_builtin();
-    let need = matia_core::render::registry::Capabilities {
+    let registry = matia_kernel::render::registry::Registry::with_builtin();
+    let need = matia_kernel::render::registry::Capabilities {
         tables: false,
         columns: false,
         math: false,
@@ -285,17 +288,17 @@ fn cmd_build(args: &[String]) -> ExitCode {
     // 成功/失败分两张清单收集：多格式时**部分失败不静默、也不放弃其余格式**——
     // 先导完所有能导的，再统一报清单并非零退出。
     let mut exported: Vec<(
-        matia_core::render::registry::ExporterId,
+        matia_kernel::render::registry::ExporterId,
         std::path::PathBuf,
         usize,
     )> = Vec::new();
     let mut failed: Vec<(
-        matia_core::render::registry::ExporterId,
+        matia_kernel::render::registry::ExporterId,
         std::path::PathBuf,
         String,
     )> = Vec::new();
     for (id, path) in &jobs {
-        let opts = matia_core::render::registry::ExportOpts::new(stem.clone());
+        let opts = matia_kernel::render::registry::ExportOpts::new(stem.clone());
         match registry.export(*id, &res, &font, &opts, &need) {
             Ok(data) => {
                 if let Some(dir) = path.parent() {
@@ -383,8 +386,8 @@ fn cmd_build(args: &[String]) -> ExitCode {
 /// 一个 `--format` 都不给 → 默认 `[pdf]`（与 R-56② 之前的行为一致）。
 fn parse_export_formats(
     raw: &[String],
-) -> Result<Vec<matia_core::render::registry::ExporterId>, String> {
-    use matia_core::render::registry::ExporterId;
+) -> Result<Vec<matia_kernel::render::registry::ExporterId>, String> {
+    use matia_kernel::render::registry::ExporterId;
     let mut out: Vec<ExporterId> = Vec::new();
     for spec in raw {
         for item in spec.split(',') {
@@ -413,8 +416,8 @@ fn parse_export_formats(
 }
 
 /// 导出格式的人话名（错误/清单里用；小写短名用于文件名，见 `ExporterId::as_str`）。
-fn exporter_label(id: matia_core::render::registry::ExporterId) -> &'static str {
-    use matia_core::render::registry::ExporterId;
+fn exporter_label(id: matia_kernel::render::registry::ExporterId) -> &'static str {
+    use matia_kernel::render::registry::ExporterId;
     match id {
         ExporterId::Pdf => "PDF",
         ExporterId::Svg => "SVG",
@@ -427,8 +430,8 @@ fn exporter_label(id: matia_core::render::registry::ExporterId) -> &'static str 
 ///
 /// 编号/图排版都是**派生量**：缺图、图超高、悬空引用时内容照排，只在这里点名，
 /// 不让用户拿到一份"图悄悄没了"的 PDF 却毫无提示。
-fn layout_diagnostic_text(diagnostic: &matia_core::layout::LayoutDiagnostic) -> String {
-    use matia_core::layout::LayoutDiagnostic as D;
+fn layout_diagnostic_text(diagnostic: &matia_kernel::layout::LayoutDiagnostic) -> String {
+    use matia_kernel::layout::LayoutDiagnostic as D;
     match diagnostic {
         D::DanglingCrossRef { node, target } => {
             format!("节点 {node} 的交叉引用目标 {target} 不存在（原文保留）")
@@ -489,7 +492,7 @@ fn cmd_dump_doc(args: &[String]) -> ExitCode {
 /// `matia save <in.mta> [-o <out.mta>]`：读入 → 语义树 + manifest + 附属条目透传 → 原子写回。
 ///
 /// 省略 `-o` = **原地保存**（同目录临时文件 → rename，原文件要么完整、要么被整体替换）。
-/// 保存闭环的实现在 core（`matia_core::mtafile::save_book`），CLI 只做参数/报告：
+/// 保存闭环的实现在 core（`matia_kernel::mtafile::save_book`），CLI 只做参数/报告：
 /// 容器解码、manifest 与 `resources/**` 的逐字节透传、原子写盘都是同一份代码。
 fn cmd_save(args: &[String]) -> ExitCode {
     let mut input = None;
@@ -527,7 +530,7 @@ fn cmd_save(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let archive = match matia_core::container::MtaArchive::open(&bytes) {
+    let archive = match matia_kernel::container::MtaArchive::open(&bytes) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
@@ -542,7 +545,7 @@ fn cmd_save(args: &[String]) -> ExitCode {
         eprintln!("MT-1004 容器缺少 content.canonical，无法保存");
         return ExitCode::FAILURE;
     };
-    let tree = match matia_core::doc::Tree::from_canonical_bytes(canonical) {
+    let tree = match matia_kernel::doc::Tree::from_canonical_bytes(canonical) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("{e}");
@@ -551,14 +554,14 @@ fn cmd_save(args: &[String]) -> ExitCode {
     };
     // 附属条目（content.json / resources/** / meta/** / 未知条目）逐字节透传：
     // 保存不得把"打开时不存在于内存"的条目悄悄丢掉。
-    let extras = match matia_core::mtafile::passthrough_entries(&bytes) {
+    let extras = match matia_kernel::mtafile::passthrough_entries(&bytes) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::FAILURE;
         }
     };
-    match matia_core::mtafile::save_book(
+    match matia_kernel::mtafile::save_book(
         std::path::Path::new(&output),
         &tree,
         Some(manifest),
@@ -640,7 +643,7 @@ fn cmd_verify(args: &[String]) -> ExitCode {
         }
         let manifest = zipread::read_entry(&bytes, "manifest.json").unwrap_or_default();
         let required = extract_json_str_array(&manifest, "\"features_required\"");
-        if let Err(e) = matia_core::doc::check_features(&required) {
+        if let Err(e) = matia_kernel::doc::check_features(&required) {
             eprintln!("{e}");
             eprintln!("（--strict：读取器打开文档时必须执行本检查，mta-spec §2）");
             return ExitCode::FAILURE;
@@ -659,7 +662,7 @@ fn cmd_verify(args: &[String]) -> ExitCode {
     } else {
         bytes.clone()
     };
-    if let Err(e) = matia_core::doc::Tree::from_canonical_bytes(&canonical) {
+    if let Err(e) = matia_kernel::doc::Tree::from_canonical_bytes(&canonical) {
         eprintln!("{e}");
         return ExitCode::FAILURE;
     }
@@ -708,7 +711,7 @@ fn cmd_verify(args: &[String]) -> ExitCode {
         .next()
         .and_then(|l| l.strip_prefix("format_version\t"))
         .and_then(|v| v.parse::<u16>().ok())
-        .map(matia_core::doc::is_readable)
+        .map(matia_kernel::doc::is_readable)
         .unwrap_or(false);
     report(ver_ok, "doc.format_version", "格式版本不可读");
     if !ver_ok {
@@ -752,7 +755,7 @@ fn cmd_verify_rules(
     heading_size: Option<f64>,
     tpl_heading_size: Option<f64>,
 ) -> ExitCode {
-    use matia_core::verify::{
+    use matia_kernel::verify::{
         citation_ids_from_node_ids, rule_heading_style, rule_ref_order, Severity, Violation,
     };
 
@@ -790,8 +793,8 @@ fn cmd_verify_rules(
     total += 1;
     match (heading_size, tpl_heading_size) {
         (Some(actual), Some(expected)) => {
-            let a = matia_core::geom::Length::from_milli((actual * 1000.0) as i32);
-            let e = matia_core::geom::Length::from_milli((expected * 1000.0) as i32);
+            let a = matia_kernel::geom::Length::from_milli((actual * 1000.0) as i32);
+            let e = matia_kernel::geom::Length::from_milli((expected * 1000.0) as i32);
             match rule_heading_style(a, e) {
                 None => report(true, "heading.font", ""),
                 Some(v) => {
@@ -923,9 +926,9 @@ fn cmd_lines(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let width_len = matia_core::geom::Length::from_milli((width * 1000.0) as i32);
-    let em_len = matia_core::geom::Length::from_milli((em * 1000.0) as i32);
-    let spans = matia_core::line::break_paragraph(&text, width_len, em_len);
+    let width_len = matia_kernel::geom::Length::from_milli((width * 1000.0) as i32);
+    let em_len = matia_kernel::geom::Length::from_milli((em * 1000.0) as i32);
+    let spans = matia_kernel::line::break_paragraph(&text, width_len, em_len);
     let chars: Vec<char> = text.chars().collect();
     println!(
         "断行结果：{} 行（行宽 {}pt，字号 {}pt）",
@@ -953,7 +956,7 @@ fn cmd_lines(args: &[String]) -> ExitCode {
 /// 排版门面的最小实现（§32 R2：默认实现即真实语义，这里只需一个零字段载体）。
 struct FlowEngine;
 
-impl matia_core::facade::LayoutEngine for FlowEngine {}
+impl matia_kernel::facade::LayoutEngine for FlowEngine {}
 
 /// 一次排版，三种输出（验证"一份文件多形态"的核心命令）。
 fn cmd_typeset(args: &[String]) -> ExitCode {
@@ -1020,16 +1023,16 @@ fn cmd_typeset(args: &[String]) -> ExitCode {
 
     // 演示版：16:9 一块一屏；讲义版：A4 连续排
     let mut setup = if deck {
-        matia_core::layout::PageSetup::slide_16x9()
+        matia_kernel::layout::PageSetup::slide_16x9()
     } else {
-        matia_core::layout::PageSetup::a4_default()
+        matia_kernel::layout::PageSetup::a4_default()
     };
     if !deck {
-        setup.body_size = matia_core::geom::Length::from_milli((size_pt * 1000.0) as i32);
+        setup.body_size = matia_kernel::geom::Length::from_milli((size_pt * 1000.0) as i32);
     }
-    let blocks = matia_core::layout::paragraphs_from_text(&text);
+    let blocks = matia_kernel::layout::paragraphs_from_text(&text);
     let res = if deck {
-        matia_core::layout::layout_slides(&blocks, &font, &setup)
+        matia_kernel::layout::layout_slides(&blocks, &font, &setup)
     } else {
         // TD-23：版心高度放不下一行时核心返回 MT-2002；这里必须把它打出来并 exit 1，
         // 否则 `layout_blocks` 会退回空结果，CLI 静默产出空文档、退出码仍是 0。
@@ -1050,9 +1053,9 @@ fn cmd_typeset(args: &[String]) -> ExitCode {
         .unwrap_or_else(|| "doc".into());
 
     // 统一走导出器注册表（开发文档 §22：唯一扩展点）
-    let registry = matia_core::render::registry::Registry::with_builtin();
-    let opts = matia_core::render::registry::ExportOpts::new(stem.clone());
-    let need = matia_core::render::registry::Capabilities {
+    let registry = matia_kernel::render::registry::Registry::with_builtin();
+    let opts = matia_kernel::render::registry::ExportOpts::new(stem.clone());
+    let need = matia_kernel::render::registry::Capabilities {
         tables: false,
         columns: false,
         math: false,
@@ -1068,9 +1071,9 @@ fn cmd_typeset(args: &[String]) -> ExitCode {
                 Vec::new()
             })
     };
-    let pdf = export(matia_core::render::registry::ExporterId::Pdf);
-    let html = export(matia_core::render::registry::ExporterId::Html);
-    let svg = export(matia_core::render::registry::ExporterId::Svg);
+    let pdf = export(matia_kernel::render::registry::ExporterId::Pdf);
+    let html = export(matia_kernel::render::registry::ExporterId::Html);
+    let svg = export(matia_kernel::render::registry::ExporterId::Svg);
 
     let p_pdf = format!("{outdir}/{stem}.pdf");
     let p_html = format!("{outdir}/{stem}.html");
@@ -1151,18 +1154,18 @@ fn cmd_bench(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let setup = matia_core::layout::PageSetup::a4_default();
+    let setup = matia_kernel::layout::PageSetup::a4_default();
     // 构造 size 个段落，模拟 100 页量级
     let para = "二次函数的图像是一条抛物线，顶点决定最值，对称轴决定单调性。这一段用于性能测量，长度接近真实正文。";
-    let blocks: Vec<(matia_core::layout::BlockKind, String)> = (0..size)
+    let blocks: Vec<(matia_kernel::layout::BlockKind, String)> = (0..size)
         .map(|k| {
             if k % 10 == 0 {
                 (
-                    matia_core::layout::BlockKind::Heading1,
+                    matia_kernel::layout::BlockKind::Heading1,
                     format!("第 {} 节 标题", k / 10 + 1),
                 )
             } else {
-                (matia_core::layout::BlockKind::Paragraph, para.to_string())
+                (matia_kernel::layout::BlockKind::Paragraph, para.to_string())
             }
         })
         .collect();
@@ -1170,9 +1173,9 @@ fn cmd_bench(args: &[String]) -> ExitCode {
     // T-032 双口径：每轮先量"仅排版"，紧接着量"排版 + PDF 导出"。
     // 导出走与 `matia build` 相同的唯一入口 `Registry::export`，能力需求全 false
     //（bench 语料只有正文块，没有表格/公式/浮动体/动效，不会因能力不足被拒）。
-    let registry = matia_core::render::registry::Registry::with_builtin();
-    let export_opts = matia_core::render::registry::ExportOpts::new("bench");
-    let export_need = matia_core::render::registry::Capabilities {
+    let registry = matia_kernel::render::registry::Registry::with_builtin();
+    let export_opts = matia_kernel::render::registry::ExportOpts::new("bench");
+    let export_need = matia_kernel::render::registry::Capabilities {
         tables: false,
         columns: false,
         math: false,
@@ -1184,12 +1187,12 @@ fn cmd_bench(args: &[String]) -> ExitCode {
     let mut export_samples = Vec::with_capacity(rounds);
     for _ in 0..rounds {
         let t = std::time::Instant::now();
-        let res = matia_core::layout::layout_blocks(&blocks, &font, &setup);
+        let res = matia_kernel::layout::layout_blocks(&blocks, &font, &setup);
         let layout_us = t.elapsed().as_micros() as u64;
 
         let t = std::time::Instant::now();
         let pdf = match registry.export(
-            matia_core::render::registry::ExporterId::Pdf,
+            matia_kernel::render::registry::ExporterId::Pdf,
             &res,
             &font,
             &export_opts,
@@ -1225,7 +1228,7 @@ fn cmd_bench(args: &[String]) -> ExitCode {
     let export_per_page_ms = export_total_ms as f64 / pages.max(1) as f64;
     let export_100p = (export_per_page_ms * 100.0) as u64;
 
-    use matia_core::budget::{check, BudgetVerdict, B1_100P_TOTAL, EXPORT_PDF, PAGE_LAYOUT};
+    use matia_kernel::budget::{check, BudgetVerdict, B1_100P_TOTAL, EXPORT_PDF, PAGE_LAYOUT};
     let page_ms = per_page_ms.round() as u64;
     let export_page_ms = export_per_page_ms.round() as u64;
     println!("测量：{pages} 页 / {glyphs} 字形 / 中位耗时 {total_ms} ms（{rounds} 轮）");

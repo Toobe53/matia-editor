@@ -1305,6 +1305,7 @@ name = "matia-cli"
 version = "0.1.0"
 dependencies = [
  "matia-core",
+ "matia-kernel",
  "matia-plugin",
  "matia-presenter",
  "skrifa 0.50.0",

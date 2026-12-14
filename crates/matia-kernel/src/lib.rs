@@ -8,6 +8,9 @@
 //! 五域现状（写"已支持"前先读这里）：
 //!
 //! - [`layout`]：排版域，已转发 `matia_core::layout` 的现有公开面；
+//! - [`doc`] / [`geom`] / [`line`] / [`render`] / [`mtafile`] / [`container`] /
+//!   [`verify`] / [`budget`] / [`facade`]：K0-b 为 CLI 经门面访问内核而增补的纯转发模块，
+//!   各自 `pub use` 对应 `matia_core` 模块的公开面，不含业务；
 //! - [`graphics`]：矢量域，占位模块（`matia-graphics` 尚未建立，K1）；
 //! - [`image`]：图像域，占位模块（`matia-image` 尚未建立，K2）；
 //! - [`anim`]：动画域，占位模块（`matia-anim` 尚未建立，K3）；
@@ -23,7 +26,16 @@
 #![deny(missing_docs)]
 
 pub mod anim;
+pub mod budget;
+pub mod container;
+pub mod doc;
+pub mod facade;
+pub mod geom;
 pub mod graphics;
 pub mod image;
 pub mod layout;
+pub mod line;
+pub mod mtafile;
 pub mod plugin;
+pub mod render;
+pub mod verify;
