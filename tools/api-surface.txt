@@ -15,8 +15,8 @@
 # 注意：从本表消失（降级 pub(crate)/删除）不算红，只打提示——因为 §32 R1 的收窄
 #       工作（docs/dev/api-narrowing-plan.md S2–S8）正在把 pub fn 一批批降级。
 #
-# 条目数：416（其中契约 51，非契约 365）
-# 按 crate：matia-cli 3 / matia-core 240 / matia-desktop 71 / matia-ffi 14 / matia-i18n 2 / matia-plugin 42 / matia-presenter 28
+# 条目数：699（其中契约 53，非契约 646）
+# 按 crate：matia-abi 60 / matia-cli 3 / matia-core 312 / matia-desktop 135 / matia-ffi 14 / matia-graphics 45 / matia-i18n 2 / matia-plugin 47 / matia-presenter 81
 matia-cli/pdfwrite.rs	one_page_pdf	非契约
 matia-cli/pdfwrite.rs	sanitize_ascii	非契约
 matia-cli/zipread.rs	read_entry	非契约
@@ -479,11 +479,51 @@ matia-ffi/lib.rs	matia_release_frame	契约
 matia-ffi/lib.rs	matia_set_font	契约
 matia-ffi/lib.rs	matia_set_page	契约
 matia-ffi/lib.rs	matia_version	契约
+matia-graphics/export.rs	format_length	非契约
+matia-graphics/export.rs	pdf_operator	非契约
+matia-graphics/export.rs	to_pdf_ops	非契约
+matia-graphics/export.rs	to_pdf_path_ops	非契约
+matia-graphics/export.rs	to_svg_d	非契约
+matia-graphics/geom.rs	center	非契约
+matia-graphics/geom.rs	contains	非契约
+matia-graphics/geom.rs	expand	非契约
+matia-graphics/geom.rs	from_points	非契约
+matia-graphics/geom.rs	height	非契约
+matia-graphics/geom.rs	intersects	非契约
+matia-graphics/geom.rs	new	非契约
+matia-graphics/geom.rs	new	非契约
+matia-graphics/geom.rs	snap_length	非契约
+matia-graphics/geom.rs	snap_point	非契约
+matia-graphics/geom.rs	snap_point	非契约
+matia-graphics/geom.rs	union	非契约
+matia-graphics/geom.rs	width	非契约
+matia-graphics/math.rs	deg_to_micro	非契约
+matia-graphics/math.rs	div_round	非契约
+matia-graphics/math.rs	div_round_i128	非契约
+matia-graphics/math.rs	isqrt	非契约
+matia-graphics/math.rs	sin_cos_micro	非契约
 matia-graphics/node.rs	new	非契约
+matia-graphics/path.rs	bounds	非契约
 matia-graphics/path.rs	empty	非契约
+matia-graphics/path.rs	flatten	非契约
 matia-graphics/path.rs	from_path_cmds	非契约
+matia-graphics/path.rs	from_segments	非契约
+matia-graphics/path.rs	hit_test_fill	非契约
+matia-graphics/path.rs	hit_test_stroke	非契约
 matia-graphics/path.rs	is_empty	非契约
 matia-graphics/path.rs	len	非契约
+matia-graphics/shapes.rs	arc	非契约
+matia-graphics/shapes.rs	arrow	非契约
+matia-graphics/shapes.rs	bezier	非契约
+matia-graphics/shapes.rs	callout	非契约
+matia-graphics/shapes.rs	circle	非契约
+matia-graphics/shapes.rs	composite	非契约
+matia-graphics/shapes.rs	ellipse	非契约
+matia-graphics/shapes.rs	polygon	非契约
+matia-graphics/shapes.rs	polyline	非契约
+matia-graphics/shapes.rs	rect	非契约
+matia-graphics/shapes.rs	rounded_rect	非契约
+matia-graphics/shapes.rs	star	非契约
 matia-i18n/lib.rs	is_rtl	非契约
 matia-i18n/lib.rs	t	非契约
 matia-plugin/error.rs	new	非契约

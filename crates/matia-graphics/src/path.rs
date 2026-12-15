@@ -4,6 +4,8 @@
 //!
 //! 坐标全部使用 [`Length`]（1/1000pt 定点），与 ADR-0002 一致。
 
+use crate::geom::Rect;
+use crate::math::div_round_i128;
 use matia_core::geom::Length;
 use matia_core::outline::{PathCmd, Point as OutlinePoint};
 
@@ -130,6 +132,201 @@ impl Path {
     pub fn is_empty(&self) -> bool {
         self.segments.is_empty()
     }
+
+    /// 由段序列直接构造路径（crate 内构造器使用，调用方需保证段不变量）。
+    pub(crate) fn from_segments(segments: Vec<PathSegment>) -> Self {
+        Self { segments }
+    }
+
+    /// 把路径展开为折线（每条子路径一个点序列），曲线按固定步数采样。
+    pub(crate) fn flatten(&self) -> Vec<Vec<Point>> {
+        const QUAD_STEPS: i64 = 8;
+        const CUBIC_STEPS: i64 = 12;
+        let mut subpaths: Vec<Vec<Point>> = Vec::new();
+        let mut current: Vec<Point> = Vec::new();
+        let mut start = Point::default();
+        let mut cursor = Point::default();
+        for segment in &self.segments {
+            match *segment {
+                PathSegment::MoveTo(point) => {
+                    if !current.is_empty() {
+                        subpaths.push(std::mem::take(&mut current));
+                    }
+                    start = point;
+                    cursor = point;
+                    current.push(point);
+                }
+                PathSegment::LineTo(point) => {
+                    current.push(point);
+                    cursor = point;
+                }
+                PathSegment::QuadTo(control, end) => {
+                    let p0 = cursor;
+                    for i in 1..=QUAD_STEPS {
+                        let w0 = (QUAD_STEPS - i) * (QUAD_STEPS - i);
+                        let w1 = 2 * i * (QUAD_STEPS - i);
+                        let w2 = i * i;
+                        let denominator = (QUAD_STEPS * QUAD_STEPS) as i128;
+                        current.push(weighted_point(
+                            &[(w0, p0), (w1, control), (w2, end)],
+                            denominator,
+                        ));
+                    }
+                    cursor = end;
+                }
+                PathSegment::CurveTo(c1, c2, end) => {
+                    let p0 = cursor;
+                    for i in 1..=CUBIC_STEPS {
+                        let a = CUBIC_STEPS - i;
+                        let w0 = a * a * a;
+                        let w1 = 3 * i * a * a;
+                        let w2 = 3 * i * i * a;
+                        let w3 = i * i * i;
+                        let denominator = (CUBIC_STEPS * CUBIC_STEPS * CUBIC_STEPS) as i128;
+                        current.push(weighted_point(
+                            &[(w0, p0), (w1, c1), (w2, c2), (w3, end)],
+                            denominator,
+                        ));
+                    }
+                    cursor = end;
+                }
+                PathSegment::Close => {
+                    if let Some(first) = current.first().copied() {
+                        if current.last().copied() != Some(first) {
+                            current.push(first);
+                        }
+                    }
+                    cursor = start;
+                    if !current.is_empty() {
+                        subpaths.push(std::mem::take(&mut current));
+                    }
+                }
+            }
+        }
+        if !current.is_empty() {
+            subpaths.push(current);
+        }
+        subpaths
+    }
+
+    /// 轴对齐边界框；空路径返回 `None`。
+    ///
+    /// 曲线按固定步数展开为折线，边界为采样点的外接框。
+    pub fn bounds(&self) -> Option<Rect> {
+        let mut points: Vec<Point> = Vec::new();
+        for subpath in self.flatten() {
+            points.extend(subpath);
+        }
+        Rect::from_points(&points)
+    }
+
+    /// 命中测试（填充）：按奇偶规则判断点是否在路径内部。
+    pub fn hit_test_fill(&self, point: Point) -> bool {
+        let mut inside = false;
+        for polyline in self.flatten() {
+            if point_in_polygon(&polyline, point) {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+
+    /// 命中测试（描边）：点到路径折线的距离是否不超过 `tolerance`。
+    ///
+    /// `tolerance` 为负时恒为 `false`；曲线按折线近似。
+    pub fn hit_test_stroke(&self, point: Point, tolerance: Length) -> bool {
+        let tolerance_milli = tolerance.milli();
+        if tolerance_milli < 0 {
+            return false;
+        }
+        let tolerance_sq = (tolerance_milli as i128) * (tolerance_milli as i128);
+        for polyline in self.flatten() {
+            if polyline.len() == 1 {
+                let dx = polyline[0].x.milli() as i128 - point.x.milli() as i128;
+                let dy = polyline[0].y.milli() as i128 - point.y.milli() as i128;
+                if dx * dx + dy * dy <= tolerance_sq {
+                    return true;
+                }
+            }
+            for pair in polyline.windows(2) {
+                if point_to_segment_within(point, pair[0], pair[1], tolerance_sq) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+fn weighted_point(weights: &[(i64, Point)], denominator: i128) -> Point {
+    let mut x = 0i128;
+    let mut y = 0i128;
+    for &(weight, point) in weights {
+        let weight = weight as i128;
+        x += weight * point.x.milli() as i128;
+        y += weight * point.y.milli() as i128;
+    }
+    Point {
+        x: Length::from_milli(div_round_i128(x, denominator) as i32),
+        y: Length::from_milli(div_round_i128(y, denominator) as i32),
+    }
+}
+
+/// 奇偶规则：点是否在多边形内（水平射线法，全程整数比较）。
+fn point_in_polygon(polyline: &[Point], point: Point) -> bool {
+    if polyline.len() < 3 {
+        return false;
+    }
+    let px = point.x.milli() as i128;
+    let py = point.y.milli() as i128;
+    let mut inside = false;
+    let count = polyline.len();
+    for i in 0..count {
+        let a = polyline[i];
+        let b = polyline[(i + 1) % count];
+        let ax = a.x.milli() as i128;
+        let ay = a.y.milli() as i128;
+        let bx = b.x.milli() as i128;
+        let by = b.y.milli() as i128;
+        if (ay > py) != (by > py) {
+            let lhs = (px - ax) * (by - ay);
+            let rhs = (py - ay) * (bx - ax);
+            let crosses_right = if by > ay { lhs < rhs } else { lhs > rhs };
+            if crosses_right {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+/// 点到线段距离是否不超过容差（整数平方比较，不做开方）。
+fn point_to_segment_within(point: Point, a: Point, b: Point, tolerance_sq: i128) -> bool {
+    let px = point.x.milli() as i128;
+    let py = point.y.milli() as i128;
+    let ax = a.x.milli() as i128;
+    let ay = a.y.milli() as i128;
+    let bx = b.x.milli() as i128;
+    let by = b.y.milli() as i128;
+    let dx = bx - ax;
+    let dy = by - ay;
+    let len_sq = dx * dx + dy * dy;
+    let qx = px - ax;
+    let qy = py - ay;
+    if len_sq == 0 {
+        return qx * qx + qy * qy <= tolerance_sq;
+    }
+    let dot = qx * dx + qy * dy;
+    if dot <= 0 {
+        return qx * qx + qy * qy <= tolerance_sq;
+    }
+    if dot >= len_sq {
+        let rx = px - bx;
+        let ry = py - by;
+        return rx * rx + ry * ry <= tolerance_sq;
+    }
+    let cross = dx * qy - dy * qx;
+    cross * cross <= tolerance_sq * len_sq
 }
 
 /// 下标 0 归为“首条指令不是 MoveTo”，其余归为“缺少 MoveTo”。
