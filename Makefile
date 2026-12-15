@@ -1,6 +1,6 @@
 PYTHON ?= python3
 # Matia 常用动作（make 目标只是别名，真正逻辑在 scripts/ 与 tools/）
-.PHONY: help gates test sample boot docs clean bench std
+.PHONY: help gates test sample boot docs clean bench std fast-flutter run-macos
 
 help:
 	@echo "make boot    新机器一键到绿（scripts/bootstrap.sh）"
@@ -10,6 +10,8 @@ help:
 	@echo "make docs    重新生成所有 docx"
 	@echo "make bench   性能预算实测（G8）"
 	@echo "make std     规范集自检（编号/可检查性/PR 覆盖）"
+	@echo "make fast-flutter  flutter analyze + flutter test（MIG-1 起）"
+	@echo "make run-macos     flutter run -d macos（MIG-1 起）"
 
 disk-check:
 	@avail=$$(df -k . | tail -1 | awk '{print $$4}'); \
@@ -26,6 +28,12 @@ fast:
 	cargo fmt --all --check
 	bash tools/check-code-rules.sh
 	cargo test --workspace --lib
+
+fast-flutter:
+	cd flutter && flutter analyze && flutter test
+
+run-macos:
+	cd flutter && flutter run -d macos
 
 land:
 	@$(MAKE) -s fast
