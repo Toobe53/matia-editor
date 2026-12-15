@@ -6,7 +6,7 @@
 
 > 一个"会自己排版"的文档编辑器：你只管写字，版面由引擎算；同一份文档在电脑、平板、手机上打开，排出来一模一样，导出能直接送印刷厂。
 
-**当前状态**：仓库骨架可编译、可测试、8 道质量门可运行（55 个测试全绿）。真实排版在 M1 实现。
+**当前状态**：仓库可编译、可测试，质量门 `make gates`（23 步）可运行。测试数与门禁步数以当日命令输出为准（例如 `grep -rho '#\[test\]' crates --include='*.rs' | wc -l`）；当日实测值见下方"质量门"一节。真实排版在 M1 实现。
 
 ---
 
@@ -14,14 +14,16 @@
 
 ```bash
 cargo build
-cargo test --workspace                    # 55 个测试
+cargo test --workspace                    # 测试数随代码增长，以当日输出为准
 ./target/debug/matia-cli build bench/b1-stress-book/book.mta -o out/b1.pdf
 ./target/debug/matia-cli dump-doc bench/b1-stress-book/book.mta -o out/b1.canonical
 ./target/debug/matia-cli verify out/b1.canonical --check all
 ./target/debug/matia-cli lines bench/oracle/sample.txt --width 80 --em 10  # 看断行结果
 ```
 
-## 八道质量门
+## 质量门
+
+> 数字以当日命令输出为准：`make gates` = **23 步**；测试数 = `grep -rho '#\[test\]' crates --include='*.rs' | wc -l`（2026-12-15 实测 764）。下面是旧的手工分项清单：
 
 ```bash
 cargo fmt --all --check                                            # G1
@@ -72,7 +74,7 @@ docker/visual/            基线固定镜像
 | 文档 | 回答什么 |
 |---|---|
 | `Matia-产品需求文档-v2.0.md` | 做什么（55 条决策、验收标准） |
-| `Matia-产品开发文档-v1.1.md` | 怎么建（35 条工程决策、8 道门） |
+| `Matia-产品开发文档-v1.1.md` | 怎么建（35 条工程决策；质量门以 `make gates` 为准） |
 | `Matia-ADR-合集.md` | 每个技术选择为什么这么定（13 条） |
 | `Matia-开发手册-入门篇.md` | 外行 30 分钟看懂 |
 | `Matia-开发手册-日常篇.md` | 每天怎么干活、红了怎么排 |
