@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """ABI v3 函数清单校验 + dart:ffi 绑定桩生成（MIG-0-a）。
 
-单一真源：docs/dev/abi-functions.txt（12 组、约 60 个代表函数，只增不删）。
+单一真源：abi/v3/functions.txt（12 组、约 60 个代表函数，只增不删）。
+旧路径 docs/dev/abi-functions.txt 保留作兼容回退：新路径不存在时自动改用它。
 本脚本只做两件事（标准库、无网络、输出确定性）：
 
     --check                 校验清单：条目/总行数 55..65、函数名唯一且 matia_ 前缀、
@@ -27,8 +28,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_MANIFEST = ROOT / "docs" / "dev" / "abi-functions.txt"
-MANIFEST_LABEL = "docs/dev/abi-functions.txt"
+DEFAULT_MANIFEST = ROOT / "abi" / "v3" / "functions.txt"
+LEGACY_MANIFEST = ROOT / "docs" / "dev" / "abi-functions.txt"
+MANIFEST_LABEL = "abi/v3/functions.txt"
 
 # 验收区间：条目数与文件总行数都必须落在 55..65（约 60 个代表函数）。
 MIN_ENTRIES = 55
@@ -234,17 +236,22 @@ def main(argv: list[str] | None = None) -> int:
         description="校验 matia ABI v3 函数清单并生成 dart:ffi 绑定桩（确定性、仅标准库）。",
         epilog="退出码：0 通过；1 清单漂移/无法生成；2 用法错误。",
     )
-    ap.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST,
-                    help=f"清单路径（默认 {MANIFEST_LABEL}）")
+    ap.add_argument("--manifest", type=Path, default=None,
+                    help=f"清单路径（默认 {MANIFEST_LABEL}；不存在时回退旧路径）")
     ap.add_argument("--check", action="store_true",
                     help="校验清单一致性及能否生成 dart:ffi 绑定桩")
     ap.add_argument("--emit-dart", nargs="?", const="-", default=None, metavar="PATH",
                     help="生成 dart:ffi 绑定桩；省略 PATH 或写 - 输出到 stdout")
     args = ap.parse_args(argv)
+    manifest = args.manifest
+    if manifest is None:
+        manifest = DEFAULT_MANIFEST
+        if not manifest.exists() and LEGACY_MANIFEST.exists():
+            manifest = LEGACY_MANIFEST
 
     # 无动作时默认按 --check 处理，避免“什么都不做也绿”。
     check = args.check or args.emit_dart is None
-    entries, line_count, errors = parse_manifest(args.manifest)
+    entries, line_count, errors = parse_manifest(manifest)
 
     dart = ""
     if not errors:
@@ -260,12 +267,12 @@ def main(argv: list[str] | None = None) -> int:
     if errors:
         for err in errors:
             print(f"❌ {err}", file=sys.stderr)
-        print(f"gen-abi: FAIL {len(errors)} 项（{args.manifest}）", file=sys.stderr)
+        print(f"gen-abi: FAIL {len(errors)} 项（{manifest}）", file=sys.stderr)
         return 1
 
     status = (
         f"gen-abi: OK {len(entries)} 个函数 / {line_count} 行 / {len(GROUPS)} 组，"
-        f"dart:ffi 桩 {dart.count('lookupFunction<')} 个（{args.manifest}）"
+        f"dart:ffi 桩 {dart.count('lookupFunction<')} 个（{manifest}）"
     )
 
     if args.emit_dart is not None:

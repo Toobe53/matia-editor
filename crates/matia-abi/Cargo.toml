@@ -1,0 +1,13 @@
+[package]
+name = "matia-abi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Matia ABI v3 C 导出（壳层唯一稳定面，MIG-0）"
+
+[dependencies]
+matia-core.workspace = true
+matia-kernel.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]

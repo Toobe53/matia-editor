@@ -1,0 +1,1483 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The Matia Authors
+//! `matia-abi`：Matia ABI v3 C 导出骨架（MIG-0-c）。
+//!
+//! 单一真源是 `abi/v3/functions.txt`（12 组、60 个代表函数、只增不删）。
+//! 本 crate 对每个函数导出免修饰的 C 符号（`pub unsafe extern "C" fn`），签名与清单一致；
+//! 不依赖 `matia-ffi`（它已有 14 个同名导出），转发逻辑直接经 `matia-kernel` /
+//! `matia-core` 实现，避免链接期重复符号。
+//!
+//! # 能力诚实（2026-12-15）
+//!
+//! 已真实转发（与 `matia-ffi` 的既有能力等价）：
+//! `matia_open` / `matia_open_font` / `matia_kernel_open` / `matia_kernel_close` /
+//! `matia_free` / `matia_layout` / `matia_set_font` / `matia_set_page` /
+//! `matia_page_count` / `matia_doc_len` / `matia_page_size_px` /
+//! `matia_acquire_frame` / `matia_present` / `matia_release_frame` /
+//! `matia_version` / `matia_abi_version` / `matia_last_error`。
+//!
+//! 其余函数返回统一错误码 [`MATIA_ERR_NOT_IMPLEMENTED`]（i32 函数）或 `0`
+//! （返回 u64 / 指针的函数）并把 MT-8002 写进 [`matia_last_error`]——
+//! 只是骨架，不做假实现。
+//!
+//! # 错误码约定（`flutter-shell-spec.md` §4.1）
+//!
+//! 返回 `i32` 的函数：0 = 成功，负数为 ABI 层 `MT-8xxx` 分类；具体内核编号用
+//! [`matia_last_error`] 取（正数，如 1002 / 3001 / 8002）。
+#![deny(missing_docs)]
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+use matia_core::error::Code;
+use matia_core::raster::Renderer;
+use matia_kernel::container::MtaArchive;
+use matia_kernel::doc::{check_features, Tree, SUPPORTED_FORMAT};
+use matia_kernel::layout::{LayoutResult, PageSetup};
+
+/// ABI v3 主版本号。
+pub const MATIA_ABI_MAJOR: u32 = 3;
+/// ABI v3 次版本号。
+pub const MATIA_ABI_MINOR: u32 = 0;
+/// `FrameView::abi` 的当前取值（壳层启动时比对）。
+pub const MATIA_FRAME_ABI: u32 = MATIA_ABI_MAJOR;
+
+/// 成功。
+pub const MATIA_OK: i32 = 0;
+/// MT-8001：非法参数。
+pub const MATIA_ERR_INVALID: i32 = -8001;
+/// MT-8002：该 ABI 函数在本版尚未实现（骨架占位）。
+pub const MATIA_ERR_NOT_IMPLEMENTED: i32 = -8002;
+/// MT-8003：未设置字体，无法排版。
+pub const MATIA_ERR_NO_FONT: i32 = -8003;
+/// MT-8004：字体字节解析失败。
+pub const MATIA_ERR_FONT_INVALID: i32 = -8004;
+/// MT-8005：上一帧尚未归还。
+pub const MATIA_ERR_FRAME_NOT_RELEASED: i32 = -8005;
+/// MT-8006：排版或光栅化失败（具体编号看 `matia_last_error`）。
+pub const MATIA_ERR_LAYOUT: i32 = -8006;
+/// MT-8007：内部不变量被破坏。
+pub const MATIA_ERR_INTERNAL: i32 = -8007;
+
+/// MT-8001（写进 `matia_last_error` 的编号）。
+const MT_INVALID: i32 = 8001;
+/// MT-8002（写进 `matia_last_error` 的编号）。
+const MT_NOT_IMPLEMENTED: i32 = 8002;
+/// MT-8005（写进 `matia_last_error` 的编号）。
+const MT_FRAME_BORROWED: i32 = 8005;
+/// MT-8007（写进 `matia_last_error` 的编号）。
+const MT_INTERNAL: i32 = 8007;
+/// 未给字体时 `matia_layout` 报的 MT 编号（MT-3001 字体读不到/解析失败）。
+const MT_NO_FONT: i32 = Code::FontUnreadable as i32;
+/// 容器损坏（zip 条目缺失/不是合法容器）。
+const MT_CONTAINER: i32 = Code::DocContainerBroken as i32;
+/// 默认光栅化 DPI（`matia_layout` 用它在没有壳层尺寸时定帧大小）。
+const DEFAULT_DPI: u32 = 96;
+/// 单边最大像素数（防壳层传 10 万进来一把吃掉几百 MB）。
+const MAX_FRAME_PX: u32 = 16384;
+
+/// 最近一次全局错误（打开失败、无句柄的调用、未实现函数）。
+static GLOBAL_ERROR: AtomicI32 = AtomicI32::new(0);
+
+/// 已打开的 handle 注册表：u64 kernel 句柄 == handle 指针位模式。
+///
+/// 只登记本 crate 自己创建且尚未释放的 handle，`matia_last_error(kernel)` 与
+/// `matia_kernel_close(kernel)` 只认表内的 id，避免对任意 u64 解引用。
+fn kernels() -> &'static Mutex<HashMap<u64, usize>> {
+    static KERNELS: OnceLock<Mutex<HashMap<u64, usize>>> = OnceLock::new();
+    KERNELS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_handle(h: *mut MatiaHandle) -> u64 {
+    let key = h as u64;
+    if let Ok(mut map) = kernels().lock() {
+        map.insert(key, h as usize);
+    }
+    key
+}
+
+fn unregister_handle(key: u64) -> bool {
+    match kernels().lock() {
+        Ok(mut map) => map.remove(&key).is_some(),
+        Err(_) => false,
+    }
+}
+
+fn is_registered(key: u64) -> bool {
+    match kernels().lock() {
+        Ok(map) => map.contains_key(&key),
+        Err(_) => false,
+    }
+}
+
+fn lookup_handle(key: u64) -> Option<*mut MatiaHandle> {
+    match kernels().lock() {
+        Ok(map) => map.get(&key).map(|p| *p as *mut MatiaHandle),
+        Err(_) => None,
+    }
+}
+
+/// 记录错误：既写全局槽，也写对应 kernel 句柄的 last_error（若 id 有效）。
+fn record_error(kernel: u64, mt: i32) {
+    GLOBAL_ERROR.store(mt, Ordering::SeqCst);
+    if kernel == 0 {
+        return;
+    }
+    if let Some(ptr) = lookup_handle(kernel) {
+        // SAFETY: ptr 来自注册表，只能是本 crate 创建且尚未释放的 handle。
+        let handle = unsafe { &*ptr };
+        if let Ok(mut st) = handle.state.lock() {
+            st.last_error = mt;
+        }
+    }
+}
+
+fn not_implemented(kernel: u64) -> i32 {
+    record_error(kernel, MT_NOT_IMPLEMENTED);
+    MATIA_ERR_NOT_IMPLEMENTED
+}
+
+fn not_implemented_u64(kernel: u64) -> u64 {
+    record_error(kernel, MT_NOT_IMPLEMENTED);
+    0
+}
+
+/// 一帧的只读视图（壳层在 `release` 之前保证有效）。
+///
+/// `repr(C)` 且字段布局与 `matia-ffi` 的 `FrameView` 一致。
+#[derive(Debug)]
+#[repr(C)]
+pub struct FrameView {
+    /// 结构体版本（= [`MATIA_FRAME_ABI`]）
+    pub abi: u32,
+    /// 像素格式：0 = RGBA8，1 = BGRA8（预乘）
+    pub format: u32,
+    /// 帧序号（每帧递增）
+    pub seq: u64,
+    /// 宽（px）
+    pub width: u32,
+    /// 高（px）
+    pub height: u32,
+    /// 行步长（字节，= width × 4）
+    pub stride: u32,
+    /// 数据长度（字节，u64 定宽）
+    pub len: u64,
+    /// 像素数据指针，仅在 `matia_release_frame` 之前有效
+    pub data: *mut u8,
+}
+
+struct State {
+    borrowed: Option<Box<FrameView>>,
+    /// 与 borrowed 生命周期绑定的像素缓冲（FrameView.data 指向它）
+    pixels: Vec<u8>,
+    seq: u64,
+    /// 打开时传入的容器字节
+    doc: Vec<u8>,
+    /// 解析后的语义树
+    tree: Tree,
+    /// 字体字节（空 = 没设字体）
+    font: Vec<u8>,
+    /// 页面设置（A4 默认）
+    setup: PageSetup,
+    /// 上一次成功排版的结果
+    layout: Option<LayoutResult>,
+    /// 当前页（0 起）
+    page: usize,
+    /// 帧缓冲最近一次按哪个尺寸光栅化
+    raster_size: (u32, u32),
+    /// 帧缓冲对应的页码
+    raster_page: usize,
+    /// 本句柄最近一次失败的 MT 编号（0 = 无错误）
+    last_error: i32,
+}
+
+impl State {
+    fn new(doc: Vec<u8>, tree: Tree, font: Vec<u8>) -> Self {
+        Self {
+            borrowed: None,
+            pixels: Vec::new(),
+            seq: 0,
+            doc,
+            tree,
+            font,
+            setup: PageSetup::a4_default(),
+            layout: None,
+            page: 0,
+            raster_size: (0, 0),
+            raster_page: 0,
+            last_error: 0,
+        }
+    }
+
+    /// 换成新字体/新排版后，缓存的帧就不再可信了。
+    fn invalidate(&mut self) {
+        self.layout = None;
+        self.raster_size = (0, 0);
+        self.pixels.clear();
+    }
+}
+
+/// 一个引擎实例（每个窗口一个）。
+pub struct MatiaHandle {
+    state: Mutex<State>,
+}
+
+/// 打开一个内核实例（不带字体：`matia_layout` 会报 [`MATIA_ERR_NO_FONT`]）。
+///
+/// 入参是 `.mta` 容器字节或裸 `content.canonical` 文本；`ptr == null && len == 0`
+/// 表示空文档（合法）。失败返回空指针，编号用 `matia_last_error(0)` 取。
+///
+/// # Safety
+/// `ptr`/`len` 必须描述一块在本调用期间有效的内存（可为空表示空文档）。
+#[no_mangle]
+pub unsafe extern "C" fn matia_open(ptr: *const u8, len: usize) -> *mut MatiaHandle {
+    // SAFETY: 由调用方保证 ptr/len 描述有效内存。
+    unsafe { open_impl(ptr, len, std::ptr::null(), 0) }
+}
+
+/// 打开一个内核实例并同时给上字体（推荐的入口）。
+///
+/// 字体解析失败同样返回空指针，`matia_last_error(0)` 得到 MT-3001。
+///
+/// # Safety
+/// 两段内存都必须在本调用期间有效；`font_ptr` 不得为空（空字体请用 `matia_open`）。
+#[no_mangle]
+pub unsafe extern "C" fn matia_open_font(
+    ptr: *const u8,
+    len: usize,
+    font_ptr: *const u8,
+    font_len: usize,
+) -> *mut MatiaHandle {
+    // SAFETY: 由调用方保证两段 ptr/len 有效。
+    unsafe { open_impl(ptr, len, font_ptr, font_len) }
+}
+
+/// `matia_open` / `matia_open_font` 的共同实现（错误转成空指针 + MT 编号）。
+unsafe fn open_impl(
+    ptr: *const u8,
+    len: usize,
+    font_ptr: *const u8,
+    font_len: usize,
+) -> *mut MatiaHandle {
+    GLOBAL_ERROR.store(0, Ordering::SeqCst);
+    if ptr.is_null() && len != 0 {
+        GLOBAL_ERROR.store(Code::DocMalformed as i32, Ordering::SeqCst);
+        return std::ptr::null_mut();
+    }
+    let doc: Vec<u8> = if len == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: ptr 非空且 len > 0，由调用方保证这段内存有效。
+        unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec()
+    };
+    let tree = match parse_document(&doc) {
+        Ok(t) => t,
+        Err(mt) => {
+            GLOBAL_ERROR.store(mt, Ordering::SeqCst);
+            return std::ptr::null_mut();
+        }
+    };
+    let font: Vec<u8> = if font_len == 0 {
+        Vec::new()
+    } else {
+        if font_ptr.is_null() {
+            GLOBAL_ERROR.store(MT_NO_FONT, Ordering::SeqCst);
+            return std::ptr::null_mut();
+        }
+        // SAFETY: font_ptr 非空且 font_len > 0，由调用方保证有效。
+        let bytes = unsafe { std::slice::from_raw_parts(font_ptr, font_len) };
+        if Renderer::new(bytes).is_err() {
+            GLOBAL_ERROR.store(MT_NO_FONT, Ordering::SeqCst);
+            return std::ptr::null_mut();
+        }
+        bytes.to_vec()
+    };
+    let h = Box::into_raw(Box::new(MatiaHandle {
+        state: Mutex::new(State::new(doc, tree, font)),
+    }));
+    register_handle(h);
+    h
+}
+
+/// 打开一个内核实例并返回 ABI v3 的 u64 kernel 句柄（0 = 失败）。
+///
+/// 等价于 `matia_open_font` + 把 handle 包装成 u64；失败时错误可用
+/// `matia_last_error(0)` 取。
+///
+/// # Safety
+/// 两段指针/长度必须在本调用期间有效。
+#[no_mangle]
+pub unsafe extern "C" fn matia_kernel_open(
+    doc: *const u8,
+    doc_len: usize,
+    font: *const u8,
+    font_len: usize,
+) -> u64 {
+    // SAFETY: 由调用方保证两段 ptr/len 有效。
+    let h = unsafe { open_impl(doc, doc_len, font, font_len) };
+    if h.is_null() {
+        0
+    } else {
+        h as u64
+    }
+}
+
+/// 关闭一个 u64 kernel 句柄（等价于 `matia_free`）。
+///
+/// # Safety
+/// `kernel` 必须是 `matia_kernel_open` 返回且尚未关闭的 id。
+#[no_mangle]
+pub unsafe extern "C" fn matia_kernel_close(kernel: u64) -> i32 {
+    if kernel == 0 {
+        record_error(0, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    }
+    let ptr = match lookup_handle(kernel) {
+        Some(p) => p,
+        None => {
+            record_error(0, MT_INVALID);
+            return MATIA_ERR_INVALID;
+        }
+    };
+    // SAFETY: ptr 来自注册表，是本 crate 创建的 handle。
+    let rc = unsafe { free_impl(ptr) };
+    if rc == MATIA_OK {
+        unregister_handle(kernel);
+    }
+    rc
+}
+
+/// 返回 ABI 版本：写出 `major`/`minor`，返回值为 `(major << 32) | minor`。
+///
+/// # Safety
+/// `major`/`minor` 要么为空，要么指向可写 u32。
+#[no_mangle]
+pub unsafe extern "C" fn matia_abi_version(major: *mut u32, minor: *mut u32) -> u64 {
+    if !major.is_null() {
+        // SAFETY: 由调用方保证可写。
+        unsafe { major.write(MATIA_ABI_MAJOR) };
+    }
+    if !minor.is_null() {
+        // SAFETY: 由调用方保证可写。
+        unsafe { minor.write(MATIA_ABI_MINOR) };
+    }
+    (u64::from(MATIA_ABI_MAJOR) << 32) | u64::from(MATIA_ABI_MINOR)
+}
+
+/// 最近一次失败的 MT 编号（0 = 无错误）。
+///
+/// `kernel == 0` 时返回全局错误（打开失败/无句柄调用/未实现函数）；
+/// 非 0 时返回该 kernel 句柄自己的 last_error；未知 id 回退到全局错误。
+///
+/// # Safety
+/// `kernel` 要么为 0，要么是 `matia_kernel_open`/`matia_open` 产生且仍有效的句柄。
+#[no_mangle]
+pub unsafe extern "C" fn matia_last_error(kernel: u64) -> i32 {
+    if kernel == 0 {
+        return GLOBAL_ERROR.load(Ordering::SeqCst);
+    }
+    match lookup_handle(kernel) {
+        Some(ptr) => {
+            // SAFETY: ptr 来自注册表，有效。
+            let handle = unsafe { &*ptr };
+            match handle.state.lock() {
+                Ok(st) => st.last_error,
+                Err(_) => MT_INTERNAL,
+            }
+        }
+        None => GLOBAL_ERROR.load(Ordering::SeqCst),
+    }
+}
+
+/// 释放实例。
+///
+/// # Safety
+/// `h` 必须是 `matia_open` 返回且尚未释放的指针；释放后不得再使用。
+#[no_mangle]
+pub unsafe extern "C" fn matia_free(h: *mut MatiaHandle) -> i32 {
+    if h.is_null() {
+        return MATIA_ERR_INVALID;
+    }
+    let key = h as u64;
+    if !is_registered(key) {
+        record_error(0, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    }
+    // SAFETY: 由调用方保证 h 是本 crate 产生的有效句柄。
+    let rc = unsafe { free_impl(h) };
+    if rc == MATIA_OK {
+        unregister_handle(key);
+    }
+    rc
+}
+
+/// 释放 handle 本体（调用方负责登记表）。
+unsafe fn free_impl(h: *mut MatiaHandle) -> i32 {
+    // SAFETY: 调用方保证 h 有效。
+    let handle = unsafe { &*h };
+    match handle.state.lock() {
+        Ok(st) => {
+            if st.borrowed.is_some() {
+                return MATIA_ERR_FRAME_NOT_RELEASED;
+            }
+        }
+        Err(_) => return MATIA_ERR_INTERNAL,
+    }
+    // SAFETY: 调用方保证只释放一次。
+    drop(unsafe { Box::from_raw(h) });
+    MATIA_OK
+}
+
+/// 引擎版本（以 NUL 结尾的静态字符串）。
+#[no_mangle]
+pub extern "C" fn matia_version() -> *const u8 {
+    concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr()
+}
+
+/// 设置/替换字体；成功后缓存的排版与帧作废。
+///
+/// # Safety
+/// `font_ptr`/`font_len` 必须描述一块在本调用期间有效的内存。
+#[no_mangle]
+pub unsafe extern "C" fn matia_set_font(
+    h: *mut MatiaHandle,
+    font_ptr: *const u8,
+    font_len: usize,
+) -> i32 {
+    if h.is_null() {
+        return MATIA_ERR_INVALID;
+    }
+    // SAFETY: h 由调用方保证有效。
+    let handle = unsafe { &*h };
+    let Ok(mut st) = handle.state.lock() else {
+        return MATIA_ERR_INTERNAL;
+    };
+    if font_ptr.is_null() || font_len == 0 {
+        st.last_error = MT_INVALID;
+        return MATIA_ERR_INVALID;
+    }
+    // SAFETY: font_ptr/font_len 见 Safety 段。
+    let bytes = unsafe { std::slice::from_raw_parts(font_ptr, font_len) }.to_vec();
+    if Renderer::new(&bytes).is_err() {
+        st.last_error = MT_NO_FONT;
+        return MATIA_ERR_FONT_INVALID;
+    }
+    st.font = bytes;
+    st.invalidate();
+    st.last_error = 0;
+    MATIA_OK
+}
+
+/// 触发一次真实排版 + 光栅化。
+///
+/// # Safety
+/// `h` 必须是有效句柄。
+#[no_mangle]
+pub unsafe extern "C" fn matia_layout(h: *mut MatiaHandle) -> i32 {
+    if h.is_null() {
+        return MATIA_ERR_INVALID;
+    }
+    // SAFETY: h 由调用方保证有效。
+    let handle = unsafe { &*h };
+    let Ok(mut st) = handle.state.lock() else {
+        return MATIA_ERR_INTERNAL;
+    };
+    if st.font.is_empty() {
+        st.last_error = MT_NO_FONT;
+        return MATIA_ERR_NO_FONT;
+    }
+    let (w, hpx) = page_size_px(&st.setup, DEFAULT_DPI);
+    match render_state(&st, w, hpx) {
+        Ok((res, px)) => {
+            st.layout = Some(res);
+            st.pixels = px;
+            st.raster_size = (w, hpx);
+            st.raster_page = st.page;
+            st.last_error = 0;
+            MATIA_OK
+        }
+        Err(mt) => {
+            st.last_error = mt;
+            MATIA_ERR_LAYOUT
+        }
+    }
+}
+
+/// 打开时传入的容器字节长度。
+///
+/// # Safety
+/// `h` 必须是有效句柄。
+#[no_mangle]
+pub unsafe extern "C" fn matia_doc_len(h: *mut MatiaHandle) -> u64 {
+    if h.is_null() {
+        return 0;
+    }
+    // SAFETY: h 由调用方保证有效。
+    let handle = unsafe { &*h };
+    match handle.state.lock() {
+        Ok(st) => st.doc.len() as u64,
+        Err(_) => 0,
+    }
+}
+
+/// 页数（未排版时返回 0）。
+///
+/// # Safety
+/// `h` 必须是有效句柄。
+#[no_mangle]
+pub unsafe extern "C" fn matia_page_count(h: *mut MatiaHandle) -> u32 {
+    if h.is_null() {
+        return 0;
+    }
+    // SAFETY: h 由调用方保证有效。
+    let handle = unsafe { &*h };
+    match handle.state.lock() {
+        Ok(st) => st
+            .layout
+            .as_ref()
+            .map(|r| r.pages.len().min(u32::MAX as usize) as u32)
+            .map_or(0, |v| v),
+        Err(_) => 0,
+    }
+}
+
+/// 选择要显示的页（0 起）。越界返回 [`MATIA_ERR_INVALID`]。
+///
+/// # Safety
+/// `h` 必须是有效句柄。
+#[no_mangle]
+pub unsafe extern "C" fn matia_set_page(h: *mut MatiaHandle, page: u32) -> i32 {
+    if h.is_null() {
+        return MATIA_ERR_INVALID;
+    }
+    // SAFETY: h 由调用方保证有效。
+    let handle = unsafe { &*h };
+    let Ok(mut st) = handle.state.lock() else {
+        return MATIA_ERR_INTERNAL;
+    };
+    let pages = st.layout.as_ref().map(|r| r.pages.len()).map_or(0, |v| v);
+    if pages == 0 || page as usize >= pages {
+        st.last_error = Code::InternalInvariant as i32;
+        return MATIA_ERR_INVALID;
+    }
+    st.page = page as usize;
+    st.raster_size = (0, 0);
+    st.last_error = 0;
+    MATIA_OK
+}
+
+/// 按 DPI 算出的自然像素尺寸（纸张 pt × dpi / 72）。
+///
+/// # Safety
+/// `out_w`/`out_h` 必须指向可写内存（且与 handle 不重叠）。
+#[no_mangle]
+pub unsafe extern "C" fn matia_page_size_px(
+    h: *mut MatiaHandle,
+    dpi: u32,
+    out_w: *mut u32,
+    out_h: *mut u32,
+) -> i32 {
+    if h.is_null() || out_w.is_null() || out_h.is_null() || dpi == 0 {
+        return MATIA_ERR_INVALID;
+    }
+    // SAFETY: h 由调用方保证有效。
+    let handle = unsafe { &*h };
+    let Ok(st) = handle.state.lock() else {
+        return MATIA_ERR_INTERNAL;
+    };
+    let (w, hpx) = page_size_px(&st.setup, dpi);
+    // SAFETY: out_w/out_h 由调用方保证可写。
+    unsafe {
+        out_w.write(w);
+        out_h.write(hpx);
+    }
+    MATIA_OK
+}
+
+/// 借出当前可读帧；若上一次未归还，返回空指针（MT-8005）。
+///
+/// 已排版时按请求尺寸重新光栅化（同尺寸同页命中缓存）；尚未 `matia_layout`
+/// 时保持全零缓冲（向后兼容只读帧的老壳层）。
+///
+/// # Safety
+/// `h` 必须有效；返回的指针必须经 `matia_release_frame` 归还。
+#[no_mangle]
+pub unsafe extern "C" fn matia_acquire_frame(
+    h: *mut MatiaHandle,
+    width: u32,
+    height: u32,
+) -> *const FrameView {
+    if h.is_null() || width == 0 || height == 0 {
+        return std::ptr::null();
+    }
+    // SAFETY: h 由调用方保证有效。
+    let handle = unsafe { &*h };
+    let Ok(mut st) = handle.state.lock() else {
+        return std::ptr::null();
+    };
+    if st.borrowed.is_some() {
+        st.last_error = MT_FRAME_BORROWED;
+        return std::ptr::null();
+    }
+    st.seq = st.seq.wrapping_add(1);
+    let stride = width.saturating_mul(4);
+    let len = (stride as usize).saturating_mul(height as usize);
+    let cache_hit = st.layout.is_some()
+        && st.raster_size == (width, height)
+        && st.raster_page == st.page
+        && st.pixels.len() == len;
+    if !cache_hit {
+        if st.layout.is_some() {
+            match raster_only(&st, width, height) {
+                Ok(v) if v.len() == len => {
+                    st.pixels = v;
+                    st.raster_size = (width, height);
+                    st.raster_page = st.page;
+                }
+                Ok(_) => {
+                    st.last_error = Code::InternalInvariant as i32;
+                    return std::ptr::null();
+                }
+                Err(mt) => {
+                    st.last_error = mt;
+                    return std::ptr::null();
+                }
+            }
+        } else {
+            st.pixels.clear();
+            st.pixels.resize(len, 0);
+        }
+    }
+    let data = st.pixels.as_mut_ptr();
+    let frame = Box::new(FrameView {
+        abi: MATIA_FRAME_ABI,
+        format: 0,
+        seq: st.seq,
+        width,
+        height,
+        stride,
+        len: len as u64,
+        data,
+    });
+    let ptr = &*frame as *const FrameView;
+    st.borrowed = Some(frame);
+    ptr
+}
+
+/// 提交渲染（软件光栅化没有批次要 flush，保留为 ABI 兼容）。
+///
+/// # Safety
+/// `h` 必须是有效句柄。
+#[no_mangle]
+pub unsafe extern "C" fn matia_present(h: *mut MatiaHandle) -> i32 {
+    if h.is_null() {
+        return MATIA_ERR_INVALID;
+    }
+    MATIA_OK
+}
+
+/// 归还帧。
+///
+/// # Safety
+/// `view` 必须是同一 handle 上 `matia_acquire_frame` 返回的指针，且只能归还一次。
+#[no_mangle]
+pub unsafe extern "C" fn matia_release_frame(h: *mut MatiaHandle, view: *const FrameView) -> i32 {
+    if h.is_null() || view.is_null() {
+        return MATIA_ERR_INVALID;
+    }
+    // SAFETY: h 由调用方保证有效。
+    let handle = unsafe { &*h };
+    let Ok(mut st) = handle.state.lock() else {
+        return MATIA_ERR_INTERNAL;
+    };
+    match st.borrowed.as_ref() {
+        Some(b) if std::ptr::eq(&**b as *const FrameView, view) => {
+            st.borrowed = None;
+            MATIA_OK
+        }
+        _ => MATIA_ERR_INVALID,
+    }
+}
+
+// ---------------------------------------------------------------- 尚未实现（统一错误码）
+
+/// 保存文档到绝对路径（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_save(kernel: u64, _out_ptr: *mut u8, _out_len: *mut u64) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 提交一个事务（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_apply_txn(kernel: u64, _txn: *const u8, _txn_len: usize) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 撤销（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单。
+#[no_mangle]
+pub unsafe extern "C" fn matia_undo(kernel: u64) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 重做（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单。
+#[no_mangle]
+pub unsafe extern "C" fn matia_redo(kernel: u64) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 设置选区（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单。
+#[no_mangle]
+pub unsafe extern "C" fn matia_selection_set(kernel: u64, _start: u64, _end: u64) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 页面几何（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_page_geom(
+    kernel: u64,
+    _page: u32,
+    _out_x: *mut u32,
+    _out_y: *mut u32,
+    _out_w: *mut u32,
+    _out_h: *mut u32,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 大纲（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_outline(kernel: u64, _out_ptr: *mut u8, _out_len: *mut u64) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 设置缩放（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单。
+#[no_mangle]
+pub unsafe extern "C" fn matia_set_zoom(kernel: u64, _zoom_milli: u32) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 请求渲染某页（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单。
+#[no_mangle]
+pub unsafe extern "C" fn matia_request_page(kernel: u64, _page: u32) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 命令列表（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_command_list(
+    kernel: u64,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 调用命令（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_command_invoke(
+    kernel: u64,
+    _id: *const u8,
+    _id_len: usize,
+    _args: *const u8,
+    _args_len: usize,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 查询命令状态（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_command_state(
+    kernel: u64,
+    _id: *const u8,
+    _id_len: usize,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 键位表（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_keymap(kernel: u64, _out_ptr: *mut u8, _out_len: *mut u64) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 轮询事件（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_poll_event(
+    kernel: u64,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 订阅事件（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单。
+#[no_mangle]
+pub unsafe extern "C" fn matia_subscribe(kernel: u64, _mask: u32) -> u64 {
+    not_implemented_u64(kernel)
+}
+
+/// 诊断信息（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_diagnostics(
+    kernel: u64,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 提交异步任务（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_task_submit(
+    kernel: u64,
+    _kind: u32,
+    _args: *const u8,
+    _args_len: usize,
+) -> u64 {
+    not_implemented_u64(kernel)
+}
+
+/// 导出 PDF（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_export_pdf(
+    kernel: u64,
+    _out_path: *const u8,
+    _out_path_len: usize,
+) -> u64 {
+    not_implemented_u64(kernel)
+}
+
+/// 导出 SVG（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_export_svg(
+    kernel: u64,
+    _out_path: *const u8,
+    _out_path_len: usize,
+) -> u64 {
+    not_implemented_u64(kernel)
+}
+
+/// 导出 HTML（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_export_html(
+    kernel: u64,
+    _out_path: *const u8,
+    _out_path_len: usize,
+) -> u64 {
+    not_implemented_u64(kernel)
+}
+
+/// 导出 mdeck（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_export_mdeck(
+    kernel: u64,
+    _out_path: *const u8,
+    _out_path_len: usize,
+) -> u64 {
+    not_implemented_u64(kernel)
+}
+
+/// 图形场景（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_graphics_scene(
+    kernel: u64,
+    _scene: u64,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 创建图形对象（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_graphics_figure_create(
+    kernel: u64,
+    _scene: u64,
+    _figure: *const u8,
+    _figure_len: usize,
+) -> u64 {
+    not_implemented_u64(kernel)
+}
+
+/// 开始路径（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单。
+#[no_mangle]
+pub unsafe extern "C" fn matia_graphics_path_begin(kernel: u64, _scene: u64) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 路径连线（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单。
+#[no_mangle]
+pub unsafe extern "C" fn matia_graphics_path_line_to(
+    kernel: u64,
+    _scene: u64,
+    _x: u32,
+    _y: u32,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 闭合路径（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单。
+#[no_mangle]
+pub unsafe extern "C" fn matia_graphics_path_close(kernel: u64, _scene: u64) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 图像解码（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_image_decode(
+    kernel: u64,
+    _data: *const u8,
+    _data_len: usize,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 图像缩略图（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_image_thumbnail(
+    kernel: u64,
+    _id: u64,
+    _width: u32,
+    _height: u32,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 图像元数据（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_image_metadata(
+    kernel: u64,
+    _id: u64,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 图像蒙版（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_image_mask(
+    kernel: u64,
+    _id: u64,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 动画时间轴（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_anim_timeline(
+    kernel: u64,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 动画采样（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_anim_sample(
+    kernel: u64,
+    _t_ms: u64,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 播放控制（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单。
+#[no_mangle]
+pub unsafe extern "C" fn matia_anim_play_control(kernel: u64, _op: u32) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 设置关键帧（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_anim_keyframe_set(
+    kernel: u64,
+    _t_ms: u64,
+    _value: *const u8,
+    _value_len: usize,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 安装插件（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_plugin_install(
+    kernel: u64,
+    _path: *const u8,
+    _path_len: usize,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 启用/禁用插件（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_plugin_enable(
+    kernel: u64,
+    _plugin_id: *const u8,
+    _plugin_id_len: usize,
+    _enabled: u32,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 调用插件命令（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_plugin_command_invoke(
+    kernel: u64,
+    _plugin_id: *const u8,
+    _plugin_id_len: usize,
+    _command: *const u8,
+    _command_len: usize,
+    _args: *const u8,
+    _args_len: usize,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 插件工作区描述符（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_plugin_workspace_descriptor(
+    kernel: u64,
+    _plugin_id: *const u8,
+    _plugin_id_len: usize,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 插件列表（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_plugin_list(
+    kernel: u64,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 字体状态（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_font_status(
+    kernel: u64,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 性能统计（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_perf_stats(
+    kernel: u64,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 读取设置（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_settings_get(
+    kernel: u64,
+    _key: *const u8,
+    _key_len: usize,
+    _out_ptr: *mut u8,
+    _out_len: *mut u64,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+/// 写入设置（尚未实现：MT-8002）。
+///
+/// # Safety
+/// 参数见清单；当前实现不读写任何指针。
+#[no_mangle]
+pub unsafe extern "C" fn matia_settings_set(
+    kernel: u64,
+    _key: *const u8,
+    _key_len: usize,
+    _value: *const u8,
+    _value_len: usize,
+) -> i32 {
+    not_implemented(kernel)
+}
+
+// ---------------------------------------------------------------- 内部实现
+
+/// 纸张 pt → 像素（`dpi` 定标，夹在 `1..=MAX_FRAME_PX`）。
+fn page_size_px(setup: &PageSetup, dpi: u32) -> (u32, u32) {
+    let conv = |pt: f64| -> u32 {
+        let v = (pt * dpi as f64 / 72.0).round();
+        if !v.is_finite() || v < 1.0 {
+            1
+        } else if v > MAX_FRAME_PX as f64 {
+            MAX_FRAME_PX
+        } else {
+            v as u32
+        }
+    };
+    (
+        conv(setup.width.to_pt_f64()),
+        conv(setup.height.to_pt_f64()),
+    )
+}
+
+/// 排版 + 光栅化（同时产出 `LayoutResult` 与 RGBA8）。
+fn render_state(st: &State, width: u32, height: u32) -> Result<(LayoutResult, Vec<u8>), i32> {
+    let renderer = Renderer::new(&st.font).map_err(|e| e.code.number() as i32)?;
+    let res = renderer
+        .layout(&st.tree, &st.setup)
+        .map_err(|e| e.code.number() as i32)?;
+    let img = renderer
+        .rasterize(&res, st.page, width, height)
+        .map_err(|e| e.code.number() as i32)?;
+    Ok((res, img.to_rgba8()))
+}
+
+/// 只重光栅化（复用已有 `LayoutResult`；换像素尺寸时不重排）。
+fn raster_only(st: &State, width: u32, height: u32) -> Result<Vec<u8>, i32> {
+    let res = match st.layout.as_ref() {
+        Some(r) => r,
+        None => return Err(Code::InternalInvariant as i32),
+    };
+    let renderer = Renderer::new(&st.font).map_err(|e| e.code.number() as i32)?;
+    let img = renderer
+        .rasterize(res, st.page, width, height)
+        .map_err(|e| e.code.number() as i32)?;
+    Ok(img.to_rgba8())
+}
+
+/// 文档字节 → 语义树（`.mta` 容器或裸 canonical 文本）。
+fn parse_document(doc: &[u8]) -> Result<Tree, i32> {
+    if doc.is_empty() {
+        return Ok(Tree {
+            nodes: Vec::new(),
+            format_version: SUPPORTED_FORMAT,
+        });
+    }
+    if doc.starts_with(b"PK\x03\x04") {
+        let archive = MtaArchive::open(doc).map_err(|e| e.code.number() as i32)?;
+        let manifest = match archive.manifest() {
+            Some(v) => v,
+            None => &[],
+        };
+        let required = json_string_array(manifest, "features_required");
+        check_features(&required).map_err(|e| e.code.number() as i32)?;
+        let canonical = match archive.canonical() {
+            Some(v) => v,
+            None => return Err(MT_CONTAINER),
+        };
+        return Tree::from_canonical_bytes(canonical).map_err(|e| e.code.number() as i32);
+    }
+    Tree::from_canonical_bytes(doc).map_err(|e| e.code.number() as i32)
+}
+
+/// 从 manifest JSON 里取字符串数组（只服务 `features_required` 的极简解析）。
+fn json_string_array(json: &[u8], key: &str) -> Vec<String> {
+    let text = String::from_utf8_lossy(json);
+    let needle = format!("\"{key}\"");
+    let Some(k) = text.find(&needle) else {
+        return Vec::new();
+    };
+    let rest = &text[k + needle.len()..];
+    let Some(open) = rest.find('[') else {
+        return Vec::new();
+    };
+    let Some(close) = rest[open..].find(']') else {
+        return Vec::new();
+    };
+    let body = &rest[open + 1..open + close];
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_str = false;
+    for c in body.chars() {
+        if in_str {
+            if c == '"' {
+                in_str = false;
+                out.push(std::mem::take(&mut cur));
+            } else {
+                cur.push(c);
+            }
+        } else if c == '"' {
+            in_str = true;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 单测串行锁：全局 last_error 在并行测试间会互相覆盖。
+    static TEST_SERIAL: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn font_bytes() -> Vec<u8> {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/SourceHanSerifSC-Regular.otf"
+        );
+        std::fs::read(p).expect("字体必须存在（assets/fonts 已入库）")
+    }
+
+    #[test]
+    fn test_abi_version_and_engine_version() {
+        let _serial = serial();
+        let mut major = 0u32;
+        let mut minor = 0u32;
+        let packed = unsafe { matia_abi_version(&mut major, &mut minor) };
+        assert_eq!(major, 3);
+        assert_eq!(minor, 0);
+        assert_eq!(packed, (3u64 << 32) | 0);
+        let p = matia_version();
+        assert!(!p.is_null());
+        let s = unsafe { std::ffi::CStr::from_ptr(p as *const std::ffi::c_char) };
+        assert!(s.to_str().map(|v| !v.is_empty()).unwrap_or(false));
+    }
+
+    #[test]
+    fn test_global_last_error_reports_mt_number() {
+        let _serial = serial();
+        let bad = b"not a canonical document at all";
+        let h = unsafe { matia_open(bad.as_ptr(), bad.len()) };
+        assert!(h.is_null());
+        assert_eq!(unsafe { matia_last_error(0) }, Code::DocMalformed as i32);
+        let doc = b"format_version\t9\n";
+        let h = unsafe { matia_open(doc.as_ptr(), doc.len()) };
+        assert!(h.is_null());
+        assert_eq!(
+            unsafe { matia_last_error(0) },
+            Code::DocVersionUnsupported as i32
+        );
+    }
+
+    #[test]
+    fn test_open_layout_set_page_and_frame_forwarding() {
+        let _serial = serial();
+        let font = font_bytes();
+        let doc = "format_version\t3\npar-0001\tParagraph\t-\t0\t中\n";
+        unsafe {
+            let h = matia_open_font(doc.as_ptr(), doc.len(), font.as_ptr(), font.len());
+            assert!(!h.is_null(), "带字体的合法文档应打开成功");
+            assert_eq!(matia_doc_len(h), doc.len() as u64);
+            assert_eq!(matia_layout(h), MATIA_OK);
+            assert_eq!(matia_last_error(h as u64), 0);
+            let pages = matia_page_count(h);
+            assert!(pages >= 1, "A4 上的一行中文应至少排出一页");
+            assert_eq!(matia_set_page(h, 0), MATIA_OK);
+            let mut w = 0u32;
+            let mut hpx = 0u32;
+            assert_eq!(matia_page_size_px(h, 96, &mut w, &mut hpx), MATIA_OK);
+            assert!(w > 0 && hpx > 0);
+            let frame = matia_acquire_frame(h, w, hpx);
+            assert!(!frame.is_null());
+            assert_eq!((*frame).abi, MATIA_FRAME_ABI);
+            assert_eq!((*frame).len, u64::from(w) * u64::from(hpx) * 4);
+            assert!(matia_acquire_frame(h, w, hpx).is_null());
+            assert_eq!(matia_present(h), MATIA_OK);
+            assert_eq!(matia_release_frame(h, frame), MATIA_OK);
+            assert_eq!(matia_free(h), MATIA_OK);
+        }
+    }
+
+    #[test]
+    fn test_layout_without_font_is_honest() {
+        let _serial = serial();
+        let doc = "format_version\t3\npar-0001\tParagraph\t-\t0\t中\n";
+        unsafe {
+            let h = matia_open(doc.as_ptr(), doc.len());
+            assert!(!h.is_null());
+            assert_eq!(matia_layout(h), MATIA_ERR_NO_FONT);
+            assert_eq!(matia_last_error(h as u64), Code::FontUnreadable as i32);
+            assert_eq!(matia_free(h), MATIA_OK);
+        }
+    }
+
+    #[test]
+    fn test_unimplemented_functions_share_error_code() {
+        let _serial = serial();
+        unsafe {
+            // 返回 i32 的函数：统一 -8002 + MT-8002。
+            assert_eq!(matia_undo(0), MATIA_ERR_NOT_IMPLEMENTED);
+            assert_eq!(matia_last_error(0), MT_NOT_IMPLEMENTED);
+            // 返回 u64 的函数：0 + MT-8002，不写任何输出指针。
+            assert_eq!(matia_export_pdf(0, b"/tmp/out.pdf".as_ptr(), 12), 0);
+            assert_eq!(matia_last_error(0), MT_NOT_IMPLEMENTED);
+            // kernel 句柄路径：错误记到句柄上，也能经 matia_last_error(kernel) 取回。
+            let font = font_bytes();
+            let kernel = matia_kernel_open(std::ptr::null(), 0, font.as_ptr(), font.len());
+            assert_ne!(kernel, 0);
+            assert_eq!(matia_redo(kernel), MATIA_ERR_NOT_IMPLEMENTED);
+            assert_eq!(matia_last_error(kernel), MT_NOT_IMPLEMENTED);
+            assert_eq!(matia_kernel_close(kernel), MATIA_OK);
+            assert_eq!(matia_kernel_close(kernel), MATIA_ERR_INVALID);
+        }
+    }
+
+    #[test]
+    fn test_exports_match_single_source_manifest() {
+        let manifest = include_str!("../../../abi/v3/functions.txt");
+        let source = include_str!("lib.rs");
+        let mut entries = 0usize;
+        for line in manifest.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let cols: Vec<&str> = line.split('\t').collect();
+            assert_eq!(cols.len(), 5, "清单每行必须 5 列：{line}");
+            let name = cols[1];
+            entries += 1;
+            assert!(
+                source.contains(&format!("fn {name}(")),
+                "清单函数 {name} 未在 matia-abi 中导出"
+            );
+        }
+        assert!((55..=65).contains(&entries), "清单条目数异常：{entries}");
+        let export_attr = concat!("#[no_", "mangle]");
+        let exported = source.lines().filter(|l| l.trim() == export_attr).count();
+        assert_eq!(exported, entries, "导出的 C 符号数量必须与清单一致");
+    }
+}
