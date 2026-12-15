@@ -87,8 +87,9 @@ pub fn hb266_to_milli(v: i32) -> Length {
 let adv = Length::from_milli((pos.x_advance as f32 / 64.0 * 1000.0).round() as i32);
 ```
 
-**`shape/` 与 `edit/` 已纳入 G2b R1 扫描**（T-21/T-E9 落地，`tools/check-code-rules.py` 的
-`R1_SCAN_DIRS` = `line` / `page` / `shape` / `edit`；R6 的 edit/ 部分见 T-E9，负控制逐目录验过）。
+**`shape/`、`edit/`、`matia-graphics/src` 已纳入 G2b R1 扫描**（T-21/T-E9/K1-b 落地；真源为
+`tools/check-code-rules.py` 的 `R1_SCAN_ROOTS` = `crates/matia-core/src/{line,page,shape,edit}`
++ `crates/matia-graphics/src`，旧 `R1_SCAN_DIRS` 口径已废弃；R6 的 edit/ 部分见 T-E9，负控制逐目录验过）。
 现有唯一合法的浮点→定点通道仍是
 `outline.rs::q()`，别再造第二个。此条在 01-api 的 STD-A16 有编号。
 
