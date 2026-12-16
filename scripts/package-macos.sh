@@ -11,7 +11,7 @@
 #   Contents/Frameworks/                       FlutterMacOS.framework / App.framework（Flutter 原样）
 #   Contents/Resources/libmatia_abi.dylib      Rust ABI cdylib（dart:ffi 实际加载）
 #   Contents/Resources/assets/fonts/*.otf      思源黑/Sans + 思源宋/Serif（OFL，含 FONTS.md）
-#   Contents/Resources/bench/a10-minimal/      启动默认样张（book.mta 等，原相对布局）
+#   Contents/Resources/bench/{a10-minimal,beta-demo}/ 默认样张与内测演示
 #   Contents/Resources/Matia-Bundle.txt        版本/提交/构建时间/签名口径元数据
 #   Contents/Info.plist                        CFBundleIdentifier=com.matia.editor、CFBundleName/DisplayName=Matia
 #
@@ -55,6 +55,7 @@ ABI_DYLIB=""
 FONT_DIR="$ROOT/assets/fonts"
 REQUIRED_FONTS=("SourceHanSansSC-Regular.otf" "SourceHanSerifSC-Regular.otf" "FONTS.md")
 SAMPLE_DIR="$ROOT/bench/a10-minimal"
+DEMO_DIR="$ROOT/bench/beta-demo"
 ENTITLEMENTS="$ROOT/packaging/macos/Matia.entitlements"
 PUBSPEC="$ROOT/flutter/pubspec.yaml"
 
@@ -131,6 +132,9 @@ done
 ok "字体：${REQUIRED_FONTS[*]}"
 [ -f "$SAMPLE_DIR/book.mta" ] || die "缺默认样张：bench/a10-minimal/book.mta"
 ok "默认样张：bench/a10-minimal/book.mta"
+[ -f "$DEMO_DIR/demo.mta" ] || die "缺内测演示：bench/beta-demo/demo.mta"
+[ -f "$DEMO_DIR/anim.json" ] || die "缺动画时间轴：bench/beta-demo/anim.json"
+ok "内测演示：bench/beta-demo/demo.mta + anim.json"
 [ -f "$ENTITLEMENTS" ] || die "缺授权文件：packaging/macos/Matia.entitlements"
 ok "授权文件：packaging/macos/Matia.entitlements"
 
@@ -235,6 +239,8 @@ smoke_test() {
   }
   check "$BIN" "主程序 matia-bin（+x：$([ -x "$BIN" ] && echo yes || echo no)）"
   check "$RESOURCES/bench/a10-minimal/book.mta" "默认样张 book.mta"
+  check "$RESOURCES/bench/beta-demo/demo.mta" "内测演示 demo.mta"
+  check "$RESOURCES/bench/beta-demo/anim.json" "动画时间轴 anim.json"
   check "$RESOURCES/assets/fonts/SourceHanSansSC-Regular.otf" "字体 SourceHanSansSC-Regular.otf"
   check "$RESOURCES/assets/fonts/SourceHanSerifSC-Regular.otf" "字体 SourceHanSerifSC-Regular.otf"
   check "$RESOURCES/libmatia_abi.dylib" "libmatia_abi.dylib"
@@ -296,15 +302,16 @@ PY
 chmod +x "$MACOS_DIR/$EXE_NAME"
 ok "启动器：$MACOS_DIR/${EXE_NAME}（exec matia-bin）"
 
-mkdir -p "$RESOURCES/assets/fonts" "$RESOURCES/bench/a10-minimal"
+mkdir -p "$RESOURCES/assets/fonts" "$RESOURCES/bench/a10-minimal" "$RESOURCES/bench/beta-demo"
 cp "$FONT_DIR/SourceHanSansSC-Regular.otf" "$FONT_DIR/SourceHanSerifSC-Regular.otf" "$FONT_DIR/FONTS.md" "$RESOURCES/assets/fonts/"
 if [ -f "$FONT_DIR/SHA256SUMS" ]; then
   cp "$FONT_DIR/SHA256SUMS" "$RESOURCES/assets/fonts/"
 fi
 cp -R "$SAMPLE_DIR/." "$RESOURCES/bench/a10-minimal/"
+cp "$DEMO_DIR/demo.mta" "$DEMO_DIR/anim.json" "$RESOURCES/bench/beta-demo/"
 cp "$ABI_DYLIB" "$RESOURCES/libmatia_abi.dylib"
 chmod 755 "$RESOURCES/libmatia_abi.dylib"
-ok "随包资源：字体 + 样张 + libmatia_abi.dylib"
+ok "随包资源：字体 + 默认样张 + 内测演示 + libmatia_abi.dylib"
 
 # Info.plist（只改打包元数据；不动 Flutter 自己的键）。
 VERSION="$(awk '/^version:/ { print $2; exit }' "$PUBSPEC" 2>/dev/null || true)"

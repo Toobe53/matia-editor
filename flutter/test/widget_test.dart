@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:matia/ffi/native.dart';
+import 'package:matia/main.dart' as app;
 import 'package:matia/reader/page_view.dart';
 
 class _FakeDocument implements MatiaDocument {
@@ -37,6 +38,55 @@ Future<ui.Image> _syncImage(MatiaPageFrame frame) async {
 }
 
 void main() {
+  test('demo 文档选择支持参数、环境变量与编译配置', () {
+    const demo = 'bench/beta-demo/demo.mta';
+
+    expect(
+      app.configuredDocumentPath(
+        arguments: const <String>['--document=$demo'],
+        environment: const <String, String>{'MATIA_DOCUMENT': 'env.mta'},
+        compiledPath: 'define.mta',
+      ),
+      demo,
+    );
+    expect(
+      app.configuredDocumentPath(
+        environment: const <String, String>{'MATIA_DOCUMENT': demo},
+        compiledPath: 'define.mta',
+      ),
+      demo,
+    );
+    expect(
+      app.configuredDocumentPath(
+        environment: const <String, String>{},
+        compiledPath: demo,
+      ),
+      demo,
+    );
+  });
+
+  testWidgets('壳按配置打开 demo 并显示 ABI 渲染页', (tester) async {
+    const demo = 'bench/beta-demo/demo.mta';
+    final doc = _FakeDocument();
+    String? openedPath;
+
+    await tester.pumpWidget(
+      app.MatiaShellApp(
+        documentPath: demo,
+        documentOpener: (path) async {
+          openedPath = path;
+          return doc;
+        },
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(openedPath, demo);
+    expect(doc.requested, <int>[0]);
+    expect(find.byType(MatiaReader), findsOneWidget);
+  });
+
   testWidgets('reader 显示第一页并可翻页', (tester) async {
     final doc = _FakeDocument();
     await tester.pumpWidget(

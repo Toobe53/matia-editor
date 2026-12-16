@@ -1362,6 +1362,7 @@ dependencies = [
  "matia-kernel",
  "matia-presenter",
  "serde_json",
+ "skrifa 0.50.0",
 ]
 
 [[package]]

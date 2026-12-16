@@ -27,6 +27,20 @@ cargo run -q -p matia-cli -- build bench/beta-demo/demo.mta \
   -o out/beta --format pdf,svg,html,player,interactions
 ```
 
+## Flutter 壳打开 demo
+
+仓库内调试可用命令行参数、运行期环境变量或编译期 define，默认样张仍是 A-10：
+
+```bash
+cd flutter
+flutter run -d macos -- --document=bench/beta-demo/demo.mta
+# 或 MATIA_DOCUMENT=bench/beta-demo/demo.mta flutter run -d macos
+# 或 flutter run -d macos --dart-define=MATIA_DOCUMENT=bench/beta-demo/demo.mta
+```
+
+打包后可直接运行 `dist/Matia.app/Contents/MacOS/matia
+--document=bench/beta-demo/demo.mta`。包内同时带 `demo.mta` 与 `anim.json`。
+
 产物语义：
 
 - `demo.pdf` / `demo.svg` / `demo.html`：同一份排版结果的三态导出（文档形态）；

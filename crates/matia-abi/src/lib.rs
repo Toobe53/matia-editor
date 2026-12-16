@@ -18,6 +18,7 @@
 //! H-14 起另外接通编辑命令面/事务面四个函数：`matia_apply_txn`（UTF-8 文本插入）/
 //! `matia_command_list` / `matia_command_invoke` / `matia_command_state`。
 //! H-15 接入 PNG 资源查询、beta-1 动画时间轴/采样与插件安装/列表；不启动插件代码。
+//! 导出 PDF/SVG/HTML 和 beta-1 mdeck 在后台执行，完成结果经 [`matia_poll_event`] 读取。
 //!
 //! 其余函数返回统一错误码 [`MATIA_ERR_NOT_IMPLEMENTED`]（i32 函数）或 `0`
 //! （返回 u64 / 指针的函数）并把 MT-8002 写进 [`matia_last_error`]——
@@ -29,10 +30,13 @@
 //! [`matia_last_error`] 取（正数，如 1002 / 3001 / 8002）。
 #![deny(missing_docs)]
 
+mod export;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use export::{ExportFormat, ExportQueue};
 use matia_core::error::Code;
 use matia_core::raster::Renderer;
 use matia_kernel::container::MtaArchive;
@@ -177,7 +181,7 @@ pub struct FrameView {
     pub data: *mut u8,
 }
 
-type AnimationSnapshot = (std::sync::Arc<[u8]>, matia_kernel::anim::Timeline);
+type AnimationSnapshot = (Arc<[u8]>, matia_kernel::anim::Timeline);
 
 struct State {
     images: Vec<matia_kernel::image::RgbaImage>,
@@ -185,16 +189,17 @@ struct State {
     // sampling at display cadence never reopens the archive or reparses JSON.
     animation: OnceLock<Result<AnimationSnapshot, i32>>,
     plugin_store: Option<matia_kernel::plugin::PluginStore>,
+    exports: ExportQueue,
     borrowed: Option<Box<FrameView>>,
     /// 与 borrowed 生命周期绑定的像素缓冲（FrameView.data 指向它）
     pixels: Vec<u8>,
     seq: u64,
     /// 打开时传入的容器字节
-    doc: Vec<u8>,
+    doc: Arc<[u8]>,
     /// 解析后的语义树
-    tree: Tree,
+    tree: Arc<Tree>,
     /// 字体字节（空 = 没设字体）
-    font: Vec<u8>,
+    font: Arc<[u8]>,
     /// 页面设置（A4 默认）
     setup: PageSetup,
     /// 上一次成功排版的结果
@@ -212,7 +217,7 @@ struct State {
 }
 
 impl State {
-    fn new(doc: Vec<u8>, tree: Tree, font: Vec<u8>) -> Self {
+    fn new(doc: Arc<[u8]>, tree: Tree, font: Arc<[u8]>) -> Self {
         Self {
             images: Vec::new(),
             animation: OnceLock::new(),
@@ -223,11 +228,12 @@ impl State {
                         std::path::PathBuf::from(home).join(".local/share/matia/plugins"),
                     )
                 }),
+            exports: ExportQueue::default(),
             borrowed: None,
             pixels: Vec::new(),
             seq: 0,
             doc,
-            tree,
+            tree: Arc::new(tree),
             font,
             setup: PageSetup::a4_default(),
             layout: None,
@@ -294,11 +300,11 @@ unsafe fn open_impl(
         GLOBAL_ERROR.store(Code::DocMalformed as i32, Ordering::SeqCst);
         return std::ptr::null_mut();
     }
-    let doc: Vec<u8> = if len == 0 {
-        Vec::new()
+    let doc = if len == 0 {
+        Arc::default()
     } else {
         // SAFETY: ptr 非空且 len > 0，由调用方保证这段内存有效。
-        unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec()
+        Arc::from(unsafe { std::slice::from_raw_parts(ptr, len) })
     };
     let tree = match parse_document(&doc) {
         Ok(t) => t,
@@ -307,8 +313,8 @@ unsafe fn open_impl(
             return std::ptr::null_mut();
         }
     };
-    let font: Vec<u8> = if font_len == 0 {
-        Vec::new()
+    let font = if font_len == 0 {
+        Arc::default()
     } else {
         if font_ptr.is_null() {
             GLOBAL_ERROR.store(MT_NO_FONT, Ordering::SeqCst);
@@ -320,7 +326,7 @@ unsafe fn open_impl(
             GLOBAL_ERROR.store(MT_NO_FONT, Ordering::SeqCst);
             return std::ptr::null_mut();
         }
-        bytes.to_vec()
+        Arc::from(bytes)
     };
     let h = Box::into_raw(Box::new(MatiaHandle {
         state: Mutex::new(State::new(doc, tree, font)),
@@ -352,7 +358,7 @@ pub unsafe extern "C" fn matia_kernel_open(
     }
 }
 
-/// 关闭一个 u64 kernel 句柄（等价于 `matia_free`）。
+/// 关闭一个 u64 kernel 句柄（等价于 `matia_free`），等待已接收的导出任务完成。
 ///
 /// # Safety
 /// `kernel` 必须是 `matia_kernel_open` 返回且尚未关闭的 id。
@@ -419,7 +425,7 @@ pub unsafe extern "C" fn matia_last_error(kernel: u64) -> i32 {
     }
 }
 
-/// 释放实例。
+/// 释放实例，等待已接收的导出任务完成。
 ///
 /// # Safety
 /// `h` 必须是 `matia_open` 返回且尚未释放的指针；释放后不得再使用。
@@ -487,12 +493,12 @@ pub unsafe extern "C" fn matia_set_font(
         return MATIA_ERR_INVALID;
     }
     // SAFETY: font_ptr/font_len 见 Safety 段。
-    let bytes = unsafe { std::slice::from_raw_parts(font_ptr, font_len) }.to_vec();
-    if Renderer::new(&bytes).is_err() {
+    let bytes = unsafe { std::slice::from_raw_parts(font_ptr, font_len) };
+    if Renderer::new(bytes).is_err() {
         st.last_error = MT_NO_FONT;
         return MATIA_ERR_FONT_INVALID;
     }
-    st.font = bytes;
+    st.font = Arc::from(bytes);
     st.invalidate();
     st.last_error = 0;
     MATIA_OK
@@ -1046,17 +1052,25 @@ pub unsafe extern "C" fn matia_keymap(kernel: u64, _out_ptr: *mut u8, _out_len: 
     not_implemented(kernel)
 }
 
-/// 轮询事件（尚未实现：MT-8002）。
+/// 轮询最早完成的导出任务，输出 UTF-8 JSON `{"task_id":1,"error":0}`。
+/// `error` 为 MT 编号（0 代表成功）。队列为空时成功返回零字节。
+/// 长度探测和容量不足时不移除事件。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// 句柄在调用期间有效；输出遵循两段式缓冲约定。
 #[no_mangle]
-pub unsafe extern "C" fn matia_poll_event(
-    kernel: u64,
-    _out_ptr: *mut u8,
-    _out_len: *mut u64,
-) -> i32 {
-    not_implemented(kernel)
+pub unsafe extern "C" fn matia_poll_event(kernel: u64, out_ptr: *mut u8, out_len: *mut u64) -> i32 {
+    unsafe {
+        domain_call(kernel, |st| {
+            let event = st.exports.peek()?;
+            let data = event.as_ref().map_or(&[][..], |event| event.as_bytes());
+            let rc = write_out(st, data, out_ptr, out_len);
+            if rc == MATIA_OK && !out_ptr.is_null() && event.is_some() {
+                st.exports.consume();
+            }
+            Ok(rc)
+        })
+    }
 }
 
 /// 订阅事件（尚未实现：MT-8002）。
@@ -1095,56 +1109,57 @@ pub unsafe extern "C" fn matia_task_submit(
     not_implemented_u64(kernel)
 }
 
-/// 导出 PDF（尚未实现：MT-8002）。
+/// 提交 PDF 导出任务。提交失败返回 0，完成结果经 [`matia_poll_event`] 取得。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// 句柄在调用期间有效；路径指针描述本调用期间可读的 UTF-8 字节。
 #[no_mangle]
 pub unsafe extern "C" fn matia_export_pdf(
     kernel: u64,
-    _out_path: *const u8,
-    _out_path_len: usize,
+    out_path: *const u8,
+    out_path_len: usize,
 ) -> u64 {
-    not_implemented_u64(kernel)
+    unsafe { export::submit(kernel, out_path, out_path_len, ExportFormat::Pdf) }
 }
 
-/// 导出 SVG（尚未实现：MT-8002）。
+/// 提交多页 SVG 导出任务。提交失败返回 0，完成结果经 [`matia_poll_event`] 取得。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// 句柄在调用期间有效；路径指针描述本调用期间可读的 UTF-8 字节。
 #[no_mangle]
 pub unsafe extern "C" fn matia_export_svg(
     kernel: u64,
-    _out_path: *const u8,
-    _out_path_len: usize,
+    out_path: *const u8,
+    out_path_len: usize,
 ) -> u64 {
-    not_implemented_u64(kernel)
+    unsafe { export::submit(kernel, out_path, out_path_len, ExportFormat::Svg) }
 }
 
-/// 导出 HTML（尚未实现：MT-8002）。
+/// 提交单文件 HTML 导出任务。提交失败返回 0，完成结果经 [`matia_poll_event`] 取得。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// 句柄在调用期间有效；路径指针描述本调用期间可读的 UTF-8 字节。
 #[no_mangle]
 pub unsafe extern "C" fn matia_export_html(
     kernel: u64,
-    _out_path: *const u8,
-    _out_path_len: usize,
+    out_path: *const u8,
+    out_path_len: usize,
 ) -> u64 {
-    not_implemented_u64(kernel)
+    unsafe { export::submit(kernel, out_path, out_path_len, ExportFormat::Html) }
 }
 
-/// 导出 mdeck（尚未实现：MT-8002）。
+/// 由 `.mta` 的 `anim/source.json` 提交 beta-1 mdeck 导出，无需字体。
+/// 提交失败返回 0，完成结果经 [`matia_poll_event`] 取得。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// 句柄在调用期间有效；路径指针描述本调用期间可读的 UTF-8 字节。
 #[no_mangle]
 pub unsafe extern "C" fn matia_export_mdeck(
     kernel: u64,
-    _out_path: *const u8,
-    _out_path_len: usize,
+    out_path: *const u8,
+    out_path_len: usize,
 ) -> u64 {
-    not_implemented_u64(kernel)
+    unsafe { export::submit(kernel, out_path, out_path_len, ExportFormat::Mdeck) }
 }
 
 /// 图形场景（尚未实现：MT-8002）。
@@ -1347,15 +1362,15 @@ pub unsafe extern "C" fn matia_image_mask(
 // implicit demo timeline and no invented tracks for ordinary documents.
 fn animation(st: &State) -> Result<&AnimationSnapshot, i32> {
     st.animation
-        .get_or_init(|| {
-            let bytes = matia_kernel::container::read_entry(&st.doc, "anim/source.json")
-                .ok_or(MT_INVALID)?;
-            let timeline =
-                matia_kernel::anim::Timeline::from_json(&bytes).map_err(|_| MT_INVALID)?;
-            Ok((bytes.into(), timeline))
-        })
+        .get_or_init(|| load_animation(&st.doc))
         .as_ref()
         .map_err(|mt| *mt)
+}
+
+fn load_animation(doc: &[u8]) -> Result<AnimationSnapshot, i32> {
+    let bytes = matia_kernel::container::read_entry(doc, "anim/source.json").ok_or(MT_INVALID)?;
+    let timeline = matia_kernel::anim::Timeline::from_json(&bytes).map_err(|_| MT_INVALID)?;
+    Ok((bytes.into(), timeline))
 }
 
 /// 读取 .mta 中符合 beta-1 的 `anim/source.json`，输出校验过的完整 JSON；无动画返回 MT-8001。
@@ -1370,7 +1385,7 @@ pub unsafe extern "C" fn matia_anim_timeline(
 ) -> i32 {
     unsafe {
         domain_call(kernel, |st| {
-            let bytes = std::sync::Arc::clone(&animation(st)?.0);
+            let bytes = Arc::clone(&animation(st)?.0);
             Ok(write_out(st, &bytes, _out_ptr, _out_len))
         })
     }
@@ -1711,6 +1726,164 @@ mod tests {
         bytes
     }
 
+    fn test_dir(label: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "matia-abi-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        root
+    }
+
+    unsafe fn assert_export_event(kernel: u64, task_id: u64, error: i32) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut size = 0;
+        while size == 0 {
+            assert_eq!(
+                unsafe { matia_poll_event(kernel, std::ptr::null_mut(), &mut size) },
+                MATIA_OK
+            );
+            if size == 0 {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "task {task_id} timed out"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        let mut too_small = [0xa5];
+        let mut cap = 1;
+        assert_eq!(
+            unsafe { matia_poll_event(kernel, too_small.as_mut_ptr(), &mut cap) },
+            MATIA_ERR_INVALID
+        );
+        assert_eq!(cap, size);
+        assert_eq!(too_small, [0xa5]);
+        let payload: serde_json::Value =
+            serde_json::from_slice(&query(|p, n| unsafe { matia_poll_event(kernel, p, n) }))
+                .unwrap();
+        assert_eq!(
+            payload,
+            serde_json::json!({"task_id":task_id,"error":error})
+        );
+    }
+
+    #[test]
+    fn pdf_svg_html_export_from_open_document_and_report_write_errors() {
+        let _serial = serial();
+        let root = test_dir("export");
+        let doc = "format_version\t3\npar-0001\tParagraph\t-\t0\t中\n";
+        let font = font_bytes();
+        let pdf = root.join("输出.pdf");
+        let svg = root.join("输出.svg");
+        let html = root.join("输出.html");
+        std::fs::write(&pdf, b"replace me").unwrap();
+        unsafe {
+            let k = matia_kernel_open(doc.as_ptr(), doc.len(), font.as_ptr(), font.len());
+            assert_ne!(k, 0);
+            assert!(query(|p, n| matia_poll_event(k, p, n)).is_empty());
+            type ExportFn = unsafe extern "C" fn(u64, *const u8, usize) -> u64;
+            for (i, (path, export)) in [
+                (&pdf, matia_export_pdf as ExportFn),
+                (&svg, matia_export_svg),
+                (&html, matia_export_html),
+                (&root, matia_export_svg),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let path = path.to_str().unwrap();
+                assert_eq!(export(k, path.as_ptr(), path.len()), i as u64 + 1);
+            }
+            for task in 1..=3 {
+                assert_export_event(k, task, 0);
+            }
+            assert_export_event(k, 4, Code::ExportWriteFailed as i32);
+            assert!(query(|p, n| matia_poll_event(k, p, n)).is_empty());
+
+            assert_eq!(matia_export_pdf(k, b"a\0b".as_ptr(), 3), 0);
+            assert_eq!(matia_last_error(k), MT_INVALID);
+            assert_eq!(matia_export_svg(k, [0xff].as_ptr(), 1), 0);
+            assert_eq!(matia_last_error(k), MT_INVALID);
+            assert_eq!(matia_kernel_close(k), MATIA_OK);
+
+            let without_font = matia_open(doc.as_ptr(), doc.len()) as u64;
+            let path = pdf.to_str().unwrap();
+            assert_eq!(matia_export_pdf(without_font, path.as_ptr(), path.len()), 0);
+            assert_eq!(matia_last_error(without_font), MT_NO_FONT);
+            assert_eq!(matia_kernel_close(without_font), MATIA_OK);
+        }
+        assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+        let vector = std::fs::read_to_string(&svg).unwrap();
+        assert!(vector.starts_with("<svg ") && vector.contains("<path "));
+        let page = std::fs::read_to_string(&html).unwrap();
+        assert!(page.starts_with("<!doctype html>") && page.contains("<title>输出</title>"));
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    const ANIMATION_SOURCE: &[u8] = br##"{"format":"matia.anim/1","profile":"beta-1","duration":10,"page_size":{"w":1,"h":1},"scenes":[{"id":"s","page":0,"layers":[{"id":"l","items":[{"id":"a","kind":"vector","rect":{"x":0,"y":0,"w":1,"h":1},"fill":"#112233"}]}]}],"timeline":[{"target":"a","keyframes":[{"t":0,"props":{"x":0}},{"t":10,"props":{"x":100}}]}],"interactions":[]}"##;
+
+    fn animation_doc(src: &[u8]) -> Vec<u8> {
+        matia_kernel::container::encode(&[
+            ("manifest.json", b"{}"),
+            ("content.canonical", b"format_version\t3\n"),
+            ("anim/source.json", src),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn mdeck_export_publishes_validated_animation_without_a_font() {
+        let _serial = serial();
+        let root = test_dir("deck");
+        let output = root.join("demo.mdeck");
+        let path = output.to_str().unwrap();
+        unsafe {
+            let doc = animation_doc(ANIMATION_SOURCE);
+            let k = matia_open(doc.as_ptr(), doc.len()) as u64;
+            assert_ne!(k, 0);
+            let id = matia_export_mdeck(k, path.as_ptr(), path.len());
+            assert_ne!(id, 0);
+            assert_export_event(k, id, 0);
+            assert_eq!(matia_kernel_close(k), MATIA_OK);
+
+            let doc = animation_doc(b"{}");
+            let k = matia_open(doc.as_ptr(), doc.len()) as u64;
+            assert_ne!(k, 0);
+            let id = matia_export_mdeck(k, path.as_ptr(), path.len());
+            assert_ne!(id, 0);
+            assert_export_event(k, id, MT_INVALID);
+            assert_eq!(matia_kernel_close(k), MATIA_OK);
+        }
+        let deck =
+            matia_kernel::anim::Timeline::open_mdeck(&std::fs::read(output).unwrap()).unwrap();
+        assert_eq!(deck.sample(5)[0].x.milli(), 50);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn closing_kernel_completes_a_queued_export() {
+        let _serial = serial();
+        let root = test_dir("export-close");
+        let output = root.join("demo.mdeck");
+        let doc = animation_doc(ANIMATION_SOURCE);
+        unsafe {
+            let k = matia_open(doc.as_ptr(), doc.len()) as u64;
+            let path = output.to_str().unwrap().to_owned();
+            assert_ne!(matia_export_mdeck(k, path.as_ptr(), path.len()), 0);
+            drop(path);
+            drop(doc);
+            assert_eq!(matia_kernel_close(k), MATIA_OK);
+        }
+        assert!(matia_kernel::anim::Timeline::open_mdeck(&std::fs::read(output).unwrap()).is_ok());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn png_id_metadata_thumbnail_and_mask() {
         let _serial = serial();
@@ -1755,17 +1928,11 @@ mod tests {
     #[test]
     fn animation_queries_read_document_source_and_interpolate() {
         let _serial = serial();
-        let src=br##"{"format":"matia.anim/1","profile":"beta-1","duration":10,"page_size":{"w":1,"h":1},"scenes":[{"id":"s","page":0,"layers":[{"id":"l","items":[{"id":"a","kind":"vector","rect":{"x":0,"y":0,"w":1,"h":1},"fill":"#112233"}]}]}],"timeline":[{"target":"a","keyframes":[{"t":0,"props":{"x":0}},{"t":10,"props":{"x":100}}]}],"interactions":[]}"##;
-        let doc = matia_kernel::container::encode(&[
-            ("manifest.json", b"{}"),
-            ("content.canonical", b"format_version\t3\n"),
-            ("anim/source.json", src),
-        ])
-        .unwrap();
+        let doc = animation_doc(ANIMATION_SOURCE);
         unsafe {
             let k = matia_open(doc.as_ptr(), doc.len()) as u64;
             assert_ne!(k, 0);
-            assert_eq!(query(|p, n| matia_anim_timeline(k, p, n)), src);
+            assert_eq!(query(|p, n| matia_anim_timeline(k, p, n)), ANIMATION_SOURCE);
             let sample: serde_json::Value =
                 serde_json::from_slice(&query(|p, n| matia_anim_sample(k, 5, p, n))).unwrap();
             assert_eq!(
@@ -1786,15 +1953,7 @@ mod tests {
     #[test]
     fn plugin_install_list_and_duplicate_error() {
         let _serial = serial();
-        let root = std::env::temp_dir().join(format!(
-            "matia-abi-plugin-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&root).unwrap();
+        let root = test_dir("plugin");
         let source = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../plugins/com.matia.example.numbering"
@@ -1903,8 +2062,12 @@ mod tests {
             assert_eq!(matia_undo(0), MATIA_ERR_NOT_IMPLEMENTED);
             assert_eq!(matia_last_error(0), MT_NOT_IMPLEMENTED);
             // 返回 u64 的函数：0 + MT-8002，不写任何输出指针。
-            assert_eq!(matia_export_pdf(0, b"/tmp/out.pdf".as_ptr(), 12), 0);
+            assert_eq!(matia_graphics_figure_create(0, 0, std::ptr::null(), 0), 0);
             assert_eq!(matia_last_error(0), MT_NOT_IMPLEMENTED);
+            // 导出已接通，未知句柄返回 0 + MT-8001。
+            let path = b"/tmp/out.pdf";
+            assert_eq!(matia_export_pdf(0, path.as_ptr(), path.len()), 0);
+            assert_eq!(matia_last_error(0), MT_INVALID);
             // kernel 句柄路径：错误记到句柄上，也能经 matia_last_error(kernel) 取回。
             let font = font_bytes();
             let kernel = matia_kernel_open(std::ptr::null(), 0, font.as_ptr(), font.len());
