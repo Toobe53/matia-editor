@@ -1,0 +1,236 @@
+// MIG-2-b（H-14）：编辑工作区——中文 IME commit、工具栏命令、快捷键、状态显示。
+//
+// 壳层只做显示与输入转发；文本/光标/选区/页/缩放/撤销栈全在 presenter（H5）。
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'editor_session.dart';
+import 'editor_state_view.dart';
+
+/// 编辑工作区：输入区（提交即 `apply_txn` 文本插入）+ 工具栏 + 快捷键 + 状态栏。
+class MatiaEditorWorkspace extends StatefulWidget {
+  const MatiaEditorWorkspace({
+    super.key,
+    required this.session,
+    this.title = '编辑',
+  });
+
+  final MatiaEditorSession session;
+  final String title;
+
+  @override
+  State<MatiaEditorWorkspace> createState() => _MatiaEditorWorkspaceState();
+}
+
+class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
+  final TextEditingController _input = TextEditingController();
+  final FocusNode _workspaceFocus = FocusNode();
+  EditorStateView _state = EditorStateView.empty;
+  String? _hint;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  @override
+  void dispose() {
+    _input.dispose();
+    _workspaceFocus.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    try {
+      final s = await widget.session.fetchState();
+      if (!mounted) return;
+      setState(() {
+        _state = s;
+        _hint = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _hint = '读取状态失败：$e');
+    }
+  }
+
+  Future<void> _commitInput() async {
+    if (_busy) return;
+    final text = _input.text;
+    if (text.isEmpty) return;
+    setState(() => _busy = true);
+    try {
+      await widget.session.insertText(text);
+      _input.clear();
+      await _refresh();
+    } catch (e) {
+      if (mounted) setState(() => _hint = '输入失败：$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _runCommand(String commandId) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final ok = await widget.session.invoke(commandId);
+      await _refresh();
+      if (!ok && mounted) {
+        setState(() => _hint = '命令未接通：$commandId');
+      }
+    } catch (e) {
+      if (mounted) setState(() => _hint = '命令失败：$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
+            _runCommand(EditorCommands.undo),
+        const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): () =>
+            _runCommand(EditorCommands.undo),
+        const SingleActivator(
+          LogicalKeyboardKey.keyZ,
+          control: true,
+          shift: true,
+        ): () =>
+            _runCommand(EditorCommands.redo),
+        const SingleActivator(
+          LogicalKeyboardKey.keyZ,
+          meta: true,
+          shift: true,
+        ): () =>
+            _runCommand(EditorCommands.redo),
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+            _runCommand(EditorCommands.cursorLeft),
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+            _runCommand(EditorCommands.cursorRight),
+        const SingleActivator(LogicalKeyboardKey.pageUp): () =>
+            _runCommand(EditorCommands.pageUp),
+        const SingleActivator(LogicalKeyboardKey.pageDown): () =>
+            _runCommand(EditorCommands.pageDown),
+      },
+      child: Focus(
+        focusNode: _workspaceFocus,
+        autofocus: true,
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTap: () => _workspaceFocus.requestFocus(),
+          child: Container(
+            color: const Color(0xFFF5F5F4),
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Text(widget.title, style: theme.textTheme.titleMedium),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        _statusLine(),
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    _toolButton('撤销 ^Z', EditorCommands.undo),
+                    _toolButton('重做 ⇧^Z', EditorCommands.redo),
+                    _toolButton('光标左 ←', EditorCommands.cursorLeft),
+                    _toolButton('光标右 →', EditorCommands.cursorRight),
+                    _toolButton('上一页 ⇞', EditorCommands.pageUp),
+                    _toolButton('下一页 ⇟', EditorCommands.pageDown),
+                    _toolButton('全选 ^A', EditorCommands.selectAll),
+                    _toolButton('放大 +', EditorCommands.zoomIn),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: TextField(
+                        key: const Key('editor-input'),
+                        controller: _input,
+                        enabled: !_busy,
+                        decoration: const InputDecoration(
+                          labelText: '输入区（中文 IME commit 后提交）',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        onSubmitted: (_) => _commitInput(),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      key: const Key('editor-commit'),
+                      onPressed: _busy ? null : _commitInput,
+                      child: const Text('置入文档'),
+                    ),
+                  ],
+                ),
+                if (_hint != null) ...<Widget>[
+                  const SizedBox(height: 6),
+                  Text(
+                    _hint!,
+                    style: const TextStyle(color: Color(0xFFB3261E)),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Expanded(
+                  child: Container(
+                    key: const Key('editor-document'),
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      border: Border.all(color: const Color(0xFFD6D3D1)),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: SingleChildScrollView(
+                      child: Text(
+                        _state.text.isEmpty ? '（空文档）' : _state.text,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          height: 1.6,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _statusLine() {
+    final s = _state;
+    final sel = s.hasSelection
+        ? '选区 ${s.selectionStart}–${s.selectionEnd}'
+        : '无选区';
+    return '页 ${s.page + 1}/${s.pageCount} · 缩放 ${s.zoomPercent}% · 光标 ${s.cursor} · '
+        '$sel · 撤销 ${s.undoDepth} · 重做 ${s.redoDepth}';
+  }
+
+  Widget _toolButton(String label, String commandId) {
+    return OutlinedButton(
+      key: Key('cmd-$commandId'),
+      onPressed: _busy ? null : () => _runCommand(commandId),
+      child: Text(label),
+    );
+  }
+}

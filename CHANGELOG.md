@@ -5,7 +5,16 @@
 ## [Unreleased]
 
 ### Added
-- **H-4 命令执行框架（2026-12-16）**：`matia-presenter` 新增 `commands_exec` 模块——统一
+- **H-14 MIG-2-b 编辑工作区接通（2026-12-16）**：`matia-abi` 把 4 个占位函数接真——
+  `matia_apply_txn`（最小事务集：UTF-8 文本插入，压撤销栈/清重做栈）、
+  `matia_command_invoke`（转发 presenter `execute`，8 条 `Done`/其余 `-8002`/未知 `-8001`）、
+  `matia_command_list`（230 条命令 ID 逐行输出）、`matia_command_state`（编辑态快照 JSON：
+  text/cursor/selection/page/page_count/zoom_percent/undo_depth/redo_depth），统一输出缓冲约定
+  （`*out_len` 入参容量、出参所需/已写长度；容量 0 + 空指针 = 查询）；新增
+  `flutter/lib/editor/`（`editor_state_view.dart`/`editor_session.dart`/`editor_workspace.dart`：
+  中文 IME commit 提交、撤销/重做/光标/翻页/全选/放大工具栏与快捷键、状态栏）及
+  `flutter/test/editor_workspace_test.dart`（7 测）、`crates/matia-abi/tests/commands_abi.rs`（4 测）。
+：`matia-presenter` 新增 `commands_exec` 模块——统一
   `CommandOutcome`（`Done`/`Unimplemented`/`Unknown`）与 `execute(cmd_id, &mut EditorState)`；
   `edit.cmd00..06`（撤销/重做/光标左右/上下页/全选）与 `view.cmd00`（放大）8 条接真实 handler，
   其余 222 条保持 `Unimplemented` 占位语义；`COMMAND_COUNT == 230` 与 registry 顺序不变；

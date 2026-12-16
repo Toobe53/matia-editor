@@ -14,7 +14,9 @@
 //! `matia_free` / `matia_layout` / `matia_set_font` / `matia_set_page` /
 //! `matia_page_count` / `matia_doc_len` / `matia_page_size_px` /
 //! `matia_acquire_frame` / `matia_present` / `matia_release_frame` /
-//! `matia_version` / `matia_abi_version` / `matia_last_error`。
+//! `matia_version` / `matia_abi_version` / `matia_last_error`；
+//! H-14 起另外接通编辑命令面/事务面四个函数：`matia_apply_txn`（UTF-8 文本插入）/
+//! `matia_command_list` / `matia_command_invoke` / `matia_command_state`。
 //!
 //! 其余函数返回统一错误码 [`MATIA_ERR_NOT_IMPLEMENTED`]（i32 函数）或 `0`
 //! （返回 u64 / 指针的函数）并把 MT-8002 写进 [`matia_last_error`]——
@@ -35,6 +37,7 @@ use matia_core::raster::Renderer;
 use matia_kernel::container::MtaArchive;
 use matia_kernel::doc::{check_features, Tree, SUPPORTED_FORMAT};
 use matia_kernel::layout::{LayoutResult, PageSetup};
+use matia_presenter::commands_exec::{self, CommandOutcome, EditorState};
 
 /// ABI v3 主版本号。
 pub const MATIA_ABI_MAJOR: u32 = 3;
@@ -133,6 +136,12 @@ fn record_error(kernel: u64, mt: i32) {
     }
 }
 
+/// 已持有句柄锁时记录错误：写全局槽与句柄 last_error（避免重复加锁死锁）。
+fn record_error_locked(st: &mut State, mt: i32) {
+    GLOBAL_ERROR.store(mt, Ordering::SeqCst);
+    st.last_error = mt;
+}
+
 fn not_implemented(kernel: u64) -> i32 {
     record_error(kernel, MT_NOT_IMPLEMENTED);
     MATIA_ERR_NOT_IMPLEMENTED
@@ -190,6 +199,8 @@ struct State {
     raster_page: usize,
     /// 本句柄最近一次失败的 MT 编号（0 = 无错误）
     last_error: i32,
+    /// 编辑态（H-14：命令面与事务面共用的最小编辑模型）
+    editor: EditorState,
 }
 
 impl State {
@@ -207,6 +218,7 @@ impl State {
             raster_size: (0, 0),
             raster_page: 0,
             last_error: 0,
+            editor: EditorState::new(),
         }
     }
 
@@ -711,13 +723,42 @@ pub unsafe extern "C" fn matia_save(kernel: u64, _out_ptr: *mut u8, _out_len: *m
     not_implemented(kernel)
 }
 
-/// 提交一个事务（尚未实现：MT-8002）。
+/// 提交一个事务（H-14 最小事务集：UTF-8 文本插入）。
+///
+/// `txn`/`txn_len` 是一段合法 UTF-8 文本，插入到当前光标处并压入撤销栈
+/// （清空重做栈）；空负载（`txn_len == 0`）合法、状态不变（空串插入）。
+/// 非法 UTF-8 返回 [`MATIA_ERR_INVALID`] 并记 MT-8001。更大范围的事务编码
+/// （属性/节点/txn id）留待 H-14 后续轮次，不在这里做假解析。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// `kernel` 必须是有效句柄；`txn`/`txn_len` 必须描述一块在本调用期间有效的内存。
 #[no_mangle]
-pub unsafe extern "C" fn matia_apply_txn(kernel: u64, _txn: *const u8, _txn_len: usize) -> i32 {
-    not_implemented(kernel)
+pub unsafe extern "C" fn matia_apply_txn(kernel: u64, txn: *const u8, txn_len: usize) -> i32 {
+    let Some(ptr) = lookup_handle(kernel) else {
+        record_error(kernel, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    };
+    // SAFETY: ptr 来自注册表，只能是本 crate 创建且尚未释放的 handle。
+    let handle = unsafe { &*ptr };
+    let Ok(mut st) = handle.state.lock() else {
+        record_error(0, MT_INTERNAL);
+        return MATIA_ERR_INTERNAL;
+    };
+    let bytes: &[u8] = if txn_len == 0 {
+        &[]
+    } else if txn.is_null() {
+        record_error_locked(&mut st, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    } else {
+        // SAFETY: 调用方保证 txn/txn_len 有效（ABI 约定）。
+        unsafe { std::slice::from_raw_parts(txn, txn_len) }
+    };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        record_error_locked(&mut st, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    };
+    st.editor.insert(text);
+    MATIA_OK
 }
 
 /// 撤销（尚未实现：MT-8002）。
@@ -790,47 +831,193 @@ pub unsafe extern "C" fn matia_request_page(kernel: u64, _page: u32) -> i32 {
     not_implemented(kernel)
 }
 
-/// 命令列表（尚未实现：MT-8002）。
+/// 输出缓冲约定（`out_ptr`/`out_len` 系函数共用）：`*out_len` 入参是容量，
+/// 出参是写入（或需要的）字节数。查询长度时把 `*out_len` 设 0 且 `out_ptr` 传空；
+/// 容量不足时不写半截数据，只回写所需长度并返回 [`MATIA_ERR_INVALID`]。
+fn write_out(st: &mut State, data: &[u8], out_ptr: *mut u8, out_len: *mut u64) -> i32 {
+    if out_len.is_null() {
+        record_error_locked(st, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    }
+    // SAFETY: 调用方保证 out_len 有效可写（ABI 约定）。
+    let cap = unsafe { *out_len };
+    let need = data.len() as u64;
+    if out_ptr.is_null() || cap < need {
+        // SAFETY: 同上；只回写长度，不碰 out_ptr。
+        unsafe { *out_len = need };
+        if out_ptr.is_null() && cap == 0 {
+            return MATIA_OK;
+        }
+        record_error_locked(st, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    }
+    // SAFETY: 调用方保证 out_ptr 至少有 cap 字节可写，且 cap >= need。
+    unsafe {
+        std::ptr::copy_nonoverlapping(data.as_ptr(), out_ptr, data.len());
+        *out_len = need;
+    }
+    MATIA_OK
+}
+
+/// 命令列表（H-14）：230 条命令 ID，每行一个（UTF-8，末尾带 `\n`）。
+///
+/// 输出缓冲约定见 [`write_out`]。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// `kernel` 必须有效；`out_ptr`/`out_len` 按 [`write_out`] 约定。
 #[no_mangle]
 pub unsafe extern "C" fn matia_command_list(
     kernel: u64,
-    _out_ptr: *mut u8,
-    _out_len: *mut u64,
+    out_ptr: *mut u8,
+    out_len: *mut u64,
 ) -> i32 {
-    not_implemented(kernel)
+    let Some(ptr) = lookup_handle(kernel) else {
+        record_error(kernel, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    };
+    // SAFETY: ptr 来自注册表，只能是本 crate 创建且尚未释放的 handle。
+    let handle = unsafe { &*ptr };
+    let Ok(mut st) = handle.state.lock() else {
+        record_error(0, MT_INTERNAL);
+        return MATIA_ERR_INTERNAL;
+    };
+    let mut ids = String::with_capacity(230 * 12);
+    for c in matia_presenter::commands::registry() {
+        ids.push_str(c.id);
+        ids.push('\n');
+    }
+    write_out(&mut st, ids.as_bytes(), out_ptr, out_len)
 }
 
-/// 调用命令（尚未实现：MT-8002）。
+/// 调用命令（H-14）：经 presenter 命令执行框架跑当前编辑态。
+///
+/// 8 条已接通命令（H-4）返回 [`MATIA_OK`]；其余已注册命令记 MT-8002 并返回
+/// [`MATIA_ERR_NOT_IMPLEMENTED`]；不在 230 条注册表内的 ID 记 MT-8001 并返回
+/// [`MATIA_ERR_INVALID`]。`args`/`args_len` 目前 8 条命令都不消费（保留位）。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// `kernel` 必须有效；`id`/`args` 在非零长度时必须描述有效内存。
 #[no_mangle]
 pub unsafe extern "C" fn matia_command_invoke(
     kernel: u64,
-    _id: *const u8,
-    _id_len: usize,
-    _args: *const u8,
-    _args_len: usize,
+    id: *const u8,
+    id_len: usize,
+    args: *const u8,
+    args_len: usize,
 ) -> i32 {
-    not_implemented(kernel)
+    let Some(ptr) = lookup_handle(kernel) else {
+        record_error(kernel, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    };
+    // SAFETY: ptr 来自注册表，只能是本 crate 创建且尚未释放的 handle。
+    let handle = unsafe { &*ptr };
+    let Ok(mut st) = handle.state.lock() else {
+        record_error(0, MT_INTERNAL);
+        return MATIA_ERR_INTERNAL;
+    };
+    if id_len == 0 || id.is_null() {
+        record_error_locked(&mut st, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    }
+    // SAFETY: 调用方保证 id/id_len 描述有效内存。
+    let id_bytes = unsafe { std::slice::from_raw_parts(id, id_len) };
+    let Ok(cmd_id) = std::str::from_utf8(id_bytes) else {
+        record_error_locked(&mut st, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    };
+    let _ = (args, args_len); // 保留位：8 条命令均无参数
+    match commands_exec::execute(cmd_id, &mut st.editor) {
+        CommandOutcome::Done => MATIA_OK,
+        CommandOutcome::Unimplemented { .. } => {
+            record_error_locked(&mut st, MT_NOT_IMPLEMENTED);
+            MATIA_ERR_NOT_IMPLEMENTED
+        }
+        CommandOutcome::Unknown { .. } => {
+            record_error_locked(&mut st, MT_INVALID);
+            MATIA_ERR_INVALID
+        }
+    }
 }
 
-/// 查询命令状态（尚未实现：MT-8002）。
+/// 把编辑态快照转成 JSON（字段顺序固定：text/cursor/selection/page/page_count/
+/// zoom_percent/undo_depth/redo_depth）。
+fn state_json(editor: &EditorState) -> String {
+    fn esc(s: &str) -> String {
+        let mut out = String::with_capacity(s.len() + 2);
+        for ch in s.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out
+    }
+    let selection = match editor.selection() {
+        Some((start, end)) => format!("[{start},{end}]"),
+        None => "null".to_string(),
+    };
+    format!(
+        "{{\"text\":\"{}\",\"cursor\":{},\"selection\":{},\"page\":{},\"page_count\":{},\"zoom_percent\":{},\"undo_depth\":{},\"redo_depth\":{}}}",
+        esc(editor.text()),
+        editor.cursor(),
+        selection,
+        editor.page(),
+        editor.page_count(),
+        editor.zoom_percent(),
+        editor.undo_depth(),
+        editor.redo_depth()
+    )
+}
+
+/// 查询命令状态（H-14）：返回编辑态快照 JSON（UTF-8，见 [`state_json`]）。
+///
+/// `id` 必须在 230 条注册表内（否则 MT-8001 / [`MATIA_ERR_INVALID`]）；输出缓冲
+/// 约定见 [`write_out`]。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// `kernel` 必须有效；`id`/`out_ptr`/`out_len` 按约定。
 #[no_mangle]
 pub unsafe extern "C" fn matia_command_state(
     kernel: u64,
-    _id: *const u8,
-    _id_len: usize,
-    _out_ptr: *mut u8,
-    _out_len: *mut u64,
+    id: *const u8,
+    id_len: usize,
+    out_ptr: *mut u8,
+    out_len: *mut u64,
 ) -> i32 {
-    not_implemented(kernel)
+    let Some(ptr) = lookup_handle(kernel) else {
+        record_error(kernel, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    };
+    // SAFETY: ptr 来自注册表，只能是本 crate 创建且尚未释放的 handle。
+    let handle = unsafe { &*ptr };
+    let Ok(mut st) = handle.state.lock() else {
+        record_error(0, MT_INTERNAL);
+        return MATIA_ERR_INTERNAL;
+    };
+    if id_len == 0 || id.is_null() {
+        record_error_locked(&mut st, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    }
+    // SAFETY: 调用方保证 id/id_len 描述有效内存。
+    let id_bytes = unsafe { std::slice::from_raw_parts(id, id_len) };
+    let Ok(cmd_id) = std::str::from_utf8(id_bytes) else {
+        record_error_locked(&mut st, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    };
+    if !matia_presenter::commands::registry()
+        .iter()
+        .any(|c| c.id == cmd_id)
+    {
+        record_error_locked(&mut st, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    }
+    let json = state_json(&st.editor);
+    write_out(&mut st, json.as_bytes(), out_ptr, out_len)
 }
 
 /// 键位表（尚未实现：MT-8002）。
