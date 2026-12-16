@@ -197,6 +197,7 @@ fn push_page_furniture(
 /// `layout::page_point` 换算；`width/height` 是页内绘制尺寸（pt，三位小数）。
 /// `href` 是 `data:image/png;base64,…`：SVG 单文件自包含，不引外部资源
 /// （像素来自 `PageItem::Image`，由 `render::png_data_uri` 确定性重新编码）。
+/// 图填充指定矩形，源图与目标宽高比不同时也和 PDF、光栅几何一致。
 fn push_page_images(out: &mut String, res: &LayoutResult, page: &Page) {
     for item in &page.items {
         let PageItem::Image(img) = item else {
@@ -210,7 +211,7 @@ fn push_page_images(out: &mut String, res: &LayoutResult, page: &Page) {
         let h = img.height.to_pt_f64();
         let _ = writeln!(
             out,
-            "<image x=\"{x:.3}\" y=\"{y:.3}\" width=\"{w:.3}\" height=\"{h:.3}\" href=\"{uri}\"/>"
+            "<image x=\"{x:.3}\" y=\"{y:.3}\" width=\"{w:.3}\" height=\"{h:.3}\" href=\"{uri}\" preserveAspectRatio=\"none\"/>"
         );
     }
 }

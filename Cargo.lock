@@ -1325,6 +1325,7 @@ name = "matia-core"
 version = "0.1.0"
 dependencies = [
  "harfrust",
+ "matia-image",
  "png 0.17.16",
  "proptest",
  "read-fonts 0.47.0",
@@ -1365,6 +1366,13 @@ name = "matia-i18n"
 version = "0.1.0"
 dependencies = [
  "matia-presenter",
+]
+
+[[package]]
+name = "matia-image"
+version = "0.1.0"
+dependencies = [
+ "png 0.17.16",
 ]
 
 [[package]]

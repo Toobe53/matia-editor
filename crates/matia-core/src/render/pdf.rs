@@ -44,6 +44,7 @@
 //! 每条 `PageItem::Image` 写成：
 //! 1. 文档级去重的 image XObject（`/Subtype /Image /ColorSpace /DeviceRGB
 //!    /BitsPerComponent 8`，RGB 数据用本文件既有的自研 zlib 压缩）；
+//!    有透明像素时，另写同尺寸 8-bit `/DeviceGray` 流作为 `/SMask`；
 //! 2. 页内容流里一条 `q {w} 0 0 {h} {x} {y} cm /ImN Do Q`（ImageMatrix 精确映射页内
 //!    矩形，坐标只经 `layout::page_point` 与 `to_pdf_space`）；
 //! 3. 页资源字典 `/XObject << /ImN … >>`（**没有图的页不写这个子句**，页对象字节因此
@@ -53,9 +54,7 @@
 //! `image_content_stream` / `write_image_xobject` 实现：纯图文档（无字形）由 Type0
 //! 的 `pairs.is_empty()` 让路给 Type3，兜底路径同样画图（`tests/image_pipeline.rs::
 //! test_image_xobject_emitted` 两条路径都断言了同一份 ImageMatrix）。
-//! **已知缺口（v1 明确记录）**：不写 `/SMask`，alpha 通道丢弃（PNG 半透明像素按不透明
-//! 合成）；`/Interpolate` 不写。这不影响"三格式像素同源"——同一份 RGBA 在 PDF 里是
-//! 去 alpha 的 RGB，在 SVG/HTML 里是完整 RGBA PNG。
+//! 同一份未预乘 RGBA 在 PDF 里是 RGB 加独立的 alpha 平面，在 SVG/HTML 里是 RGBA PNG。
 //!
 //! 风格：核心非测试代码禁用 `unwrap` / `expect` / 宏式崩溃 / 标准输出打印（开发规范 §3/§4，G2b R2），
 //! `render/` 内除 `to_pdf_space` 外禁止自己写 y 翻转（G2b R6）。
@@ -65,6 +64,7 @@ use crate::geom::Length;
 use crate::layout::{Block, GlyphBox, LayoutResult, Line, Page, PageImage, PageItem, PageSetup};
 use crate::outline::{to_pdf_ops, PathCmd, Point};
 use crate::render::pdf_text::TextLayer;
+use matia_image::RgbaView;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -610,57 +610,42 @@ fn furniture_content_stream(
 
 /// 文档级图像通道规划：页内 `PageItem::Image` → 唯一 XObject 下标 + 每页的引用序列。
 ///
-/// 去重键是 `Arc<[u8]>` 的**指针身份**：同一张图在多页出现共享一份像素，
+/// 去重键是 `Arc<[u8]>` 的**指针身份**和像素尺寸：同一张图在多页出现共享一份像素，
 /// 只写一个 `/XObject`（`/ImN` 编号 = 首次出现的文档序）。遍历顺序固定 →
 /// 编号稳定、产物确定（同一输入两次导出逐字节相同）。
 struct ImageChannel<'a> {
     /// 文档级唯一图（下标即资源名 `/Im{下标}`）
-    images: Vec<&'a PageImage>,
-    /// 每页按 `items` 顺序的图下标（同一图同页出现多次 → 重复下标）
-    pages: Vec<Vec<usize>>,
+    images: Vec<(&'a PageImage, RgbaView<'a>)>,
+    /// 每页按 `items` 顺序的资源下标与放置矩形。
+    pages: Vec<Vec<(usize, &'a PageImage)>>,
 }
 
 /// 扫全文档，建立 [`ImageChannel`]。不适格（像素长度与 `px_w × px_h × 4` 不符）的
 /// 图**跳过**——正常 `decode_png` 路径不可达，这里只是不让坏数据变成错位的 `/XObject`。
 fn image_channel(res: &LayoutResult) -> ImageChannel<'_> {
-    let mut images: Vec<&PageImage> = Vec::new();
-    let mut seen: BTreeMap<usize, usize> = BTreeMap::new();
-    let mut pages: Vec<Vec<usize>> = Vec::with_capacity(res.pages.len());
+    let mut images = Vec::new();
+    let mut seen = BTreeMap::new();
+    let mut pages = Vec::with_capacity(res.pages.len());
     for page in &res.pages {
-        let mut idxs: Vec<usize> = Vec::new();
+        let mut placements = Vec::new();
         for item in &page.items {
             let PageItem::Image(img) = item else {
                 continue;
             };
-            if !image_is_well_formed(img) {
+            let Ok(pixels) = RgbaView::new(img.px_w, img.px_h, &img.pixels) else {
                 continue;
-            }
-            let key = img.pixels.as_ptr() as usize;
-            let idx = match seen.get(&key) {
-                Some(&i) => i,
-                None => {
-                    let i = images.len();
-                    images.push(img);
-                    seen.insert(key, i);
-                    i
-                }
             };
-            idxs.push(idx);
+            let key = (img.pixels.as_ptr() as usize, img.px_w, img.px_h);
+            let idx = *seen.entry(key).or_insert_with(|| {
+                let i = images.len();
+                images.push((img, pixels));
+                i
+            });
+            placements.push((idx, img));
         }
-        pages.push(idxs);
+        pages.push(placements);
     }
     ImageChannel { images, pages }
-}
-
-/// `pixels.len() == px_w × px_h × 4`（`doc::resources::decode_png` 的输出保证）。
-fn image_is_well_formed(img: &PageImage) -> bool {
-    let Some(expected) = (img.px_w as usize)
-        .checked_mul(img.px_h as usize)
-        .and_then(|n| n.checked_mul(4))
-    else {
-        return false;
-    };
-    expected > 0 && img.pixels.len() == expected
 }
 
 /// 一页的图片段内容流（**未压缩**，与规则流同一策略：成品可逐字符验收几何）。
@@ -677,13 +662,10 @@ fn image_content_stream(
     channel: &ImageChannel<'_>,
 ) -> String {
     let mut c = String::new();
-    let Some(idxs) = channel.pages.get(page_index) else {
+    let Some(placements) = channel.pages.get(page_index) else {
         return c;
     };
-    for &idx in idxs {
-        let Some(img) = channel.images.get(idx) else {
-            continue;
-        };
+    for &(idx, img) in placements {
         let (x, y_down_bottom_unit) =
             crate::layout::page_point(res, img.left, img.top + img.height);
         let (_, y) = to_pdf_space(x, y_down_bottom_unit, page_height);
@@ -696,20 +678,20 @@ fn image_content_stream(
 
 /// 一张图 → PDF `/XObject /Image` 流对象号。
 ///
-/// 字典固定 `/Subtype /Image /ColorSpace /DeviceRGB /BitsPerComponent 8`，像素数据是
-/// **去掉 alpha 的 RGB**，用本文件既有的自研 zlib 写入器（`deflate::zlib`）压缩。
-/// v1 不写 `/SMask`：透明像素按"alpha 丢弃"处理是明确记录的已知缺口
-/// （`docs/dev/` 与 T-075 报告；PNG 的 alpha 合成不在 v1 范围）。
-fn write_image_xobject(objs: &mut ObjTable, img: &PageImage) -> usize {
-    let mut rgb: Vec<u8> = Vec::with_capacity(img.pixels.len() / 4 * 3);
-    for px in img.pixels.chunks_exact(4) {
-        rgb.extend_from_slice(&px[..3]);
-    }
-    let dict = format!(
-        " /Type /XObject /Subtype /Image /Width {} /Height {} \
-/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
+/// RGB 与可选的 alpha 流均用现有 zlib 写入器压缩。alpha 保持原字节值，灰阶 0 为透明。
+fn write_image_xobject(objs: &mut ObjTable, img: &PageImage, pixels: RgbaView<'_>) -> usize {
+    let (rgb, alpha) = pixels.split_rgb_alpha();
+    let prefix = format!(
+        " /Type /XObject /Subtype /Image /Width {} /Height {}",
         img.px_w, img.px_h
     );
+    let suffix = " /BitsPerComponent 8 /Filter /FlateDecode";
+    let mut dict = format!("{prefix} /ColorSpace /DeviceRGB{suffix}");
+    if let Some(alpha) = alpha {
+        let mask_dict = format!("{prefix} /ColorSpace /DeviceGray{suffix}");
+        let mask_no = objs.stream(mask_dict.as_bytes(), &deflate::zlib(&alpha));
+        let _ = write!(dict, " /SMask {mask_no} 0 R");
+    }
     objs.stream(dict.as_bytes(), &deflate::zlib(&rgb))
 }
 
@@ -717,10 +699,10 @@ fn write_image_xobject(objs: &mut ObjTable, img: &PageImage) -> usize {
 ///
 /// 该页没有图 → 空串（页对象字节与改前**逐字节相同**，I2 黄金判据）；
 /// 同一张图同页出现多次只登记一次资源（内容流里可有多次 `Do`）。
-fn page_xobject_clause(used: &[usize], obj_nos: &[usize]) -> String {
+fn page_xobject_clause(used: &[(usize, &PageImage)], obj_nos: &[usize]) -> String {
     let mut body = String::new();
     let mut seen: BTreeSet<usize> = BTreeSet::new();
-    for &idx in used {
+    for &(idx, _) in used {
         if !seen.insert(idx) {
             continue;
         }
@@ -1029,7 +1011,7 @@ fn layout_to_pdf_type0(
     let image_obj_nos: Vec<usize> = channel
         .images
         .iter()
-        .map(|img| write_image_xobject(&mut objs, img))
+        .map(|&(img, pixels)| write_image_xobject(&mut objs, img, pixels))
         .collect();
 
     // ToUnicode：2 字节码空间（`<0000> <FFFF>`）。与 Type3 路径一致**不压缩**，
@@ -1426,7 +1408,7 @@ fn layout_to_pdf_type3(res: &LayoutResult, font: &FontRef<'_>, bleed: Option<Len
     let image_obj_nos: Vec<usize> = channel
         .images
         .iter()
-        .map(|img| write_image_xobject(&mut objs, img))
+        .map(|&(img, pixels)| write_image_xobject(&mut objs, img, pixels))
         .collect();
 
     // ToUnicode：每仓一份（同仓的各个字号共用码位表，共享同一个 CMap 对象）

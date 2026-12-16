@@ -15,6 +15,7 @@ skrifa = "0.50"
 # 推翻条件直接命中。harfrust 依赖的 read-fonts 0.47 与本 crate 已有版本**同一个**，
 # 不引入第二套字体解析栈。实测数据见 docs/dev/harfbuzz-spike-result.md。
 harfrust = "0.16"
+matia-image.workspace = true
 # 图像解码/编码（T-075 / D-21）：纯 Rust（png/flate2/miniz_oxide，全 MIT/Apache-2.0/Zlib），
 # 已在 `deny.toml` 许可白名单内，**不需要**改动 deny.toml。v1 只接 PNG。
 png.workspace = true

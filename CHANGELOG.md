@@ -5,6 +5,20 @@
 ## [Unreleased]
 
 ### Added
+- **H-11 MIG-3-a 三态导出 + macOS unsigned `.app` 打包（2026-12-17）**：`matia-cli` 的
+  `--format` 新增两个 CLI 级格式（不改内核 `Registry`/输出形态）——`player` 复用内核 HTML
+  投影包单页播放器外壳（离线可开、方向键/按钮翻页、无外链）写 `<stem>.player.html`，
+  `interactions` 写声明式 `<stem>.interactions.json`（`matia.interactions/1`，H-7 前
+  `interactions: []`）；新增 `crates/matia-cli/tests/e2e_tristate.rs`（3 测）；新增
+  `scripts/package-macos.sh`（Flutter release app + `libmatia_abi.dylib` + 字体/样张 + bash
+  启动器 + Info.plist + ad-hoc `codesign` + `--smoke-test`）→ `make app` 产 `dist/Matia.app`，
+  `packaging/macos/Matia.entitlements` 与 `packaging/README.md`。
+- **H-6 K2-a 图像域 `matia-image`（2026-12-17）**：新增 `crates/matia-image`（PNG 解码
+  normalize 到 RGBA8、坏图 `MT-4001`、`RgbaView`/`RgbaImage` 最近邻缩放/裁剪/旋转/翻转、
+  alpha 平面拆分、有界 LRU `ImageCache`、确定性 PNG 编码；11 测 + 1 release 计时：4K 解码
+  中位 ~19.5 ms ≤50 ms）；`matia-core` 接入：PDF 图像 XObject 半透明写 `/SMask`、SVG `<image>`
+  `preserveAspectRatio="none"`、`render::raster_image::page_to_png` 光栅 PNG 出口；
+  `tools/api-surface.txt` 重新生成登记新增公开面。
 - **H-14 MIG-2-b 编辑工作区接通（2026-12-16）**：`matia-abi` 把 4 个占位函数接真——
   `matia_apply_txn`（最小事务集：UTF-8 文本插入，压撤销栈/清重做栈）、
   `matia_command_invoke`（转发 presenter `execute`，8 条 `Done`/其余 `-8002`/未知 `-8001`）、

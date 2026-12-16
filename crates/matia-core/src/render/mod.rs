@@ -111,6 +111,8 @@ pub mod html;
 pub mod pdf;
 /// PDF 文本层（不可见 Type3 + ToUnicode）。
 pub mod pdf_text;
+/// 页面光栅图的 PNG 输出。
+pub mod raster_image;
 /// 导出器注册表（唯一扩展点）。
 pub mod registry;
 pub mod svg;
@@ -118,25 +120,15 @@ pub mod svg;
 /// 把一张 RGBA8 图重新编码成 `data:image/png;base64,…`（SVG/HTML 共用的资源内联）。
 ///
 /// **为什么重新编码而不是内联原始 PNG**：`PageItem::Image` 只携带**解码后**的 RGBA
-/// 像素（PDF 需要 RGB、SVG/HTML 需要 PNG，一条像素来源三种投影）；重新编码用已批准
-/// 的纯 Rust `png` crate，零新依赖。编码是确定性的（同一像素 → 同一字节），
-/// 所以三个导出格式对同一份 `LayoutResult` 仍然逐字节可复现。
+/// 像素。PDF 使用 RGB 和可选的软蒙版，SVG/HTML 使用 `matia-image` 确定性编码的 PNG。
 ///
 /// 返回 `None` = `px_w/px_h` 与 `rgba.len()` 不自洽（`decode_png` 的输出不会出现；
 /// 手搓的防御性输入），调用方跳过该图而不是写出一个坏引用。
 pub(crate) fn png_data_uri(px_w: u32, px_h: u32, rgba: &[u8]) -> Option<String> {
-    let expected = (px_w as usize).checked_mul(px_h as usize)?.checked_mul(4)?;
-    if expected == 0 || rgba.len() != expected {
-        return None;
-    }
-    let mut png: Vec<u8> = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut png, px_w, px_h);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut writer = enc.write_header().ok()?;
-        writer.write_image_data(rgba).ok()?;
-    }
+    let png = matia_image::RgbaView::new(px_w, px_h, rgba)
+        .ok()?
+        .encode_png()
+        .ok()?;
     let mut out = String::with_capacity(22 + png.len().div_ceil(3) * 4);
     out.push_str("data:image/png;base64,");
     base64_encode(&png, &mut out);
