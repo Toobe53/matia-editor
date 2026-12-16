@@ -1370,7 +1370,7 @@ mod tests {
         let packed = unsafe { matia_abi_version(&mut major, &mut minor) };
         assert_eq!(major, 3);
         assert_eq!(minor, 0);
-        assert_eq!(packed, (3u64 << 32) | 0);
+        assert_eq!(packed, 3u64 << 32);
         let p = matia_version();
         assert!(!p.is_null());
         let s = unsafe { std::ffi::CStr::from_ptr(p as *const std::ffi::c_char) };

@@ -205,7 +205,7 @@ fn snap_axis(value: Length, guides: &[Length], tolerance: i64) -> Length {
         let g = guide.milli() as i64;
         let distance = (g - v).abs();
         if distance <= tolerance
-            && best.map_or(true, |(best_distance, best_guide)| {
+            && best.is_none_or(|(best_distance, best_guide)| {
                 distance < best_distance || (distance == best_distance && g < best_guide)
             })
         {

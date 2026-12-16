@@ -80,7 +80,7 @@ pub(crate) fn isqrt(value: u64) -> u64 {
         return value;
     }
     let bits = 64 - value.leading_zeros();
-    let mut x = 1u64 << ((bits + 1) / 2);
+    let mut x = 1u64 << bits.div_ceil(2);
     loop {
         let next = (x + value / x) / 2;
         if next >= x {
