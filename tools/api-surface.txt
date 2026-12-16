@@ -15,8 +15,8 @@
 # 注意：从本表消失（降级 pub(crate)/删除）不算红，只打提示——因为 §32 R1 的收窄
 #       工作（docs/dev/api-narrowing-plan.md S2–S8）正在把 pub fn 一批批降级。
 #
-# 条目数：778（其中契约 54，非契约 724）
-# 按 crate：matia-abi 60 / matia-cli 3 / matia-core 315 / matia-desktop 135 / matia-ffi 14 / matia-graphics 46 / matia-i18n 2 / matia-image 17 / matia-plugin 47 / matia-presenter 101
+# 条目数：792（其中契约 54，非契约 738）
+# 按 crate：matia-abi 60 / matia-anim 8 / matia-cli 3 / matia-core 321 / matia-desktop 135 / matia-ffi 14 / matia-graphics 46 / matia-i18n 2 / matia-image 17 / matia-plugin 54 / matia-presenter 132
 # 手工变更留痕（2026-12-13，R-38 残留 / worker=treadlimit）：matia-core/container.rs
 # 新增 pub const MAX_TOTAL_DECODED_BYTES = 512 MiB（read_entries 的聚合解码上限）。
 # R8 只扫描 pub fn（tools/check-code-rules.py 的 PUB_FN_RE），pub const 不是本表的
@@ -84,9 +84,23 @@ matia-abi/lib.rs	matia_subscribe	非契约
 matia-abi/lib.rs	matia_task_submit	非契约
 matia-abi/lib.rs	matia_undo	非契约
 matia-abi/lib.rs	matia_version	非契约
+matia-anim/deck.rs	open_mdeck	非契约
+matia-anim/deck.rs	to_mdeck	非契约
+matia-anim/lib.rs	click	非契约
+matia-anim/lib.rs	duration	非契约
+matia-anim/lib.rs	from_json	非契约
+matia-anim/lib.rs	playback	非契约
+matia-anim/lib.rs	sample	非契约
+matia-anim/lib.rs	sample	非契约
 matia-cli/pdfwrite.rs	one_page_pdf	非契约
 matia-cli/pdfwrite.rs	sanitize_ascii	非契约
 matia-cli/zipread.rs	read_entry	非契约
+matia-core/assets/codec.rs	from_json	非契约
+matia-core/assets/codec.rs	to_json	非契约
+matia-core/assets/json.rs	encode	非契约
+matia-core/assets/json.rs	parse	非契约
+matia-core/assets/solve.rs	check	非契约
+matia-core/assets/solve.rs	op	非契约
 matia-core/budget.rs	check	非契约
 matia-core/compute/aggregate.rs	group_by	非契约
 matia-core/compute/aggregate.rs	sum_by	非契约

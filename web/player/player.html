@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Matia · 动效预览</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; min-height: 100svh; padding: 24px; display: grid; place-items: center; background: #101316; color: #f1f4eb; font: 15px system-ui,sans-serif }
+  main { width: min(920px, 100%, 131svh) }
+  header, footer, nav { display: flex; align-items: center; gap: 16px }
+  header, footer { justify-content: space-between; color: #afbbbd }
+  header { margin-bottom: 20px; letter-spacing: .12em; font-size: 12px }
+  strong { font-size: 18px; color: #ecffb2; letter-spacing: .06em }
+  svg { display: block; width: 100%; background: #1c2327; border-radius: 14px }
+  rect[role=button] { cursor: pointer; outline: none }
+  rect[role=button]:is(:hover,:focus-visible) { stroke: white; stroke-width: 1000 }
+  nav { margin: 22px 0 14px }
+  output { font: 14px ui-monospace,monospace; white-space: nowrap }
+  button { background: #ecffb2; color: #18231d; font: inherit; border-radius: 24px; border: none; cursor: pointer; padding: 8px 18px; white-space: nowrap }
+  input { flex: 1; min-width: 0; accent-color: #c0e584 }
+  footer { font-size: 13px; flex-wrap: wrap; gap: 6px }
+  @media(max-width:530px) { body { padding: 14px } nav { gap: 8px } output { font-size: 12px } }
+</style>
+</head>
+<body>
+<main>
+  <header><strong>MATIA</strong><span>动效预览 &nbsp; / &nbsp; 01</span></header>
+  <svg aria-label="动画画面"></svg>
+  <nav aria-label="播放控制">
+    <button id="toggle">播放</button>
+    <input id="seek" aria-label="播放进度（毫秒）" type="range" min="0" step="1" value="0">
+    <output id="time"></output>
+  </nav>
+  <footer><span id="hint" role="status"></span><span>空格 播放或暂停 · ← → 调整进度</span></footer>
+</main>
+<script id="animation" type="application/json">
+{
+  "format":"matia.anim/1", "profile":"beta-1", "duration":3600,
+  "page_size":{"w":960000,"h":480000},
+  "scenes":[{"id":"scene", "page":0, "layers":[{"id":"bars", "items":[
+    {"id":"A", "kind":"vector", "rect":{"x":90000,"y":201000,"w":56000,"h":78000}, "fill":"#5967B2"},
+    {"id":"B", "kind":"vector", "rect":{"x":170000,"y":165000,"w":56000,"h":150000}, "fill":"#7682E0"},
+    {"id":"C", "kind":"vector", "rect":{"x":250000,"y":117000,"w":56000,"h":246000}, "fill":"#979DFE"},
+    {"id":"D", "kind":"vector", "rect":{"x":330000,"y":75000,"w":56000,"h":330000}, "fill":"#BABCFB"},
+    {"id":"E", "kind":"vector", "rect":{"x":410000,"y":146000,"w":56000,"h":188000}, "fill":"#89C8C0"},
+    {"id":"F", "kind":"vector", "rect":{"x":490000,"y":194000,"w":56000,"h":92000}, "fill":"#53CBB0"},
+    {"id":"G", "kind":"vector", "rect":{"x":570000,"y":125000,"w":56000,"h":230000}, "fill":"#8CD68E"},
+    {"id":"H", "kind":"vector", "rect":{"x":650000,"y":88000,"w":56000,"h":304000}, "fill":"#C5ED8C"},
+    {"id":"I", "kind":"vector", "rect":{"x":730000,"y":141000,"w":56000,"h":198000}, "fill":"#E4F6A9"},
+    {"id":"J", "kind":"vector", "rect":{"x":810000,"y":186000,"w":56000,"h":108000}, "fill":"#FF9367"}
+  ]}]}],
+  "timeline":[
+    {"target":"A","keyframes":[{"t":0,"props":{"opacity":0},"easing":"step_end"},{"t":150,"props":{"opacity":1000}}]},
+    {"target":"B","keyframes":[{"t":150,"props":{"opacity":0}},{"t":750,"props":{"opacity":1000}}]},
+    {"target":"C","keyframes":[{"t":300,"props":{"opacity":0,"y":60000},"easing":"ease_out"},{"t":1000,"props":{"y":0}}]},
+    {"target":"D","keyframes":[{"t":500,"props":{"opacity":0,"y":-60000},"easing":"ease_in_out"},{"t":1400,"props":{"y":0}}]},
+    {"target":"E","keyframes":[{"t":750,"props":{"opacity":0,"x":-40000},"easing":"ease_in"},{"t":1450,"props":{"x":0}}]},
+    {"target":"F","keyframes":[{"t":1000,"props":{"opacity":0,"x":40000},"easing":"ease_in"},{"t":1700,"props":{"x":0}}]},
+    {"target":"G","keyframes":[{"t":1300,"props":{"opacity":0,"y":-72000},"easing":"ease_out"},{"t":2150,"props":{"y":0}}]},
+    {"target":"H","keyframes":[{"t":1500,"props":{"opacity":0,"y":72000},"easing":"ease_in_out"},{"t":2450,"props":{"y":0}}]},
+    {"target":"I","keyframes":[{"t":1750,"props":{"opacity":0}},{"t":2650,"props":{"opacity":1000}}]},
+    {"target":"J","keyframes":[{"t":2200,"props":{"opacity":0,"x":60000},"easing":"ease_out"},{"t":3000,"props":{"x":0}},{"t":3300,"props":{"y":-20000}},{"t":3600,"props":{"y":0}}]}
+  ],
+  "interactions":[{"id":"mute","trigger":{"type":"click","target":"J"},"action":{"type":"hide","target":"J"}}]
+}
+</script>
+<script>
+"use strict";
+const anim = JSON.parse(document.getElementById("animation").textContent);
+const items = anim.scenes[0].layers[0].items;
+const svg = document.querySelector("svg");
+const toggle = document.getElementById("toggle"), seek = document.getElementById("seek");
+const hint = document.getElementById("hint"), time = document.getElementById("time");
+const tracks = new Map(anim.timeline.map(t => [t.target, t.keyframes]));
+const hidden = new Map();
+const actions = anim.interactions.filter(i => i.trigger.type === "click" && ["show", "hide"].includes(i.action.type));
+let tick = 0, start = 0, request = null;
+
+// Exact rational weights, including the full unsigned 32-bit time range.
+function weight(kind, n, d) {
+  switch (kind) {
+    case "step_end": return [0n, 1n];
+    case "ease_in": return [n**3n, d**3n];
+    case "ease_out": return [d**3n - (d-n)**3n, d**3n];
+    case "ease_in_out": return [2n*n < d ? 4n*n**3n : d**3n - 4n*(d-n)**3n, d**3n];
+    case "linear": case undefined: return [n, d];
+    default: throw Error("未知缓动");
+  }
+}
+function values(props) { return [props.x ?? 0, props.y ?? 0, props.opacity ?? 1000]; }
+function sample(frames, t) {
+  if (!frames) return values({});
+  const i = frames.findIndex(k => k.t > t);
+  if (i < 0) return values(frames.at(-1).props);
+  if (i === 0) return values(frames[0].props);
+  const a = frames[i-1], b = frames[i], end = values(b.props);
+  const [p, q] = weight(a.easing, BigInt(t-a.t), BigInt(b.t-a.t));
+  return values(a.props).map((v, j) => {
+    const sum = BigInt(v)*(q-p) + BigInt(end[j])*p;
+    return Number((sum + (sum < 0n ? -q : q)/2n) / q);
+  });
+}
+function reset() {
+  for (const item of items) hidden.set(item.id, !!item.hidden);
+  hint.textContent = actions.length ? "点按带白色描边的图元，或按 Tab 后回车" : "";
+}
+function activate(id) {
+  for (const {trigger,action} of actions) {
+    if (trigger.target !== id) continue;
+    hidden.set(action.target, action.type === "hide");
+    hint.textContent = `${action.type === "hide" ? "已隐藏" : "已显示"}图元 ${action.target}，重播可复原`;
+  }
+  draw(tick);
+}
+svg.setAttribute("viewBox", `0 0 ${anim.page_size.w} ${anim.page_size.h}`);
+const shapes = items.map(item => {
+  const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  for (const [name, value] of Object.entries({x:item.rect.x, y:item.rect.y, width:item.rect.w, height:item.rect.h, fill:item.fill})) {
+    rect.setAttribute(name, value);
+  }
+  if (actions.some(i => i.trigger.target === item.id)) {
+    rect.setAttribute("role", "button");
+    rect.setAttribute("aria-label", `激活图元 ${item.id}`);
+    rect.setAttribute("stroke", "white");
+    rect.setAttribute("stroke-width", "2500");
+    rect.addEventListener("click", () => activate(item.id));
+    rect.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(item.id); }
+    });
+  }
+  svg.append(rect);
+  return rect;
+});
+function draw(t) {
+  tick = Math.max(0, Math.min(anim.duration,t));
+  items.forEach((item, i) => {
+    const [x,y,alpha] = sample(tracks.get(item.id), tick);
+    const shape = shapes[i], opacity = hidden.get(item.id) ? 0 : alpha;
+    shape.setAttribute("transform", `translate(${x} ${y})`);
+    shape.setAttribute("opacity", `${opacity / 1000}`);
+    shape.setAttribute("visibility", opacity ? "visible" : "hidden");
+    if (shape.hasAttribute("role")) shape.setAttribute("tabindex", opacity ? "0" : "-1");
+  });
+  seek.value = tick;
+  time.textContent = `${tick} / ${anim.duration} ms`;
+  toggle.textContent = request !== null ? "暂停" : tick === anim.duration ? "重播" : "播放";
+}
+function pause(t) {
+  if (request !== null) cancelAnimationFrame(request);
+  request = null;
+  draw(t);
+}
+function frame(now) {
+  const next = Math.max(tick, Math.floor(now)-start);
+  if (next >= anim.duration) return pause(anim.duration);
+  draw(next);
+  request = requestAnimationFrame(frame);
+}
+function play() {
+  if (request !== null) return pause(tick);
+  if (tick === anim.duration) { reset(); draw(0); }
+  start = Math.floor(performance.now())-tick;
+  request = requestAnimationFrame(frame);
+  draw(tick);
+}
+seek.max = anim.duration;
+seek.addEventListener("input", () => pause(Number(seek.value)));
+toggle.addEventListener("click", play);
+document.addEventListener("keydown", e => {
+  if (e.defaultPrevented || e.target === toggle || e.target === seek) return;
+  if (e.key === " ") { e.preventDefault(); play(); }
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") pause(tick + (e.key === "ArrowLeft" ? -100 : 100));
+});
+reset();
+if (matchMedia("(prefers-reduced-motion: reduce)").matches || !anim.duration) draw(anim.duration);
+else play();
+</script>
+</body>
+</html>

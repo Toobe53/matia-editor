@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Matia animation 1 (beta-1)",
+  "description": "H-7 发布子集。时间顺序、目标存在性、ID 唯一性和序列化限制见规范 §1.1。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "profile", "duration", "page_size", "scenes", "timeline", "interactions"],
+  "properties": {
+    "format": {"const": "matia.anim/1"},
+    "profile": {"const": "beta-1"},
+    "duration": {"$ref": "#/$defs/tick"},
+    "page_size": {
+      "type": "object", "additionalProperties": false, "required": ["w", "h"],
+      "properties": {"w": {"$ref": "#/$defs/size"}, "h": {"$ref": "#/$defs/size"}}
+    },
+    "scenes": {
+      "type": "array", "minItems": 1, "maxItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["id", "page", "layers"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"}, "page": {"const": 0},
+          "layers": {
+            "type": "array", "minItems": 1, "maxItems": 1,
+            "items": {
+              "type": "object", "additionalProperties": false, "required": ["id", "items"],
+              "properties": {
+                "id": {"$ref": "#/$defs/id"},
+                "items": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/item"}}
+              }
+            }
+          }
+        }
+      }
+    },
+    "timeline": {"type": "array", "items": {"$ref": "#/$defs/track"}},
+    "interactions": {"type": "array", "items": {"$ref": "#/$defs/interaction"}}
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"},
+    "tick": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "size": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+    "length": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
+    "item": {
+      "type": "object", "additionalProperties": false, "required": ["id", "kind", "rect", "fill"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "kind": {"const": "vector"},
+        "fill": {"type": "string", "pattern": "^#[a-fA-F0-9]{6}$"},
+        "hidden": {"type": "boolean", "default": false},
+        "rect": {
+          "type": "object", "additionalProperties": false, "required": ["x", "y", "w", "h"],
+          "properties": {
+            "x": {"$ref": "#/$defs/length"}, "y": {"$ref": "#/$defs/length"},
+            "w": {"$ref": "#/$defs/size"}, "h": {"$ref": "#/$defs/size"}
+          }
+        }
+      }
+    },
+    "track": {
+      "type": "object", "additionalProperties": false, "required": ["target", "keyframes"],
+      "properties": {
+        "target": {"$ref": "#/$defs/id"},
+        "keyframes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/keyframe"}}
+      }
+    },
+    "keyframe": {
+      "type": "object", "additionalProperties": false, "required": ["t", "props"],
+      "properties": {
+        "t": {"$ref": "#/$defs/tick"},
+        "easing": {"enum": ["linear", "step_end", "ease_in", "ease_out", "ease_in_out"], "default": "linear"},
+        "props": {
+          "type": "object", "additionalProperties": false, "minProperties": 1,
+          "properties": {
+            "x": {"$ref": "#/$defs/length", "default": 0}, "y": {"$ref": "#/$defs/length", "default": 0},
+            "opacity": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 1000}
+          }
+        }
+      }
+    },
+    "interaction": {
+      "type": "object", "additionalProperties": false, "required": ["id", "trigger", "action"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "trigger": {
+          "type": "object", "additionalProperties": false, "required": ["type", "target"],
+          "properties": {"type": {"const": "click"}, "target": {"$ref": "#/$defs/id"}}
+        },
+        "action": {
+          "type": "object", "additionalProperties": false, "required": ["type", "target"],
+          "properties": {"type": {"enum": ["show", "hide"]}, "target": {"$ref": "#/$defs/id"}}
+        }
+      }
+    }
+  }
+}

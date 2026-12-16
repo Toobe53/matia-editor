@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- **H-7 K3-a 动画域 `matia-anim` 最小闭环（2026-12-17）**：新增 `crates/matia-anim`——`matia.anim/1` beta-1 时间轴/关键帧/缓动采样（整数毫秒，`Timeline::{from_json,duration,sample,playback,to_mdeck,open_mdeck}`、`Playback::{click,sample}`）；`.mdeck` 只读打包（anim/timeline/interactions/layout.bin/player.html + sha256 清单，复用内核 ZIP 容器逐字节校验）；`spec/mta-anim-1.schema.json`；`docs/dev/mta-animation-spec.md` §1.1/§1.2 冻结内测范围；`web/player/player.html` 断网可播（10 对象时间轴 + 点击显隐 + 重播）；新增 20 测（16 时间轴 + 4 打包）；`tools/api-surface.txt` 登记 H-7/H-24 新增公开面。
 - **H-24 K1-A 素材库最小集（2026-12-17）**：`matia-core` 新增 `assets` 模块（素材库 JSON 解析/序列化、属性与槽位数据模型、`MT-86xx` 诊断、整数包围盒的最小穿模校验与 7 个约束 op），`examples/assets/` 正反样例，新增 13 测（core 共 547 通过）；规范状态更新并记 G 类待拍板（§8 内容哈希规范化字节与 hash 字段处理）。
 - **H-9 P1-a 五域能力 API 首批 20 方法 + 权限门控（2026-12-17）**：`matia-presenter` 新增
   `capability_api` 模块（doc 读/查询 6、layout/export 3、graphics 3、image 3、anim 2、ui 面板 2、
