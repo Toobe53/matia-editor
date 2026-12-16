@@ -38,9 +38,12 @@ fn main() -> ExitCode {
 fn print_help() {
     println!("Matia CLI (骨架版)\n");
     println!("用法：");
-    println!("  matia build <book.mta> -o <out> [--format pdf|svg|html|pdf,svg,html] [--headers]");
     println!(
-        "     导出（默认 pdf；多格式时 -o 是目录，文件名 <输入stem>.<ext>；--headers 加页眉页脚）"
+        "  matia build <book.mta> -o <out> [--format pdf|svg|html|player|interactions|逗号分隔] [--headers]"
+    );
+    println!(
+        "     导出（默认 pdf；多格式时 -o 是目录，文件名 <输入stem>.<ext>；--headers 加页眉页脚；\
+player=演示播放页 player.html，interactions=交互定义 interactions.json）"
     );
     println!("  matia dump-doc <book.mta> -o <out.txt>    导出规范化文档（供三端比对/合规检查）");
     println!(
@@ -60,7 +63,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
         Some(v) => v,
         None => {
             eprintln!(
-                "用法：matia build <book.mta> -o <out> [--format pdf|svg|html|pdf,svg,html] [--font <otf>] [--size 10.5] [--headers]"
+                "用法：matia build <book.mta> -o <out> [--format pdf|svg|html|player|interactions|逗号分隔] [--font <otf>] [--size 10.5] [--headers]"
             );
             eprintln!(
                 "  -o 单格式时是输出文件路径（指向已存在目录则写 <目录>/<输入stem>.<ext>）；多格式时必须是输出目录"
@@ -97,7 +100,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
                     Some(value) => raw_formats.push(value.clone()),
                     None => {
                         eprintln!(
-                            "MT-4001 --format 缺少格式值（支持 pdf/svg/html，可逗号分隔或重复 --format）"
+                            "MT-4001 --format 缺少格式值（支持 pdf/svg/html/player/interactions，可逗号分隔或重复 --format）"
                         );
                         return ExitCode::from(2);
                     }
@@ -260,14 +263,11 @@ fn cmd_build(args: &[String]) -> ExitCode {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "doc".into())
     };
-    let jobs: Vec<(
-        matia_kernel::render::registry::ExporterId,
-        std::path::PathBuf,
-    )> = formats
+    let jobs: Vec<(CliExportFormat, std::path::PathBuf)> = formats
         .iter()
         .map(|id| {
             let path = if output_as_dir {
-                output_path.join(format!("{stem}.{}", id.as_str()))
+                output_path.join(format!("{stem}.{}", id.file_ext()))
             } else {
                 std::path::PathBuf::from(&output)
             };
@@ -287,19 +287,32 @@ fn cmd_build(args: &[String]) -> ExitCode {
     };
     // 成功/失败分两张清单收集：多格式时**部分失败不静默、也不放弃其余格式**——
     // 先导完所有能导的，再统一报清单并非零退出。
-    let mut exported: Vec<(
-        matia_kernel::render::registry::ExporterId,
-        std::path::PathBuf,
-        usize,
-    )> = Vec::new();
-    let mut failed: Vec<(
-        matia_kernel::render::registry::ExporterId,
-        std::path::PathBuf,
-        String,
-    )> = Vec::new();
+    let mut exported: Vec<(CliExportFormat, std::path::PathBuf, usize)> = Vec::new();
+    let mut failed: Vec<(CliExportFormat, std::path::PathBuf, String)> = Vec::new();
+    let page_count = res.pages.len();
+    let blocks: usize = res.pages.iter().map(|p| p.blocks.len()).sum();
     for (id, path) in &jobs {
         let opts = matia_kernel::render::registry::ExportOpts::new(stem.clone());
-        match registry.export(*id, &res, &font, &opts, &need) {
+        let result = match id {
+            CliExportFormat::Kernel(kernel_id) => {
+                registry.export(*kernel_id, &res, &font, &opts, &need)
+            }
+            // 演示播放页：复用内核 HTML 投影（同一次排版），再包一层单页播放器外壳。
+            CliExportFormat::Player => registry
+                .export(
+                    matia_kernel::render::registry::ExporterId::Html,
+                    &res,
+                    &font,
+                    &opts,
+                    &need,
+                )
+                .map(|html| player_html(&String::from_utf8_lossy(&html), page_count).into_bytes()),
+            // 交互定义：H-7（anim 域）落地前的最小声明式产物。
+            CliExportFormat::Interactions => {
+                Ok(interactions_json(&title, page_count, blocks).into_bytes())
+            }
+        };
+        match result {
             Ok(data) => {
                 if let Some(dir) = path.parent() {
                     let _ = std::fs::create_dir_all(dir);
@@ -312,15 +325,11 @@ fn cmd_build(args: &[String]) -> ExitCode {
             Err(e) => failed.push((*id, path.clone(), e.to_string())),
         }
     }
-    let blocks: usize = res.pages.iter().map(|p| p.blocks.len()).sum();
 
     // 单格式：stdout 与改前**逐字节相同**（既有 e2e 用这一行取 页/块/字形；不破坏既有断言）。
     if !multi_format {
         if let Some((_, _, message)) = failed.first() {
-            eprintln!(
-                "MT-4001 导出 {} 失败：{message}",
-                exporter_label(formats[0])
-            );
+            eprintln!("MT-4001 导出 {} 失败：{message}", formats[0].label());
             return ExitCode::FAILURE;
         }
         if let Some((_, path, size)) = exported.first() {
@@ -362,12 +371,9 @@ fn cmd_build(args: &[String]) -> ExitCode {
     println!("  title: {title}");
     if !failed.is_empty() {
         for (id, _, message) in &failed {
-            eprintln!("MT-4001 导出 {} 失败：{message}", exporter_label(*id));
+            eprintln!("MT-4001 导出 {} 失败：{message}", id.label());
         }
-        let names: Vec<&str> = failed
-            .iter()
-            .map(|(id, _, _)| exporter_label(*id))
-            .collect();
+        let names: Vec<&str> = failed.iter().map(|(id, _, _)| id.label()).collect();
         eprintln!(
             "MT-4001 多格式导出失败 {}/{}：{} 个成功，{}（见上方明细）",
             failed.len(),
@@ -380,22 +386,75 @@ fn cmd_build(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// CLI 级导出格式：内核三投影（pdf/svg/html）+ 三态导出（H-11）的两个衍生产物。
+///
+/// `Player` 复用内核 HTML 投影（同一次排版），再包一层单页播放器外壳；
+/// `Interactions` 输出声明式交互定义 JSON（H-7 anim 域落地前的最小 schema）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CliExportFormat {
+    /// 内核 `Registry` 支持的格式（pdf/svg/html）
+    Kernel(matia_kernel::render::registry::ExporterId),
+    /// 演示播放页（`<stem>.player.html`）
+    Player,
+    /// 交互定义（`<stem>.interactions.json`）
+    Interactions,
+}
+
+impl CliExportFormat {
+    /// 从 `--format` 短名解析（内核短名 + `player` / `interactions`）。
+    fn parse(item: &str) -> Option<Self> {
+        use matia_kernel::render::registry::ExporterId;
+        match item {
+            "pdf" => Some(Self::Kernel(ExporterId::Pdf)),
+            "svg" => Some(Self::Kernel(ExporterId::Svg)),
+            "html" => Some(Self::Kernel(ExporterId::Html)),
+            "player" => Some(Self::Player),
+            "interactions" => Some(Self::Interactions),
+            _ => None,
+        }
+    }
+
+    /// 命令行/清单里的短名。
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Kernel(id) => id.as_str(),
+            Self::Player => "player",
+            Self::Interactions => "interactions",
+        }
+    }
+
+    /// 多格式导出时的扩展名（写 `<输入stem>.<ext>`）。
+    fn file_ext(self) -> &'static str {
+        match self {
+            Self::Kernel(id) => id.as_str(),
+            Self::Player => "player.html",
+            Self::Interactions => "interactions.json",
+        }
+    }
+
+    /// 人话名（错误/清单里用）。
+    fn label(self) -> &'static str {
+        match self {
+            Self::Kernel(id) => exporter_label(id),
+            Self::Player => "演示",
+            Self::Interactions => "交互",
+        }
+    }
+}
+
 /// 解析 `--format` 的原始值：逗号分隔与重复出现都支持，按**首次出现顺序**去重。
 ///
 /// 返回 `Err(人话)` 表示格式缺失/未知——调用方负责加 `MT-4001` 前缀并非零退出。
 /// 一个 `--format` 都不给 → 默认 `[pdf]`（与 R-56② 之前的行为一致）。
-fn parse_export_formats(
-    raw: &[String],
-) -> Result<Vec<matia_kernel::render::registry::ExporterId>, String> {
-    use matia_kernel::render::registry::ExporterId;
-    let mut out: Vec<ExporterId> = Vec::new();
+fn parse_export_formats(raw: &[String]) -> Result<Vec<CliExportFormat>, String> {
+    let mut out: Vec<CliExportFormat> = Vec::new();
     for spec in raw {
         for item in spec.split(',') {
             let item = item.trim();
             if item.is_empty() {
                 return Err(format!("--format 含空格式（原始值：{spec:?}）"));
             }
-            match ExporterId::parse(item) {
+            match CliExportFormat::parse(item) {
                 Some(id) => {
                     if !out.contains(&id) {
                         out.push(id);
@@ -403,19 +462,21 @@ fn parse_export_formats(
                 }
                 None => {
                     return Err(format!(
-                        "未知导出格式：{item:?}（--format 支持 pdf/svg/html，可逗号分隔或重复 --format）"
+                        "未知导出格式：{item:?}（--format 支持 pdf/svg/html/player/interactions，可逗号分隔或重复 --format）"
                     ));
                 }
             }
         }
     }
     if out.is_empty() {
-        out.push(ExporterId::Pdf);
+        out.push(CliExportFormat::Kernel(
+            matia_kernel::render::registry::ExporterId::Pdf,
+        ));
     }
     Ok(out)
 }
 
-/// 导出格式的人话名（错误/清单里用；小写短名用于文件名，见 `ExporterId::as_str`）。
+/// 内核导出格式的人话名（错误/清单里用；小写短名用于文件名，见 `ExporterId::as_str`）。
 fn exporter_label(id: matia_kernel::render::registry::ExporterId) -> &'static str {
     use matia_kernel::render::registry::ExporterId;
     match id {
@@ -424,6 +485,118 @@ fn exporter_label(id: matia_kernel::render::registry::ExporterId) -> &'static st
         ExporterId::Html => "HTML",
         _ => "未知格式",
     }
+}
+
+/// 演示播放器的样式（注入 kernel HTML 的 `</head>` 之前）。
+///
+/// 只做**单页切换**（`.slide` 默认隐藏、当前页 `.is-active` 显示），不动 kernel 的行内
+/// 字形/图像/矢量与 `.block` 的入场动画；播放器自身完全内联，无外部请求。
+const PLAYER_CSS: &str = "<style id=\"matia-player-style\">\
+.deck{display:block;padding:0;gap:0}\
+.slide{display:none;margin:24px auto}\
+.slide.is-active{display:block}\
+.matia-player{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);display:flex;align-items:center;gap:14px;padding:8px 14px;border-radius:999px;background:rgba(20,20,20,.82);color:#fff;font:14px/1 system-ui,-apple-system,\"PingFang SC\",sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);z-index:10}\
+.matia-player button{appearance:none;border:0;border-radius:999px;width:34px;height:34px;cursor:pointer;font-size:17px;line-height:1;background:#fff;color:#222}\
+.matia-player button:disabled{opacity:.35;cursor:default}\
+.matia-player .matia-progress{min-width:56px;text-align:center;font-variant-numeric:tabular-nums}\
+@media print{.slide{display:block!important;margin:0}.matia-player{display:none}}\
+</style>";
+
+/// 演示播放器的脚本（注入 kernel HTML 的 `</body>` 之前）。
+///
+/// 键盘 ← → ↑ ↓ PageUp/PageDown Space Home End、点击左右半屏、按钮、`#page=N`；
+/// 只操作可见页（改 class 与进度文案），不重新排版、不执行任何文档内脚本。
+const PLAYER_JS: &str = "(function(){\
+var slides=Array.prototype.slice.call(document.querySelectorAll('.slide'));\
+if(!slides.length){return;}\
+var index=0;\
+var progress=document.querySelector('[data-progress]');\
+var prevBtn=document.querySelector('[data-action=\"prev\"]');\
+var nextBtn=document.querySelector('[data-action=\"next\"]');\
+function render(){\
+slides.forEach(function(slide,k){slide.classList.toggle('is-active',k===index);});\
+if(progress){progress.textContent=(index+1)+' / '+slides.length;}\
+if(prevBtn){prevBtn.disabled=index===0;}\
+if(nextBtn){nextBtn.disabled=index===slides.length-1;}\
+}\
+function show(n){\
+index=Math.max(0,Math.min(slides.length-1,n));\
+render();\
+try{history.replaceState(null,'','#page='+(index+1));}catch(e){}\
+}\
+function next(){show(index+1);}\
+function prev(){show(index-1);}\
+document.addEventListener('keydown',function(e){\
+if(e.key==='ArrowRight'||e.key==='ArrowDown'||e.key==='PageDown'||e.key===' '){e.preventDefault();next();}\
+else if(e.key==='ArrowLeft'||e.key==='ArrowUp'||e.key==='PageUp'){e.preventDefault();prev();}\
+else if(e.key==='Home'){e.preventDefault();show(0);}\
+else if(e.key==='End'){e.preventDefault();show(slides.length-1);}\
+});\
+document.addEventListener('click',function(e){\
+var t=e.target;\
+if(!t||!t.closest){return;}\
+var b=t.closest('[data-action]');\
+if(b){var a=b.getAttribute('data-action');if(a==='next'){next();}else if(a==='prev'){prev();}return;}\
+if(t.closest('.matia-player')){return;}\
+if(e.clientX>window.innerWidth/2){next();}else{prev();}\
+});\
+var m=/[#&]page=(\\d+)/.exec(window.location.hash);\
+show(m?parseInt(m[1],10)-1:0);\
+window.addEventListener('hashchange',function(){var h=/[#&]page=(\\d+)/.exec(window.location.hash);if(h){show(parseInt(h[1],10)-1);}});\
+window.MatiaPlayer={show:show,next:next,prev:prev,count:slides.length};\
+})();";
+
+/// 把内核导出的单文件 HTML 投影包成**单页演示播放器**（H-11 的演示产物）。
+///
+/// 不重排、不复制渲染逻辑：直接复用 kernel `Registry` 的 HTML 输出（字形/图像/矢量
+/// 都在同一份内联里），只注入单页切换的 CSS/JS 与导航按钮；内容完全内联、无外部请求。
+fn player_html(html: &str, page_count: usize) -> String {
+    let with_css = match html.find("</head>") {
+        Some(pos) => format!("{}{}{}", &html[..pos], PLAYER_CSS, &html[pos..]),
+        None => format!("{PLAYER_CSS}{html}"),
+    };
+    let nav = format!(
+        "<div class=\"matia-player\" role=\"navigation\" aria-label=\"演示播放器\">\
+<button type=\"button\" data-action=\"prev\" aria-label=\"上一页\">‹</button>\
+<span class=\"matia-progress\" data-progress>1 / {page_count}</span>\
+<button type=\"button\" data-action=\"next\" aria-label=\"下一页\">›</button>\
+</div>\n<script id=\"matia-player-script\">{PLAYER_JS}</script>\n"
+    );
+    match with_css.rfind("</body>") {
+        Some(pos) => format!("{}{}{}", &with_css[..pos], nav, &with_css[pos..]),
+        None => format!("{with_css}{nav}"),
+    }
+}
+
+/// JSON 字符串转义（标题可含 `"`/`\`/控制字符；不引入 serde 依赖）。
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// 最小交互定义（H-11 的交互产物）。
+///
+/// H-7（anim 域）落地前，文档级交互为空数组；schema 与
+/// `docs/dev/mta-animation-spec.md` §5 的 `interactions` 数组对齐（`matia.interactions/1`），
+/// 后续 H-7 往 `interactions` 里填条目、不改外层结构。
+fn interactions_json(title: &str, page_count: usize, block_count: usize) -> String {
+    format!(
+        "{{\n  \"format\": \"matia.interactions/1\",\n  \"title\": \"{}\",\n  \"page_count\": {},\n  \"block_count\": {},\n  \"interactions\": []\n}}\n",
+        json_escape(title),
+        page_count,
+        block_count
+    )
 }
 
 /// 排版诊断 → 一句人话（stderr 提示用；不改变退出码，诊断不是失败）。

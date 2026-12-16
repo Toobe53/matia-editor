@@ -1,5 +1,6 @@
 /target
 /out
+/dist
 *.pdf
 *.pgm
 *.dSYM

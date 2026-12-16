@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- H-11：本机 unsigned .app（ad-hoc 签名），不做 sandbox / 公证 / Developer ID。 -->
+	<key>com.apple.security.app-sandbox</key>
+	<false/>
+	<!-- Dart FFI 经 dlopen 加载随包 libmatia_abi.dylib；关库校验避免 ad-hoc 签名下被拦。 -->
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+	<!-- Debug 构建的 Flutter/Dart JIT 需要；Release AOT 不用但无害。 -->
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+</dict>
+</plist>
