@@ -1,0 +1,41 @@
+name: windows
+
+# H-21：Windows 构建链 —— windows-latest 上编通 matia-abi（cdylib → matia_abi.dll）
+# 并跑 ABI 测试；DLL 作为 artifact 上传，供后续 Windows 打包卡取用。
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-rust:
+    name: Windows Rust（matia-abi + dll）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92.0
+      - uses: Swatinem/rust-cache@v2
+      - name: 构建受影响 crate（matia-abi + 内核域）
+        run: cargo build -p matia-abi -p matia-core -p matia-kernel -p matia-graphics --release
+      - name: 测试 matia-abi
+        run: cargo test -p matia-abi
+      - name: 校验并收集 DLL 产物
+        shell: pwsh
+        run: |
+          $dll = "target/release/matia_abi.dll"
+          if (-not (Test-Path $dll)) { throw "缺少 DLL 产物：$dll" }
+          New-Item -ItemType Directory -Force -Path out/windows | Out-Null
+          Copy-Item $dll out/windows/
+          Get-ChildItem target/release -Filter "matia_abi*.lib" -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item $_.FullName out/windows/ }
+          Get-ChildItem out/windows | Select-Object Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: matia-abi-windows
+          path: out/windows/
+          if-no-files-found: error

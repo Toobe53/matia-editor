@@ -6856,42 +6856,49 @@ when = "export.format == \"html\""
         );
 
         // ② 只读目录：真实不可写目标（chmod 0555 后建临时文件失败）。
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))
-            .expect("chmod 只读目录");
-        let probe = dir.join(".probe-write");
-        let can_write = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&probe)
-            .is_ok();
-        if can_write {
-            let _ = std::fs::remove_file(&probe);
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).ok();
-            eprintln!("跳过只读目录断言：当前用户可写 0555 目录（如 root）");
-            let _ = std::fs::remove_dir_all(&dir);
-            return;
+        // 仅 Unix：Windows 没有 chmod 位等价物（目录只读属性不阻止在目录内建文件），
+        // 跨平台硬失败断言由上面的 ① 承担。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))
+                .expect("chmod 只读目录");
+            let probe = dir.join(".probe-write");
+            let can_write = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe)
+                .is_ok();
+            if can_write {
+                let _ = std::fs::remove_file(&probe);
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).ok();
+                eprintln!("跳过只读目录断言：当前用户可写 0555 目录（如 root）");
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+            let err = app.save_to(&target).expect_err("只读目录下保存必须失败");
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
+                .expect("恢复目录权限");
+            assert!(err.contains("MT-4002"), "只读目录失败必须带 MT-4002：{err}");
+            assert!(app.is_dirty(), "只读目录失败后脏状态必须保留");
+            assert_eq!(
+                std::fs::read(&target).expect("原文件必须还在"),
+                original,
+                "只读目录失败后原文件字节必须不变"
+            );
+            let names: Vec<String> = std::fs::read_dir(&dir)
+                .expect("列目录")
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
+            assert_eq!(
+                names,
+                vec!["doc.mta".to_string()],
+                "保存失败后不得留临时文件：{names:?}"
+            );
         }
-        let err = app.save_to(&target).expect_err("只读目录下保存必须失败");
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
-            .expect("恢复目录权限");
-        assert!(err.contains("MT-4002"), "只读目录失败必须带 MT-4002：{err}");
-        assert!(app.is_dirty(), "只读目录失败后脏状态必须保留");
-        assert_eq!(
-            std::fs::read(&target).expect("原文件必须还在"),
-            original,
-            "只读目录失败后原文件字节必须不变"
-        );
-        let names: Vec<String> = std::fs::read_dir(&dir)
-            .expect("列目录")
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .collect();
-        assert_eq!(
-            names,
-            vec!["doc.mta".to_string()],
-            "保存失败后不得留临时文件：{names:?}"
-        );
+        #[cfg(not(unix))]
+        eprintln!("跳过只读目录断言：非 Unix 平台没有 chmod 0555 夹具");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
