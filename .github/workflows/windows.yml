@@ -18,6 +18,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with: { lfs: true }
+        # R-49：`assets/fonts/*.otf` 走 Git LFS，不拉 LFS 时字体是指针文件 →
+        # matia-abi 的 open_font 测试红在「带字体的合法文档应打开成功」。
       - uses: dtolnay/rust-toolchain@1.92.0
       - uses: Swatinem/rust-cache@v2
       - name: 构建受影响 crate（matia-abi + 内核域）
