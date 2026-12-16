@@ -32,7 +32,21 @@
 | **system** | `fs_read/fs_write/fs_list/net_get/exec`（受权限与平台策略） | 5 | `fs.*`/`net`/`exec` | ⚠️ 受系统策略（移动端 `exec` 默认禁；能力不阉割，但需声明并由宿主解释） |
 
 **计数**：五域 + export + compute + ui 合计 **65 个方法**；system 另 5 个受平台策略约束。
-**全平台同一能力面**：桌面、移动、鸿蒙都暴露这 65 个方法，只允许性能差异，不允许出现"桌面专用"能力。
+**全平台同一能力面（目标）**：桌面、移动、鸿蒙都暴露这 65 个方法，只允许性能差异，不允许出现"桌面专用"能力。
+
+**P1-a 进度：20/65 个 Rust 类型化宿主端口通过 Mock 验证**。这不代表插件运行时或五域真实后端已全面接入；未列方法不计入本批。
+
+| 域 | 已验证端口 | 权限 | 状态 |
+|---|---|---|---|
+| doc（6） | `doc.get_node`、`doc.walk`、`doc.children`、`doc.get_text`、`doc.get_props`、`doc.selection` | `doc.read` | 复用 presenter 文档端口；v1 属性投影为空 |
+| layout（2） | `layout.page_count`、`layout.page_geom` | `layout.read` | Mock 可测，真实后端待接 |
+| export（1） | `export(fmt, opts)` | 按格式 `export.pdf` / `export.svg` / `export.html` | Mock 可测，真实后端待接；只返回字节，不写文件 |
+| graphics（3） | `graphics.figure_create`、`graphics.path_build`、`graphics.measure` | `graphics.write` | Mock 可测，真实后端待接 |
+| image（3） | `image.decode`、`image.metadata`、`image.thumbnail` | `image.read` | Mock 可测，真实后端待接 |
+| anim（2） | `anim.timeline_create`、`anim.sample` | `anim.write` | Mock 可测，真实后端待接 |
+| ui（2） | `ui.panel_register`、`ui.workspace_register` | 分别 `ui.menu` / `ui.workspace` | 声明校验和注册可测，真实 UI 待接 |
+| compute（1） | `compute.sum` | 无（纯宿主计算） | 复用内核整数求和 |
+
 **红线**：H4 不碰文档内存；一次调用 = 一个事务 = 一个 `Patch`；插件不许注册内置 `Exporter`；
 三产物（PDF/SVG/HTML）不受插件影响；Tier B 不许把整篇文档搬进 Python（≤128 节点/钩子，超 `MT-7034`）。
 

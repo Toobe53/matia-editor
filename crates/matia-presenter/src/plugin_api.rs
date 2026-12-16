@@ -108,13 +108,12 @@ pub const PLUGIN_API_VERSION: &str = "1.0";
 // 权限（GrantSet）
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// 插件权限（8 个：与 `matia-plugin` 的 7 个语义对齐 + 1 个选区写权限）。
+/// presenter 识别的插件权限，含文档端口与五域能力矩阵。
 ///
 /// 为什么 presenter 自己再定义一份而不是 `use matia_plugin::Permission`：
 /// 依赖方向禁止 presenter 依赖插件运行时（否则 CLI/FFI 全部被迫背 Python 运行时）。
-/// 名字与 `docs/dev/plugin-security.md` §2.1 的枚举逐字一致，`matia-plugin` 的
-/// 7 个（ADR-0019 第一批）是本表的子集；`ui.selection` 是 `plugin-spec.md` §3.12
-/// 对选区写的**额外**权限要求（matia-plugin 的第一批权限没有细粒度 UI 项）。
+/// 规范名见 `plugin-security.md` §2.1、`plugin-spec.md` §3.12 与
+/// `plugin-capability-model.md` §2。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PluginPermission {
     /// `doc.read`：读当前文档（**最低门槛**；27 个方法里有 15 个只需要它）
@@ -133,11 +132,29 @@ pub enum PluginPermission {
     Exec,
     /// `ui.selection`：**写**选区（读选区只需要 `doc.read`，见 `plugin-spec.md` §3.12）
     UiSelection,
+    /// `layout.read`：读排版结果。
+    LayoutRead,
+    /// `export.pdf`：生成 PDF 字节。
+    ExportPdf,
+    /// `export.svg`：生成 SVG 字节。
+    ExportSvg,
+    /// `export.html`：生成 HTML 字节。
+    ExportHtml,
+    /// `graphics.write`：使用矢量编辑能力。
+    GraphicsWrite,
+    /// `image.read`：读取图像资源。
+    ImageRead,
+    /// `image.write`：创建或变换图像资源。
+    ImageWrite,
+    /// `anim.write`：编辑动画资源。
+    AnimWrite,
+    /// `ui.workspace`：注册声明式面板和工作区。
+    UiWorkspace,
 }
 
 impl PluginPermission {
-    /// 全部 8 个权限（顺序 = 规格里的写法：7 个第一批 + `ui.selection`）。
-    pub fn all() -> [PluginPermission; 8] {
+    /// 全部 presenter 权限，既有权限保持原顺序。
+    pub fn all() -> [PluginPermission; 17] {
         [
             PluginPermission::DocRead,
             PluginPermission::DocWrite,
@@ -147,6 +164,15 @@ impl PluginPermission {
             PluginPermission::Net,
             PluginPermission::Exec,
             PluginPermission::UiSelection,
+            PluginPermission::LayoutRead,
+            PluginPermission::ExportPdf,
+            PluginPermission::ExportSvg,
+            PluginPermission::ExportHtml,
+            PluginPermission::GraphicsWrite,
+            PluginPermission::ImageRead,
+            PluginPermission::ImageWrite,
+            PluginPermission::AnimWrite,
+            PluginPermission::UiWorkspace,
         ]
     }
 
@@ -161,6 +187,15 @@ impl PluginPermission {
             PluginPermission::Net => "net",
             PluginPermission::Exec => "exec",
             PluginPermission::UiSelection => "ui.selection",
+            PluginPermission::LayoutRead => "layout.read",
+            PluginPermission::ExportPdf => "export.pdf",
+            PluginPermission::ExportSvg => "export.svg",
+            PluginPermission::ExportHtml => "export.html",
+            PluginPermission::GraphicsWrite => "graphics.write",
+            PluginPermission::ImageRead => "image.read",
+            PluginPermission::ImageWrite => "image.write",
+            PluginPermission::AnimWrite => "anim.write",
+            PluginPermission::UiWorkspace => "ui.workspace",
         }
     }
 }
@@ -836,6 +871,103 @@ impl<'a> HostDocApi<'a> {
 
 // ── 内部助手：纯树操作（`Tree` 引用只出现在 impl 内部）──
 impl HostDocApi<'_> {
+    pub(crate) fn plugin_id(&self) -> &str {
+        &self.plugin_id
+    }
+
+    pub(crate) fn capability_get_props(
+        &self,
+        node_id: &str,
+    ) -> Result<Option<BTreeMap<String, String>>, PluginApiError> {
+        self.require_read()?;
+        // Mirror the documented v1 NodeView projection, not the engine's private styling fields.
+        Ok(Self::find_index(self.current_tree(), node_id).map(|_| BTreeMap::new()))
+    }
+
+    pub(crate) fn capability_get(&self, node_id: &str) -> Result<Option<NodeView>, PluginApiError> {
+        self.require_read()?;
+        let tree = self.current_tree();
+        let index = Self::find_index(tree, node_id);
+        self.charge_nodes(usize::from(index.is_some()), "doc.get_node")?;
+        Ok(index.map(|index| Self::view_of(tree, index)))
+    }
+
+    pub(crate) fn capability_text(
+        &self,
+        node_id: &str,
+        deep: bool,
+    ) -> Result<String, PluginApiError> {
+        self.require_read()?;
+        let tree = self.current_tree();
+        let Some(index) = Self::find_index(tree, node_id) else {
+            return Ok(String::new());
+        };
+        if deep {
+            let indices = Self::subtree_preorder(tree, index);
+            self.charge_nodes(indices.len(), "doc.get_text")?;
+            Ok(Self::join_text(tree, indices))
+        } else {
+            self.charge_nodes(1, "doc.get_text")?;
+            Ok(tree.nodes[index].text.clone())
+        }
+    }
+
+    pub(crate) fn capability_selection(&self) -> Result<Option<Selection>, PluginApiError> {
+        self.require_read()?;
+        if let Some(selection) = self.doc.selection.as_ref() {
+            self.charge_nodes(selection.node_ids.len(), "doc.selection")?;
+        }
+        self.selection()
+    }
+
+    pub(crate) fn capability_walk(
+        &self,
+        start: Option<&str>,
+        kind: Option<&str>,
+        order: WalkOrder,
+    ) -> Result<Vec<NodeView>, PluginApiError> {
+        self.require_read()?;
+        let indices = self.walk_indices(start, kind, order);
+        self.charge_nodes(indices.len(), "doc.walk")?;
+        let tree = self.current_tree();
+        Ok(indices
+            .into_iter()
+            .map(|index| Self::view_of(tree, index))
+            .collect())
+    }
+
+    fn walk_indices(
+        &self,
+        start: Option<&str>,
+        kind: Option<&str>,
+        order: WalkOrder,
+    ) -> Vec<usize> {
+        let tree = self.current_tree();
+        let roots: Vec<usize> = match start {
+            Some(node_id) => Self::find_index(tree, node_id).into_iter().collect(),
+            None => tree
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, node)| node.parent.is_none())
+                .map(|(index, _)| index)
+                .collect(),
+        };
+        let mut indices: Vec<usize> = roots
+            .into_iter()
+            .flat_map(|root| match order {
+                WalkOrder::Post => Self::subtree_postorder(tree, root),
+                WalkOrder::Pre | WalkOrder::Flat => Self::subtree_preorder(tree, root),
+            })
+            .filter(|&index| kind.is_none_or(|expected| tree.nodes[index].kind == expected))
+            .collect();
+        if order == WalkOrder::Flat {
+            indices.sort_unstable();
+            indices.dedup();
+        }
+        indices
+    }
+
     fn view_of(tree: &Tree, index: usize) -> NodeView {
         let node = &tree.nodes[index];
         NodeView {
@@ -911,14 +1043,16 @@ impl HostDocApi<'_> {
 
     /// `deep=true` 的文本：自身 + 全部后代的非空 `text`，按文档顺序用 `\n` 连接。
     fn depth_text(tree: &Tree, root: usize) -> String {
-        let mut parts: Vec<&str> = Vec::new();
-        for index in Self::subtree_preorder(tree, root) {
-            let text = tree.nodes[index].text.as_str();
-            if !text.is_empty() {
-                parts.push(text);
-            }
-        }
-        parts.join("\n")
+        Self::join_text(tree, Self::subtree_preorder(tree, root))
+    }
+
+    fn join_text(tree: &Tree, indices: Vec<usize>) -> String {
+        indices
+            .into_iter()
+            .map(|index| tree.nodes[index].text.as_str())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn is_descendant(tree: &Tree, candidate: usize, ancestor: usize) -> bool {
@@ -1357,22 +1491,17 @@ impl DocumentApi for HostDocApi<'_> {
         kind: Option<&str>,
     ) -> Result<Vec<NodeView>, PluginApiError> {
         self.require_read()?;
-        let views: Vec<NodeView> = {
-            let tree = self.current_tree();
-            let Some(parent) = Self::find_index(tree, parent_id) else {
-                return Ok(Vec::new());
-            };
-            Self::child_indices(tree, parent)
-                .into_iter()
-                .filter(|index| match kind {
-                    Some(expected) => tree.nodes[*index].kind == expected,
-                    None => true,
-                })
-                .map(|index| Self::view_of(tree, index))
-                .collect()
+        let tree = self.current_tree();
+        let Some(parent) = Self::find_index(tree, parent_id) else {
+            return Ok(Vec::new());
         };
-        self.charge_nodes(views.len(), "doc.children")?;
-        Ok(views)
+        let mut indices = Self::child_indices(tree, parent);
+        indices.retain(|&index| kind.is_none_or(|expected| tree.nodes[index].kind == expected));
+        self.charge_nodes(indices.len(), "doc.children")?;
+        Ok(indices
+            .into_iter()
+            .map(|index| Self::view_of(tree, index))
+            .collect())
     }
 
     fn parent(&self, node_id: &str) -> Result<Option<NodeView>, PluginApiError> {
@@ -1485,58 +1614,11 @@ impl DocumentApi for HostDocApi<'_> {
         self.require_read()?;
         self.deny_bulk("doc.walk")?;
         let tree = self.current_tree();
-        let roots: Vec<usize> = match start {
-            Some(node_id) => match Self::find_index(tree, node_id) {
-                Some(index) => vec![index],
-                None => return Ok(Vec::new()),
-            },
-            None => tree
-                .nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, node)| node.parent.is_none())
-                .map(|(index, _)| index)
-                .collect(),
-        };
-        let matches = |index: usize| match kind {
-            Some(expected) => tree.nodes[index].kind == expected,
-            None => true,
-        };
-        let mut out = Vec::new();
-        match order {
-            WalkOrder::Pre => {
-                for root in roots {
-                    for index in Self::subtree_preorder(tree, root) {
-                        if matches(index) {
-                            out.push(Self::view_of(tree, index));
-                        }
-                    }
-                }
-            }
-            WalkOrder::Post => {
-                for root in roots {
-                    for index in Self::subtree_postorder(tree, root) {
-                        if matches(index) {
-                            out.push(Self::view_of(tree, index));
-                        }
-                    }
-                }
-            }
-            WalkOrder::Flat => {
-                let mut allowed = BTreeSet::new();
-                for root in roots {
-                    for index in Self::subtree_preorder(tree, root) {
-                        allowed.insert(index);
-                    }
-                }
-                for index in 0..tree.nodes.len() {
-                    if allowed.contains(&index) && matches(index) {
-                        out.push(Self::view_of(tree, index));
-                    }
-                }
-            }
-        }
-        Ok(out)
+        Ok(self
+            .walk_indices(start, kind, order)
+            .into_iter()
+            .map(|index| Self::view_of(tree, index))
+            .collect())
     }
 
     fn path(&self, node_id: &str) -> Result<Vec<String>, PluginApiError> {
