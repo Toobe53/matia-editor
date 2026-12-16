@@ -62,6 +62,7 @@ CHECK_ONLY=0
 FONT_DIR="$ROOT/assets/fonts"
 REQUIRED_FONTS=("SourceHanSansSC-Regular.otf" "SourceHanSerifSC-Regular.otf")
 SAMPLE_DOC="$ROOT/bench/a10-minimal/book.mta"
+DOCS_DIR="$ROOT/docs/beta"
 
 C_HEAD=$'\033[1m'
 C_OK=$'\033[32m'
@@ -176,6 +177,12 @@ preflight() {
   done
   [ -f "$SAMPLE_DOC" ] || die "缺示例文档 $SAMPLE_DOC"
   ok "示例文档 bench/a10-minimal/book.mta：$(wc -c <"$SAMPLE_DOC") B"
+
+  local d
+  for d in "先读我.md" "版本说明.md" "知情同意-v1.md"; do
+    [ -f "$DOCS_DIR/$d" ] || die "缺外测物料 docs/beta/${d}（H-23）"
+    ok "外测物料 docs/beta/${d}：$(wc -c <"$DOCS_DIR/$d") B"
+  done
 }
 
 stage() {
@@ -230,6 +237,17 @@ stage() {
     printf '  - 未签名/未公证：首次运行可能被 SmartScreen 拦，选「更多信息 → 仍要运行」。\n'
   } >"$stage/PACKAGE-INFO.txt"
   ok "PACKAGE-INFO.txt（启动说明 + 排障）"
+
+  # 6) 外测物料（H-23）：先读我 / 版本说明 / 知情同意随包分发（已知问题存在才放）
+  local d
+  for d in "先读我.md" "版本说明.md" "知情同意-v1.md"; do
+    [ -f "$DOCS_DIR/$d" ] || die "缺外测物料 docs/beta/$d"
+    cp -p "$DOCS_DIR/$d" "$stage/$d"
+  done
+  if [ -f "$DOCS_DIR/已知问题.md" ]; then
+    cp -p "$DOCS_DIR/已知问题.md" "$stage/已知问题.md"
+  fi
+  ok "外测物料 → 包根（先读我.md / 版本说明.md / 知情同意-v1.md）"
 }
 
 zip_package() {

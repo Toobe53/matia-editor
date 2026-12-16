@@ -45,7 +45,7 @@ jobs:
 
   # H-22：Flutter Windows 壳工程 + 发行包。
   # 复用 windows-rust 的 matia_abi.dll artifact，构建 Flutter release，
-  # 再经 scripts/package-windows.sh 把 exe / DLL / 字体 / 示例 .mta 打进 dist/ 并上传。
+  # 再经 scripts/package-windows.sh 把 exe / DLL / 字体 / 示例 .mta / 外测物料（docs/beta：先读我/版本说明/知情同意）打进 dist/ 并上传。
   windows-flutter:
     name: Windows Flutter（release + 发行包）
     runs-on: windows-latest
