@@ -42,3 +42,42 @@ jobs:
           name: matia-abi-windows
           path: out/windows/
           if-no-files-found: error
+
+  # H-22：Flutter Windows 壳工程 + 发行包。
+  # 复用 windows-rust 的 matia_abi.dll artifact，构建 Flutter release，
+  # 再经 scripts/package-windows.sh 把 exe / DLL / 字体 / 示例 .mta 打进 dist/ 并上传。
+  windows-flutter:
+    name: Windows Flutter（release + 发行包）
+    runs-on: windows-latest
+    needs: windows-rust
+    steps:
+      - uses: actions/checkout@v4
+        with: { lfs: true }
+        # 字体与示例 .mta 都随包分发；lfs: true 保证 assets/fonts/*.otf 不是指针文件。
+      - uses: actions/download-artifact@v4
+        with:
+          name: matia-abi-windows
+          path: out/windows
+        # 来自本 workflow 的 windows-rust job（matia_abi.dll + .lib）。
+      - name: 字体 preflight（LFS 没拉 / 截断时点名根因）
+        shell: bash
+        run: bash tools/font-preflight.sh
+      - uses: subosito/flutter-action@v2
+        with:
+          # 与本机验证一致：Flutter 3.38.5 stable / Dart 3.10.4
+          flutter-version: 3.38.5
+          channel: stable
+          cache: true
+      - name: 构建 Flutter Windows release
+        working-directory: flutter
+        run: |
+          flutter pub get
+          flutter build windows --release
+      - name: 打包发行包（Flutter 产物 + matia_abi.dll + 字体 + 示例 .mta）
+        shell: bash
+        run: bash scripts/package-windows.sh --abi-dll out/windows/matia_abi.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: matia-windows-flutter
+          path: dist/
+          if-no-files-found: error

@@ -10,7 +10,12 @@
   `edit.cmd00..06`（撤销/重做/光标左右/上下页/全选）与 `view.cmd00`（放大）8 条接真实 handler，
   其余 222 条保持 `Unimplemented` 占位语义；`COMMAND_COUNT == 230` 与 registry 顺序不变；
   `tools/api-surface.txt` 登记新增 20 个 pub fn（同时修正生成器漏记重复函数名的问题，见下）。
-
+- **H-22 Flutter Windows 壳工程（2026-12-16）**：新增 `flutter/windows/` 工程（19 个文件）、
+  `scripts/package-windows.sh`（组装 exe + `matia_abi.dll` + 字体 + 示例 + zip/.sha256）、
+  `.github/workflows/windows.yml` 新增 `windows-flutter` job（复用 `matia-abi-windows` → 
+  `flutter build windows --release` → 发行包 artifact）；`flutter/lib/ffi/native.dart` 的
+  `resolveMatiaDylibPath()` 按平台解析（Windows `matia_abi.dll`、macOS dylib、Linux so）。
+  Windows 真机打开示例第一页仍 `⛔需 Windows 测试者`。
 - **K0-a 内核五域门面（2026-12-15，`85fdff2`）**：新建 `crates/matia-kernel`——layout 域转发 +
   graphics/image/anim/plugin 四域占位；`matia-cli` 后续统一经此门面访问内核。
 - **MIG-0-a ABI v3 函数清单（2026-12-15，`725ac86`）**：`docs/dev/abi-functions.txt` 冻结 **60** 个

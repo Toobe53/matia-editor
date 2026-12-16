@@ -73,25 +73,48 @@ class MatiaAbiException implements Exception {
   String toString() => 'MatiaAbiException($message, code=$code)';
 }
 
-/// 在仓库里找 `target/debug/libmatia_abi.dylib`：先看环境变量，再看当前目录
-/// 和可执行文件（.app 内）向上若干级。
+/// 找 matia-abi 动态库：先看环境变量 `MATIA_ABI_DYLIB`，再按平台在**当前目录**与
+/// **可执行文件目录**向上若干级里找：
+///   - Windows：可执行文件同目录的 `matia_abi.dll`（打包产物布局），
+///     以及仓库构建目录 `target/{release,debug}/matia_abi.dll`；
+///   - macOS：`target/{debug,release}/libmatia_abi.dylib`；
+///   - Linux：`target/{debug,release}/libmatia_abi.so`。
 String resolveMatiaDylibPath() {
   final fromEnv = Platform.environment['MATIA_ABI_DYLIB'];
   if (fromEnv != null && fromEnv.isNotEmpty) {
     return fromEnv;
   }
-  const rel = 'target/debug/libmatia_abi.dylib';
+  final List<String> rels;
+  if (Platform.isWindows) {
+    rels = const <String>[
+      'matia_abi.dll',
+      'target/release/matia_abi.dll',
+      'target/debug/matia_abi.dll',
+    ];
+  } else if (Platform.isMacOS) {
+    rels = const <String>[
+      'target/debug/libmatia_abi.dylib',
+      'target/release/libmatia_abi.dylib',
+    ];
+  } else {
+    rels = const <String>[
+      'target/debug/libmatia_abi.so',
+      'target/release/libmatia_abi.so',
+    ];
+  }
   final candidates = <Directory>[
     ..._ancestors(Directory.current),
     ..._ancestors(File(Platform.resolvedExecutable).parent),
   ];
-  for (final dir in candidates) {
-    final f = File('${dir.path}/$rel');
-    if (f.existsSync()) {
-      return f.path;
+  for (final rel in rels) {
+    for (final dir in candidates) {
+      final f = File('${dir.path}${Platform.pathSeparator}$rel');
+      if (f.existsSync()) {
+        return f.path;
+      }
     }
   }
-  return rel;
+  return rels.first;
 }
 
 List<Directory> _ancestors(Directory start) {
