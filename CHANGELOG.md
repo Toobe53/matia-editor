@@ -5,6 +5,17 @@
 ## [Unreleased]
 
 ### Added
+- **H-9 P1-a 五域能力 API 首批 20 方法 + 权限门控（2026-12-17）**：`matia-presenter` 新增
+  `capability_api` 模块（doc 读/查询 6、layout/export 3、graphics 3、image 3、anim 2、ui 面板 2、
+  compute 1，共 20/65 个类型化能力端口；权限分类与未授权拒绝 MT-7003、Tier B 累计预算），
+  `plugin_api` 增加 `capability_*` 桥接；新增 30 测（20 方法各 1 + 8 拒绝 + 预算）；
+  `docs/dev/plugin-capability-model.md` 矩阵更新为 20/65；`tools/api-surface.txt` 登记新增公开面。
+- **H-8 K4-a Tier A 真实 CPython 端到端最小闭环（2026-12-17）**：`matia-plugin` 新增 `tier_a`
+  模块（独立 CPython 子进程 + 双向 JSON-RPC，ADR-0028；`load_trusted` 显式信任边界、默认 200ms
+  可配超时、异常/死循环隔离且不提交、一次调用=一事务 `PatchSource::Plugin`、每插件撤销桶精确
+  比较、MT 错误码）；新增 `examples/plugins/heading-prefix` 示例纯 Python 插件；
+  `crates/matia-plugin/tests/tier_a.rs` 新增 17 测（crate 共 52 通过）；限制如实记录：仅可信
+  单文件 Python、无 OS 级沙箱/进程树/内存配额；新增 serde/serde_json 依赖（未改 `deny.toml`）。
 - **H-11 MIG-3-a 三态导出 + macOS unsigned `.app` 打包（2026-12-17）**：`matia-cli` 的
   `--format` 新增两个 CLI 级格式（不改内核 `Registry`/输出形态）——`player` 复用内核 HTML
   投影包单页播放器外壳（离线可开、方向键/按钮翻页、无外链）写 `<stem>.player.html`，

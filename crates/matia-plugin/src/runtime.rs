@@ -2,9 +2,9 @@
 // Copyright 2026 The Matia Authors
 //! 运行时端口：Tier A / Tier B 可替换的最小面（ADR-0021 §6）。
 //!
-//! 本轮**只交付端口与两个 Mock 后端**：
+//! 本模块保留无文档的端口及两个测试替身：
 //!
-//! - Tier A 的真实实现是 pyo3 内嵌 CPython（后续任务）；
+//! - 真实 Tier A 文档钩子见 [`crate::TierARuntime`]（ADR-0028）；
 //! - Tier B 的真实实现是 wasmi / wasmtime 上的 RustPython，且必须带
 //!   **fuel 指令预算 + wall-clock deadline 双闸**（ADR-0021 §6.1-2/§6.3）；
 //! - 本文件的 [`TierBWasmMock`] 只**模拟**双闸的形状（超预算返回 `MT-7004`），
@@ -33,10 +33,10 @@ pub struct HookBudget {
 }
 
 impl HookBudget {
-    /// Tier A（桌面 CPython）：无 fuel，钩子 5 s 预算（§4.2 worker 通道）
+    /// Tier A（桌面 CPython）：无 fuel，默认调用预算 200 ms；清单另设上限。
     pub const TIER_A: HookBudget = HookBudget {
         fuel: u64::MAX,
-        deadline_ms: 5_000,
+        deadline_ms: 200,
     };
     /// Tier B（桌面 wasmtime）：200 ms（ADR-0021 §6.1-2）
     pub const TIER_B_DESKTOP: HookBudget = HookBudget {
@@ -64,7 +64,7 @@ pub struct HookOutcome {
 /// 运行时端口：Tier A / Tier B 都必须能实现的最小面。
 ///
 /// **不含任何文档内存**（H4）：端口只经清单与钩子名交互，真实实现里跨进程
-/// 传的是 RPC 帧，不是 `&mut Tree`。
+/// 传的是 RPC 帧，不是文档内存。
 pub trait RuntimePort {
     /// 已加载的模块句柄（真实后端：pyo3 模块 / 未实例化的 wasm module）
     type Module;
@@ -276,6 +276,32 @@ impl<M, I> BootedWorker<M, I> {
     }
 }
 
+pub(crate) fn validate_grants(
+    manifest: &PluginManifest,
+    grants: &HostGrants,
+) -> Result<(), PluginError> {
+    manifest.validate()?;
+    manifest.check_host_api(HOST_API_VERSION)?;
+    if grants.plugin_id() != &manifest.id {
+        return Err(PluginError::new(
+            PluginErrorCode::PermissionDenied,
+            "授权记录与插件 ID 不一致",
+        ));
+    }
+    if !grants.granted().is_subset_of(&manifest.permissions) {
+        let undeclared: Vec<_> = Permission::all()
+            .into_iter()
+            .filter(|p| grants.granted().contains(*p) && !manifest.permissions.contains(*p))
+            .map(Permission::as_str)
+            .collect();
+        return Err(PluginError::new(
+            PluginErrorCode::PermissionDenied,
+            format!("宿主授权了清单未声明的权限：{}", undeclared.join("/")),
+        ));
+    }
+    Ok(())
+}
+
 /// 启动插件 worker：清单校验 → API 兼容门 → 授权集合校验 → load → instantiate。
 ///
 /// 状态按 §9.3 走 `DISCOVERED → VALIDATED → GRANTED → RUNNING`；任一步失败都返回
@@ -285,36 +311,7 @@ pub fn boot_plugin<P: RuntimePort>(
     grants: &HostGrants,
     port: &mut P,
 ) -> Result<BootedWorker<P::Module, P::Instance>, PluginError> {
-    manifest.validate()?;
-    manifest.check_host_api(HOST_API_VERSION)?;
-
-    if grants.plugin_id() != &manifest.id {
-        return Err(PluginError::new(
-            PluginErrorCode::PermissionDenied,
-            format!(
-                "授权记录属于插件 {}，与清单 {} 不一致",
-                grants.plugin_id(),
-                manifest.id
-            ),
-        ));
-    }
-    if !grants.granted().is_subset_of(&manifest.permissions) {
-        let undeclared: Vec<&str> = Permission::all()
-            .iter()
-            .filter(|permission| {
-                grants.granted().contains(**permission)
-                    && !manifest.permissions.contains(**permission)
-            })
-            .map(|permission| permission.as_str())
-            .collect();
-        return Err(PluginError::new(
-            PluginErrorCode::PermissionDenied,
-            format!(
-                "宿主授权了清单未声明的权限：{}（权限集属于被签名内容）",
-                undeclared.join("/")
-            ),
-        ));
-    }
+    validate_grants(manifest, grants)?;
 
     // T-064：命令在**启动时**注册进 presenter 的动态命令表（与内置 230 条并列）。
     // 清单 `validate()` 已用同一张表校验过一遍；这里是运行期的真实注册点。

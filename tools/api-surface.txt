@@ -15,7 +15,7 @@
 # 注意：从本表消失（降级 pub(crate)/删除）不算红，只打提示——因为 §32 R1 的收窄
 #       工作（docs/dev/api-narrowing-plan.md S2–S8）正在把 pub fn 一批批降级。
 #
-# 条目数：740（其中契约 54，非契约 686）
+# 条目数：778（其中契约 54，非契约 724）
 # 按 crate：matia-abi 60 / matia-cli 3 / matia-core 315 / matia-desktop 135 / matia-ffi 14 / matia-graphics 46 / matia-i18n 2 / matia-image 17 / matia-plugin 47 / matia-presenter 101
 # 手工变更留痕（2026-12-13，R-38 残留 / worker=treadlimit）：matia-core/container.rs
 # 新增 pub const MAX_TOTAL_DECODED_BYTES = 512 MiB（read_entries 的聚合解码上限）。
@@ -24,9 +24,6 @@
 # 的陈旧项、且下次 --gen-api-surface 会删掉）；常量取值由
 # tests/read_entries_limits.rs 的边界断言（恰好 512 MiB → Ok，+1 → None）钉住。
 # matia-abi（MIG-0-c，ABI v3 骨架 60 个导出，append-only 手工登记）
-
-
-
 matia-abi/lib.rs	matia_abi_version	非契约
 matia-abi/lib.rs	matia_acquire_frame	非契约
 matia-abi/lib.rs	matia_anim_keyframe_set	非契约
@@ -624,6 +621,7 @@ matia-plugin/error.rs	number	非契约
 matia-plugin/lifecycle.rs	can_execute_hook	非契约
 matia-plugin/lifecycle.rs	transition	非契约
 matia-plugin/loader.rs	load	非契约
+matia-plugin/loader.rs	read_python_source	非契约
 matia-plugin/manifest.rs	as_str	非契约
 matia-plugin/manifest.rs	as_str	非契约
 matia-plugin/manifest.rs	as_str	非契约
@@ -662,10 +660,41 @@ matia-plugin/runtime.rs	new	非契约
 matia-plugin/runtime.rs	plugin_id	非契约
 matia-plugin/runtime.rs	shutdown_worker	非契约
 matia-plugin/runtime.rs	state	非契约
+matia-plugin/runtime.rs	validate_grants	非契约
 matia-plugin/store.rs	install	非契约
 matia-plugin/store.rs	list	非契约
 matia-plugin/store.rs	new	非契约
 matia-plugin/store.rs	remove	非契约
+matia-plugin/tier_a.rs	call	非契约
+matia-plugin/tier_a.rs	load_trusted	非契约
+matia-plugin/tier_a.rs	new	非契约
+matia-plugin/tier_a/rpc.rs	dispatch	非契约
+matia-plugin/tier_a/transport.rs	run	非契约
+matia-presenter/capability_api.rs	anim_sample	非契约
+matia-presenter/capability_api.rs	anim_timeline_create	非契约
+matia-presenter/capability_api.rs	as_str	非契约
+matia-presenter/capability_api.rs	authorization	非契约
+matia-presenter/capability_api.rs	compute_sum	非契约
+matia-presenter/capability_api.rs	doc_children	非契约
+matia-presenter/capability_api.rs	doc_get_node	非契约
+matia-presenter/capability_api.rs	doc_get_props	非契约
+matia-presenter/capability_api.rs	doc_get_text	非契约
+matia-presenter/capability_api.rs	doc_selection	非契约
+matia-presenter/capability_api.rs	doc_walk	非契约
+matia-presenter/capability_api.rs	export	非契约
+matia-presenter/capability_api.rs	graphics_figure_create	非契约
+matia-presenter/capability_api.rs	graphics_measure	非契约
+matia-presenter/capability_api.rs	graphics_path_build	非契约
+matia-presenter/capability_api.rs	image_decode	非契约
+matia-presenter/capability_api.rs	image_metadata	非契约
+matia-presenter/capability_api.rs	image_thumbnail	非契约
+matia-presenter/capability_api.rs	layout_page_count	非契约
+matia-presenter/capability_api.rs	layout_page_geom	非契约
+matia-presenter/capability_api.rs	new	非契约
+matia-presenter/capability_api.rs	new	非契约
+matia-presenter/capability_api.rs	permission	非契约
+matia-presenter/capability_api.rs	ui_panel_register	非契约
+matia-presenter/capability_api.rs	ui_workspace_register	非契约
 matia-presenter/commands.rs	registry	非契约
 matia-presenter/commands_exec.rs	cursor	非契约
 matia-presenter/commands_exec.rs	cursor_left	非契约
@@ -693,6 +722,11 @@ matia-presenter/plugin_api.rs	api	非契约
 matia-presenter/plugin_api.rs	as_str	非契约
 matia-presenter/plugin_api.rs	as_str	非契约
 matia-presenter/plugin_api.rs	canonical	非契约
+matia-presenter/plugin_api.rs	capability_get	非契约
+matia-presenter/plugin_api.rs	capability_get_props	非契约
+matia-presenter/plugin_api.rs	capability_selection	非契约
+matia-presenter/plugin_api.rs	capability_text	非契约
+matia-presenter/plugin_api.rs	capability_walk	非契约
 matia-presenter/plugin_api.rs	check	非契约
 matia-presenter/plugin_api.rs	code	非契约
 matia-presenter/plugin_api.rs	code_str	非契约
@@ -705,6 +739,7 @@ matia-presenter/plugin_api.rs	from_permissions	非契约
 matia-presenter/plugin_api.rs	new	非契约
 matia-presenter/plugin_api.rs	node_ids	非契约
 matia-presenter/plugin_api.rs	number	非契约
+matia-presenter/plugin_api.rs	plugin_id	非契约
 matia-presenter/plugin_api.rs	plugin_undo_depth	非契约
 matia-presenter/plugin_api.rs	remaining_node_budget	非契约
 matia-presenter/plugin_api.rs	rollback	非契约

@@ -48,7 +48,7 @@
 //! 只用 `std`（`fs`/`path`/`collections`），不引 `serde`/`toml`/`walkdir`。
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use matia_presenter::plugin_cmds::PluginCommandTable;
@@ -171,6 +171,17 @@ enum FileKind {
     Manifest,
     /// UI 描述符（`MT-7025`）
     UiDescriptor,
+    /// 桌面 CPython 入口源码（`MT-7001`）。
+    PythonSource,
+}
+
+pub(crate) fn read_python_source(root: &Path, relative: &str) -> Result<String, PluginError> {
+    read_package_text(
+        &canonical_root(root)?,
+        relative,
+        64 * 1024,
+        FileKind::PythonSource,
+    )
 }
 
 /// 把包根解析成真实路径；包根不存在 → `MT-7001`（带路径）。
@@ -188,10 +199,19 @@ fn read_package_text(
 ) -> Result<String, PluginError> {
     let resolved = resolve_in_package(root, relative)?;
     let metadata = fs::metadata(&resolved).map_err(|error| io_error("文件", relative, &error))?;
+    if !metadata.is_file() {
+        return Err(PluginError::new(
+            PluginErrorCode::ManifestInvalid,
+            "包成员不是普通文件",
+        ));
+    }
     if metadata.len() > limit as u64 {
         return Err(too_large_error(relative, metadata.len(), limit, kind));
     }
-    let bytes = fs::read(&resolved).map_err(|error| io_error("文件", relative, &error))?;
+    let mut bytes = Vec::new();
+    fs::File::open(&resolved)
+        .and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|error| io_error("文件", relative, &error))?;
     // 纵深防御：metadata 与 read 之间文件可能被替换（TOCTOU），按实际读到的字节数再查一次。
     if bytes.len() > limit {
         return Err(too_large_error(relative, bytes.len() as u64, limit, kind));
@@ -261,6 +281,10 @@ fn io_error(what: &str, path: &str, error: &std::io::Error) -> PluginError {
 /// 体积超限 → manifest 用 `MT-7001`，UI 描述符用 spec 的 `MT-7025` 文案。
 fn too_large_error(relative: &str, actual: u64, limit: usize, kind: FileKind) -> PluginError {
     match kind {
+        FileKind::PythonSource => PluginError::new(
+            PluginErrorCode::ManifestInvalid,
+            format!("入口 `{relative}` 大小 {actual} 字节 > {limit} 字节上限"),
+        ),
         FileKind::Manifest => PluginError::new(
             PluginErrorCode::ManifestInvalid,
             format!("`{relative}` 大小 {actual} 字节 > {limit} 字节上限（MT-7001 清单超限）"),

@@ -18,10 +18,20 @@ pub enum PluginErrorCode {
     Incompatible = 7002,
     /// MT-7003 权限未授予（**默认拒绝**：授权集合里没有就是没有）
     PermissionDenied = 7003,
-    /// MT-7004 超时 / fuel 耗尽（本轮只有 Mock 后端会返回它）
+    /// MT-7004 超时 / fuel 耗尽
     Timeout = 7004,
+    /// MT-7005 插件异常、协议错误或 worker 非正常退出
+    WorkerFailed = 7005,
+    /// MT-7006 宿主拒绝不合法的事务/参数
+    TransactionRejected = 7006,
     /// MT-7007 生命周期非法转移（§9.5 预留段，待 owner 正式分配）
     InvalidStateTransition = 7007,
+    /// MT-7010 文档或节点引用非法（沿用 presenter）
+    InvalidReference = 7010,
+    /// MT-7017 只读钩子试图写文档（沿用 presenter）
+    ReadOnlyHook = 7017,
+    /// MT-7018 宿主拒绝过大的 Patch（沿用 presenter）
+    PatchTooLarge = 7018,
 }
 
 impl PluginErrorCode {

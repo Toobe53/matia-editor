@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 The Matia Authors
+[plugin]
+id = "com.matia.example.heading"
+name = "首标题前缀"
+version = "1.0.0"
+plugin_spec_version = 1
+api_version = "1.0"
+runtime = "python"
+entry = "main.py"
+platforms = ["macos", "windows", "linux"]
+permissions = ["doc.read", "doc.write"]
+
+[hooks]
+on_command = "main:prefix_heading"
