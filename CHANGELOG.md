@@ -16,6 +16,24 @@
   `flutter build windows --release` → 发行包 artifact）；`flutter/lib/ffi/native.dart` 的
   `resolveMatiaDylibPath()` 按平台解析（Windows `matia_abi.dll`、macOS dylib、Linux so）。
   Windows 真机打开示例第一页仍 `⛔需 Windows 测试者`。
+- **H-10 MIG-2-a Flutter 七工作区壳 + 12 面板白名单（2026-12-16）**：新增
+  `flutter/lib/screens/workspace_shell.dart`（七工作区导航 + 状态栏；成功态由 `MatiaWorkspaceShell`
+  包住 `MatiaReader`）、`workspace_area.dart`/`workspace_views.dart`（图像/演示/交互/发布/设置只读
+  fixture）、`workspace_theme.dart`（design/matia-ui 12 个主题 token）；新增
+  `flutter/lib/palette/command_registry.dart` + `command_palette.dart`（⌘K 只读列出 presenter
+  registry 230 条：`assets/commands/commands_registry.json`，14 组、只读过滤）；新增
+  `flutter/lib/descriptor/workspace_descriptor.dart` + `panel_view.dart` + `plugin_workspace_view.dart`
+  （`matia.workspace/1` 白名单 12 种面板只读渲染；未知字段/未知类型忽略并提示"插件需要更新"；
+  超限 64 KiB/深度 8/32 面板/256 字符 → MT-7025；结构非法 → MT-7001 整份拒绝不崩；H7：不执行
+  描述符命令/URL，webview 不启用）；`flutter/test/workspace_shell_test.dart` 10 测；`flutter analyze` 0、
+  `flutter test` 19 测全绿。
+- **H-5 矢量路径接入三渲染器（2026-12-16）**：`matia-core` 新增 `PageItem::Vector(PageVector)`
+  （局部路径 y 向上、`left/top` 经 `layout::page_point` 定位，`VectorPaint` Fill/Stroke/FillStroke
+  固定黑墨、`stroke_width` 定点）并接入 SVG（`<path class="vector" transform="translate(x y) scale(1 -1)">`）、
+  PDF（内容流 `cm` + 路径算子 `f`/`S`/`B`）、HTML（`<svg class="vectors">` 覆盖层）；
+  `matia-graphics::Path::to_page_path()` 降为核心路径指令；`render/registry.rs` 与 `raster.rs`
+  把 Vector 记为已接；新增 `crates/matia-graphics/tests/vector12_render.rs`（12 类图形样例 × 三格式
+  断言 + `out/beta/k1d/` 产物）；`tools/api-surface.txt` 登记 `to_page_path`、`push_page_vectors`。
 - **K0-a 内核五域门面（2026-12-15，`85fdff2`）**：新建 `crates/matia-kernel`——layout 域转发 +
   graphics/image/anim/plugin 四域占位；`matia-cli` 后续统一经此门面访问内核。
 - **MIG-0-a ABI v3 函数清单（2026-12-15，`725ac86`）**：`docs/dev/abi-functions.txt` 冻结 **60** 个

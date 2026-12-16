@@ -62,7 +62,7 @@ pub use flows::layout_with_toc_report;
 pub(crate) use flows::{flows_styled, flows_styled_with_resources};
 pub(crate) use furniture::attach_furniture_with_toc_ids;
 pub use furniture::FurnitureOpts;
-pub use items::{LayoutResult, Page, PageImage, PageItem, TableSlice};
+pub use items::{LayoutResult, Page, PageImage, PageItem, PageVector, TableSlice, VectorPaint};
 pub(crate) use paragraphs::{node_block, paragraphs, paragraphs_indexed, paragraphs_styled};
 pub use paragraphs::{
     numbered_paragraphs, numbering, paragraphs_from_text, unsupported_node_kinds, LayoutDiagnostic,

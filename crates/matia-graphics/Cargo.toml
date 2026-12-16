@@ -8,3 +8,7 @@ description = "Matia 矢量图形域（图形节点与路径类型）"
 [dependencies]
 # 只使用公开类型（PathCmd / Point / Length）；反向依赖由工作区依赖图保证不存在。
 matia-core.workspace = true
+
+[dev-dependencies]
+# 集成测试里构造 FontRef 以渲染 core 的 SVG/PDF/HTML（skrifa 已在工作区依赖树中）。
+skrifa = "0.50"

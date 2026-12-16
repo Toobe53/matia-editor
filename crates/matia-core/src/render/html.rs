@@ -120,6 +120,15 @@ html,body{{margin:0;padding:0;background:#222;font-family:system-ui,-apple-syste
         out.push_str("</svg>\n");
         push_page_images(&mut out, res, page);
         push_page_rules(&mut out, res, page);
+        if page
+            .items
+            .iter()
+            .any(|item| matches!(item, PageItem::Vector(_)))
+        {
+            let _ = writeln!(out, "<svg class=\"vectors\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w:.3} {h:.3}\" style=\"position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none\">");
+            super::svg::push_page_vectors(&mut out, res, page);
+            out.push_str("</svg>\n");
+        }
         out.push_str("</div>\n");
     }
 

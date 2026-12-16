@@ -435,6 +435,7 @@ impl<'a> Renderer<'a> {
                     canvas.draw_rule_band(&mut gray, *left, *width, *top, *thickness);
                 }
                 PageItem::Image(img) => canvas.draw_image(&mut gray, img),
+                PageItem::Vector(_) => {}
                 // TD-16 / T-077：页眉页脚画字形（与正文同一绘制路径）。页眉基线为负 y、
                 // 页脚超过版心高——按规格 §2 不做"版心内裁剪"，只受画布边界约束。
                 PageItem::Furniture(block) => blit_block_glyphs(

@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use crate::geom::Length;
+use crate::outline::PathCmd;
 use crate::page::Grid;
 
 use super::blocks::{Block, BlockId};
@@ -138,6 +139,35 @@ pub enum PageItem {
     /// - 渲染器只允许经 [`page_point`] 做 L1→L2 换算（H3），**不得**对负 y / 超版心做
     ///   内容裁剪（页眉页脚本来就在版心外，规格 §2）。
     Furniture(Block),
+    /// 定点矢量路径。路径指令坐标相对 `left/top`，y 向上；`left/top` 是版心左上原点、
+    /// y 向下的页内绝对位置。渲染器经 `page_point` 定位，再用路径局部坐标绘制。
+    Vector(PageVector),
+}
+
+/// 一条页面矢量路径（坐标与 `matia-graphics::Path` 的局部坐标同源）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageVector {
+    /// 相对位置 x（版心左缘原点，1/1000pt）。
+    pub left: Length,
+    /// 相对位置 y（版心顶缘原点、向下，1/1000pt）。
+    pub top: Length,
+    /// 局部路径（1/1000pt，y 向上）。
+    pub path: Vec<PathCmd>,
+    /// 绘制方式。
+    pub paint: VectorPaint,
+    /// 描边宽度（仅 Stroke/FillStroke 使用）。
+    pub stroke_width: Length,
+}
+
+/// 矢量路径绘制方式（颜色固定为黑色）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VectorPaint {
+    /// 非零环绕填充。
+    Fill,
+    /// 黑色描边。
+    Stroke,
+    /// 黑色填充并描边。
+    FillStroke,
 }
 
 /// 一张已解码的图 + 它在页内的目标矩形（T-075）。

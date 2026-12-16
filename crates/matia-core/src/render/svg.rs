@@ -47,6 +47,7 @@ pub fn page_to_svg_with(
     }
     push_page_images(&mut out, res, page);
     push_page_rules(&mut out, res, page);
+    push_page_vectors(&mut out, res, page);
     push_page_furniture(&mut out, res, page, font, cache);
     out.push_str("</svg>\n");
     out
@@ -122,9 +123,37 @@ fn page_body(
     }
     push_page_images(&mut out, res, page);
     push_page_rules(&mut out, res, page);
+    push_page_vectors(&mut out, res, page);
     push_page_furniture(&mut out, res, page, font, cache);
     let _ = h;
     out
+}
+
+/// 写出定点矢量路径（H-5）：位置经共享的 `layout::page_point` 合同。
+pub(crate) fn push_page_vectors(out: &mut String, res: &LayoutResult, page: &Page) {
+    use crate::layout::VectorPaint;
+    for item in &page.items {
+        let PageItem::Vector(vector) = item else {
+            continue;
+        };
+        if vector.path.is_empty() {
+            continue;
+        }
+        let (x, y) = crate::layout::page_point(res, vector.left, vector.top);
+        let d = crate::outline::page_path_svg_d(&vector.path);
+        let (fill, stroke) = match vector.paint {
+            VectorPaint::Fill => ("#000000", "none"),
+            VectorPaint::Stroke => ("none", "#000000"),
+            VectorPaint::FillStroke => ("#000000", "#000000"),
+        };
+        let width = vector.stroke_width.milli().max(0);
+        let _ = writeln!(
+            out,
+            "<path class=\"vector\" transform=\"translate({x:.3} {y:.3}) scale(1 -1)\" d=\"{d}\" fill=\"{fill}\" stroke=\"{stroke}\" stroke-width=\"{}.{:03}\"/>",
+            width / 1000,
+            width % 1000
+        );
+    }
 }
 
 /// 一页的 `PageItem::Furniture` → `<g class="furniture">` 里的字形路径（TD-16 / T-077）。

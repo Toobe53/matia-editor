@@ -7,7 +7,7 @@
 //! 以及边界框 / 吸附 / 命中测试最小几何 API。
 //! 坐标一律为 [`matia_core::geom::Length`]（1/1000pt 定点，y 轴向上）。
 //!
-//! **尚未实现**：渲染器接入（`PageItem::Vector`）、素材库约束校验、图形编辑器 UI。
+//! **尚未实现**：素材库约束校验、图形编辑器 UI。
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 

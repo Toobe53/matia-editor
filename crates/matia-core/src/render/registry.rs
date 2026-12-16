@@ -349,6 +349,7 @@ fn first_unrendered_page_item(res: &LayoutResult) -> Option<(&'static str, usize
                 // 已接：PDF `/XObject /Image` / SVG `<image>` / HTML `<img>`（T-075 v1，
                 // 见 `tests/image_pipeline.rs` 的三格式内容等式）。
                 PageItem::Image(_) => {}
+                PageItem::Vector(_) => {}
                 // 已接（TD-16 / T-077）：页眉页脚由 `layout_with_furniture` 产；PDF 页内容流
                 // 画字形轮廓、SVG/HTML 画字形路径、GUI 光栅器画字形（见
                 // `tests/headers_footers.rs::test_furniture_rendered_in_four_outputs`）。

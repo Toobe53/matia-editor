@@ -69,6 +69,29 @@ pub struct Path {
 }
 
 impl Path {
+    /// Convert this y-up local path into page-path commands whose coordinates are
+    /// relative to the supplied page position. The core stores placement in
+    /// page coordinates (y-down), while path commands remain local and y-up.
+    pub fn to_page_path(&self) -> Vec<PathCmd> {
+        self.segments
+            .iter()
+            .map(|segment| match *segment {
+                PathSegment::MoveTo(p) => PathCmd::MoveTo(OutlinePoint { x: p.x, y: p.y }),
+                PathSegment::LineTo(p) => PathCmd::LineTo(OutlinePoint { x: p.x, y: p.y }),
+                PathSegment::QuadTo(a, b) => PathCmd::QuadTo(
+                    OutlinePoint { x: a.x, y: a.y },
+                    OutlinePoint { x: b.x, y: b.y },
+                ),
+                PathSegment::CurveTo(a, b, c) => PathCmd::CurveTo(
+                    OutlinePoint { x: a.x, y: a.y },
+                    OutlinePoint { x: b.x, y: b.y },
+                    OutlinePoint { x: c.x, y: c.y },
+                ),
+                PathSegment::Close => PathCmd::Close,
+            })
+            .collect()
+    }
+
     /// 空路径。
     pub fn empty() -> Self {
         Self::default()

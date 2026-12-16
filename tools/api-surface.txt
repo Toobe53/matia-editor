@@ -15,7 +15,7 @@
 # 注意：从本表消失（降级 pub(crate)/删除）不算红，只打提示——因为 §32 R1 的收窄
 #       工作（docs/dev/api-narrowing-plan.md S2–S8）正在把 pub fn 一批批降级。
 #
-# 条目数：719（其中契约 54，非契约 665）
+# 条目数：722（其中契约 54，非契约 668）
 # 按 crate：matia-abi 60 / matia-cli 3 / matia-core 312 / matia-desktop 135 / matia-ffi 14 / matia-graphics 45 / matia-i18n 2 / matia-plugin 47 / matia-presenter 101
 matia-cli/pdfwrite.rs	one_page_pdf	非契约
 matia-cli/pdfwrite.rs	sanitize_ascii	非契约
@@ -229,6 +229,7 @@ matia-core/mtafile.rs	save_book	非契约
 matia-core/outline.rs	advance	契约
 matia-core/outline.rs	glyph_for	契约
 matia-core/outline.rs	glyph_path	契约
+matia-core/outline.rs	page_path_svg_d	非契约
 matia-core/outline.rs	to_pdf_ops	非契约
 matia-core/outline.rs	to_svg_path	非契约
 matia-core/outline.rs	vertical_metrics	非契约
@@ -299,6 +300,7 @@ matia-core/render/svg.rs	all_pages_to_svg	非契约
 matia-core/render/svg.rs	all_pages_to_svg_with	非契约
 matia-core/render/svg.rs	page_to_svg	非契约
 matia-core/render/svg.rs	page_to_svg_with	非契约
+matia-core/render/svg.rs	push_page_vectors	非契约
 matia-core/shape/cache.rs	fnv1a64	非契约
 matia-core/shape/cache.rs	font_hash	非契约
 matia-core/shape/cache.rs	new	非契约
@@ -512,6 +514,7 @@ matia-graphics/path.rs	hit_test_fill	非契约
 matia-graphics/path.rs	hit_test_stroke	非契约
 matia-graphics/path.rs	is_empty	非契约
 matia-graphics/path.rs	len	非契约
+matia-graphics/path.rs	to_page_path	非契约
 matia-graphics/shapes.rs	arc	非契约
 matia-graphics/shapes.rs	arrow	非契约
 matia-graphics/shapes.rs	bezier	非契约

@@ -144,6 +144,15 @@ fn pt(v: Length) -> String {
     format!("{sign}{}.{:03}", abs / 1000, abs % 1000)
 }
 
+/// 把**页面矢量路径**转成 SVG 的 `d` 属性（H-5）。
+///
+/// 矢量图形路径不是字形轮廓：它没有 `(gid, 字号)` 键、不进 `GlyphPathCache`，
+/// 每次导出直接用局部坐标渲染一次即可。统一收在 `outline` 里，`render/svg.rs`
+/// 只调本函数（`export_cache` 守卫要求渲染器里不许出现 `to_svg_path(` 直调）。
+pub(crate) fn page_path_svg_d(cmds: &[PathCmd]) -> String {
+    to_svg_path(cmds)
+}
+
 /// 把轮廓转成 SVG 的 `d` 属性。
 pub(crate) fn to_svg_path(cmds: &[PathCmd]) -> String {
     let mut s = String::new();

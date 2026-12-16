@@ -1356,6 +1356,7 @@ name = "matia-graphics"
 version = "0.1.0"
 dependencies = [
  "matia-core",
+ "skrifa 0.50.0",
 ]
 
 [[package]]

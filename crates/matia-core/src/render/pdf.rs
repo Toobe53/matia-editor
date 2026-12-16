@@ -485,6 +485,24 @@ fn rule_content_stream(res: &LayoutResult, page: &Page, page_height: f64) -> Str
             } => {
                 push_rule_line(&mut c, res, page_height, *left, *width, *top, *thickness);
             }
+            PageItem::Vector(vector) if !vector.path.is_empty() => {
+                let (x, y) = crate::layout::page_point(res, vector.left, vector.top);
+                let (x, y) = to_pdf_space(x, y, page_height);
+                let width = vector.stroke_width.milli().max(0);
+                let _ = write!(
+                    c,
+                    "q 0 g 0 G {}.{:03} w 1 0 0 1 {x:.3} {y:.3} cm ",
+                    width / 1000,
+                    width % 1000
+                );
+                to_pdf_ops(&vector.path, Length::ZERO, Length::ZERO, &mut c);
+                let paint = match vector.paint {
+                    crate::layout::VectorPaint::Fill => "f",
+                    crate::layout::VectorPaint::Stroke => "S",
+                    crate::layout::VectorPaint::FillStroke => "B",
+                };
+                let _ = writeln!(c, "{paint} Q");
+            }
             _ => {}
         }
     }
