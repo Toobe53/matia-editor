@@ -1,0 +1,344 @@
+{
+  "duration": 3600,
+  "format": "matia.anim/1",
+  "interactions": [
+    {
+      "action": {
+        "target": "J",
+        "type": "hide"
+      },
+      "id": "mute",
+      "trigger": {
+        "target": "J",
+        "type": "click"
+      }
+    }
+  ],
+  "page_size": {
+    "h": 480000,
+    "w": 960000
+  },
+  "profile": "beta-1",
+  "scenes": [
+    {
+      "id": "scene",
+      "layers": [
+        {
+          "id": "bars",
+          "items": [
+            {
+              "fill": "#5967B2",
+              "id": "A",
+              "kind": "vector",
+              "rect": {
+                "h": 78000,
+                "w": 56000,
+                "x": 90000,
+                "y": 201000
+              }
+            },
+            {
+              "fill": "#7682E0",
+              "id": "B",
+              "kind": "vector",
+              "rect": {
+                "h": 150000,
+                "w": 56000,
+                "x": 170000,
+                "y": 165000
+              }
+            },
+            {
+              "fill": "#979DFE",
+              "id": "C",
+              "kind": "vector",
+              "rect": {
+                "h": 246000,
+                "w": 56000,
+                "x": 250000,
+                "y": 117000
+              }
+            },
+            {
+              "fill": "#BABCFB",
+              "id": "D",
+              "kind": "vector",
+              "rect": {
+                "h": 330000,
+                "w": 56000,
+                "x": 330000,
+                "y": 75000
+              }
+            },
+            {
+              "fill": "#89C8C0",
+              "id": "E",
+              "kind": "vector",
+              "rect": {
+                "h": 188000,
+                "w": 56000,
+                "x": 410000,
+                "y": 146000
+              }
+            },
+            {
+              "fill": "#53CBB0",
+              "id": "F",
+              "kind": "vector",
+              "rect": {
+                "h": 92000,
+                "w": 56000,
+                "x": 490000,
+                "y": 194000
+              }
+            },
+            {
+              "fill": "#8CD68E",
+              "id": "G",
+              "kind": "vector",
+              "rect": {
+                "h": 230000,
+                "w": 56000,
+                "x": 570000,
+                "y": 125000
+              }
+            },
+            {
+              "fill": "#C5ED8C",
+              "id": "H",
+              "kind": "vector",
+              "rect": {
+                "h": 304000,
+                "w": 56000,
+                "x": 650000,
+                "y": 88000
+              }
+            },
+            {
+              "fill": "#E4F6A9",
+              "id": "I",
+              "kind": "vector",
+              "rect": {
+                "h": 198000,
+                "w": 56000,
+                "x": 730000,
+                "y": 141000
+              }
+            },
+            {
+              "fill": "#FF9367",
+              "id": "J",
+              "kind": "vector",
+              "rect": {
+                "h": 108000,
+                "w": 56000,
+                "x": 810000,
+                "y": 186000
+              }
+            }
+          ]
+        }
+      ],
+      "page": 0
+    }
+  ],
+  "timeline": [
+    {
+      "keyframes": [
+        {
+          "easing": "step_end",
+          "props": {
+            "opacity": 0
+          },
+          "t": 0
+        },
+        {
+          "props": {
+            "opacity": 1000
+          },
+          "t": 150
+        }
+      ],
+      "target": "A"
+    },
+    {
+      "keyframes": [
+        {
+          "props": {
+            "opacity": 0
+          },
+          "t": 150
+        },
+        {
+          "props": {
+            "opacity": 1000
+          },
+          "t": 750
+        }
+      ],
+      "target": "B"
+    },
+    {
+      "keyframes": [
+        {
+          "easing": "ease_out",
+          "props": {
+            "opacity": 0,
+            "y": 60000
+          },
+          "t": 300
+        },
+        {
+          "props": {
+            "y": 0
+          },
+          "t": 1000
+        }
+      ],
+      "target": "C"
+    },
+    {
+      "keyframes": [
+        {
+          "easing": "ease_in_out",
+          "props": {
+            "opacity": 0,
+            "y": -60000
+          },
+          "t": 500
+        },
+        {
+          "props": {
+            "y": 0
+          },
+          "t": 1400
+        }
+      ],
+      "target": "D"
+    },
+    {
+      "keyframes": [
+        {
+          "easing": "ease_in",
+          "props": {
+            "opacity": 0,
+            "x": -40000
+          },
+          "t": 750
+        },
+        {
+          "props": {
+            "x": 0
+          },
+          "t": 1450
+        }
+      ],
+      "target": "E"
+    },
+    {
+      "keyframes": [
+        {
+          "easing": "ease_in",
+          "props": {
+            "opacity": 0,
+            "x": 40000
+          },
+          "t": 1000
+        },
+        {
+          "props": {
+            "x": 0
+          },
+          "t": 1700
+        }
+      ],
+      "target": "F"
+    },
+    {
+      "keyframes": [
+        {
+          "easing": "ease_out",
+          "props": {
+            "opacity": 0,
+            "y": -72000
+          },
+          "t": 1300
+        },
+        {
+          "props": {
+            "y": 0
+          },
+          "t": 2150
+        }
+      ],
+      "target": "G"
+    },
+    {
+      "keyframes": [
+        {
+          "easing": "ease_in_out",
+          "props": {
+            "opacity": 0,
+            "y": 72000
+          },
+          "t": 1500
+        },
+        {
+          "props": {
+            "y": 0
+          },
+          "t": 2450
+        }
+      ],
+      "target": "H"
+    },
+    {
+      "keyframes": [
+        {
+          "props": {
+            "opacity": 0
+          },
+          "t": 1750
+        },
+        {
+          "props": {
+            "opacity": 1000
+          },
+          "t": 2650
+        }
+      ],
+      "target": "I"
+    },
+    {
+      "keyframes": [
+        {
+          "easing": "ease_out",
+          "props": {
+            "opacity": 0,
+            "x": 60000
+          },
+          "t": 2200
+        },
+        {
+          "props": {
+            "x": 0
+          },
+          "t": 3000
+        },
+        {
+          "props": {
+            "y": -20000
+          },
+          "t": 3300
+        },
+        {
+          "props": {
+            "y": 0
+          },
+          "t": 3600
+        }
+      ],
+      "target": "J"
+    }
+  ]
+}

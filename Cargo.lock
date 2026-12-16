@@ -1361,6 +1361,7 @@ dependencies = [
  "matia-core",
  "matia-kernel",
  "matia-presenter",
+ "serde_json",
 ]
 
 [[package]]
@@ -1444,7 +1445,11 @@ dependencies = [
 name = "matia-kernel"
 version = "0.1.0"
 dependencies = [
+ "matia-anim",
  "matia-core",
+ "matia-graphics",
+ "matia-image",
+ "matia-plugin",
 ]
 
 [[package]]

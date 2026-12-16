@@ -17,6 +17,7 @@
 //! `matia_version` / `matia_abi_version` / `matia_last_error`；
 //! H-14 起另外接通编辑命令面/事务面四个函数：`matia_apply_txn`（UTF-8 文本插入）/
 //! `matia_command_list` / `matia_command_invoke` / `matia_command_state`。
+//! H-15 接入 PNG 资源查询、beta-1 动画时间轴/采样与插件安装/列表；不启动插件代码。
 //!
 //! 其余函数返回统一错误码 [`MATIA_ERR_NOT_IMPLEMENTED`]（i32 函数）或 `0`
 //! （返回 u64 / 指针的函数）并把 MT-8002 写进 [`matia_last_error`]——
@@ -176,7 +177,14 @@ pub struct FrameView {
     pub data: *mut u8,
 }
 
+type AnimationSnapshot = (std::sync::Arc<[u8]>, matia_kernel::anim::Timeline);
+
 struct State {
+    images: Vec<matia_kernel::image::RgbaImage>,
+    // doc is immutable for this handle. Cache both acceptance and rejection so
+    // sampling at display cadence never reopens the archive or reparses JSON.
+    animation: OnceLock<Result<AnimationSnapshot, i32>>,
+    plugin_store: Option<matia_kernel::plugin::PluginStore>,
     borrowed: Option<Box<FrameView>>,
     /// 与 borrowed 生命周期绑定的像素缓冲（FrameView.data 指向它）
     pixels: Vec<u8>,
@@ -206,6 +214,15 @@ struct State {
 impl State {
     fn new(doc: Vec<u8>, tree: Tree, font: Vec<u8>) -> Self {
         Self {
+            images: Vec::new(),
+            animation: OnceLock::new(),
+            plugin_store: std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(|home| {
+                    matia_kernel::plugin::PluginStore::new(
+                        std::path::PathBuf::from(home).join(".local/share/matia/plugins"),
+                    )
+                }),
             borrowed: None,
             pixels: Vec::new(),
             seq: 0,
@@ -1190,25 +1207,74 @@ pub unsafe extern "C" fn matia_graphics_path_close(kernel: u64, _scene: u64) -> 
     not_implemented(kernel)
 }
 
-/// 图像解码（尚未实现：MT-8002）。
+// The caller owns the kernel for the complete call (including both lock acquisitions).
+unsafe fn domain_call(kernel: u64, call: impl FnOnce(&mut State) -> Result<i32, i32>) -> i32 {
+    let Some(ptr) = lookup_handle(kernel) else {
+        record_error(0, MT_INVALID);
+        return MATIA_ERR_INVALID;
+    };
+    let Ok(mut st) = (unsafe { &*ptr }).state.lock() else {
+        record_error(0, MT_INTERNAL);
+        return MATIA_ERR_INTERNAL;
+    };
+    match call(&mut st) {
+        Ok(rc) => rc,
+        Err(mt) => {
+            record_error_locked(&mut st, mt);
+            MATIA_ERR_INVALID
+        }
+    }
+}
+
+fn image_by_id(st: &State, id: u64) -> Result<&matia_kernel::image::RgbaImage, i32> {
+    let index = id
+        .checked_sub(1)
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or(MT_INVALID)?;
+    st.images.get(index).ok_or(MT_INVALID)
+}
+
+/// 解码 PNG，输出本句柄内有效的 8 字节小端资源 ID。长度探测不分配 ID。
+/// 每句柄最多保留 128 个资源、合计 64 MiB RGBA；关闭句柄即释放。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// `kernel` 在调用期间有效；输入可读且不与输出重叠，输出遵循两段式缓冲约定。
 #[no_mangle]
 pub unsafe extern "C" fn matia_image_decode(
     kernel: u64,
-    _data: *const u8,
-    _data_len: usize,
-    _out_ptr: *mut u8,
-    _out_len: *mut u64,
+    data: *const u8,
+    data_len: usize,
+    out_ptr: *mut u8,
+    out_len: *mut u64,
 ) -> i32 {
-    not_implemented(kernel)
+    unsafe {
+        domain_call(kernel, |st| {
+            if data.is_null() || data_len == 0 || data_len > matia_kernel::image::MAX_PNG_BYTES {
+                return Err(MT_INVALID);
+            }
+            let image = matia_kernel::image::decode_png(std::slice::from_raw_parts(data, data_len))
+                .map_err(|_| 4001)?;
+            if st.images.len() >= 128
+                || st.images.iter().map(|im| im.pixels().len()).sum::<usize>()
+                    + image.pixels().len()
+                    > 64 * 1024 * 1024
+            {
+                return Err(4001);
+            }
+            let id = st.images.len() as u64 + 1;
+            let rc = write_out(st, &id.to_le_bytes(), out_ptr, out_len);
+            if !out_ptr.is_null() && rc == MATIA_OK {
+                st.images.push(image);
+            }
+            Ok(rc)
+        })
+    }
 }
 
-/// 图像缩略图（尚未实现：MT-8002）。
+/// 缩放资源到指定尺寸，输出 RGBA8 PNG 文件字节。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// 句柄在调用期间有效；输出遵循两段式缓冲约定。
 #[no_mangle]
 pub unsafe extern "C" fn matia_image_thumbnail(
     kernel: u64,
@@ -1218,13 +1284,21 @@ pub unsafe extern "C" fn matia_image_thumbnail(
     _out_ptr: *mut u8,
     _out_len: *mut u64,
 ) -> i32 {
-    not_implemented(kernel)
+    unsafe {
+        domain_call(kernel, |st| {
+            let data = image_by_id(st, _id)?
+                .resize(_width, _height)
+                .and_then(|im| im.view().encode_png())
+                .map_err(|_| 4001)?;
+            Ok(write_out(st, &data, _out_ptr, _out_len))
+        })
+    }
 }
 
-/// 图像元数据（尚未实现：MT-8002）。
+/// 返回 UTF-8 JSON 元数据（width/height 单位为像素，format 为 rgba8）。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// 句柄在调用期间有效；输出遵循两段式缓冲约定。
 #[no_mangle]
 pub unsafe extern "C" fn matia_image_metadata(
     kernel: u64,
@@ -1232,13 +1306,23 @@ pub unsafe extern "C" fn matia_image_metadata(
     _out_ptr: *mut u8,
     _out_len: *mut u64,
 ) -> i32 {
-    not_implemented(kernel)
+    unsafe {
+        domain_call(kernel, |st| {
+            let im = image_by_id(st, _id)?;
+            let data = format!(
+                "{{\"width\":{},\"height\":{},\"format\":\"rgba8\"}}",
+                im.width(),
+                im.height()
+            );
+            Ok(write_out(st, data.as_bytes(), _out_ptr, _out_len))
+        })
+    }
 }
 
-/// 图像蒙版（尚未实现：MT-8002）。
+/// 输出逐像素 8-bit alpha；完全不透明的资源输出零字节（无 SMask）。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// 句柄在调用期间有效；输出遵循两段式缓冲约定。
 #[no_mangle]
 pub unsafe extern "C" fn matia_image_mask(
     kernel: u64,
@@ -1246,26 +1330,56 @@ pub unsafe extern "C" fn matia_image_mask(
     _out_ptr: *mut u8,
     _out_len: *mut u64,
 ) -> i32 {
-    not_implemented(kernel)
+    unsafe {
+        domain_call(kernel, |st| {
+            let (_, mask) = image_by_id(st, _id)?.view().split_rgb_alpha();
+            Ok(write_out(
+                st,
+                mask.as_deref().unwrap_or_default(),
+                _out_ptr,
+                _out_len,
+            ))
+        })
+    }
 }
 
-/// 动画时间轴（尚未实现：MT-8002）。
+// Only consume source snapshots that pass the existing beta-1 validator. No
+// implicit demo timeline and no invented tracks for ordinary documents.
+fn animation(st: &State) -> Result<&AnimationSnapshot, i32> {
+    st.animation
+        .get_or_init(|| {
+            let bytes = matia_kernel::container::read_entry(&st.doc, "anim/source.json")
+                .ok_or(MT_INVALID)?;
+            let timeline =
+                matia_kernel::anim::Timeline::from_json(&bytes).map_err(|_| MT_INVALID)?;
+            Ok((bytes.into(), timeline))
+        })
+        .as_ref()
+        .map_err(|mt| *mt)
+}
+
+/// 读取 .mta 中符合 beta-1 的 `anim/source.json`，输出校验过的完整 JSON；无动画返回 MT-8001。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// 句柄在调用期间有效；输出遵循两段式缓冲约定。
 #[no_mangle]
 pub unsafe extern "C" fn matia_anim_timeline(
     kernel: u64,
     _out_ptr: *mut u8,
     _out_len: *mut u64,
 ) -> i32 {
-    not_implemented(kernel)
+    unsafe {
+        domain_call(kernel, |st| {
+            let bytes = std::sync::Arc::clone(&animation(st)?.0);
+            Ok(write_out(st, &bytes, _out_ptr, _out_len))
+        })
+    }
 }
 
-/// 动画采样（尚未实现：MT-8002）。
+/// 输出指定毫秒位置的 JSON 数组（target, x/y 定点位移与千分比 opacity）。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// 句柄在调用期间有效；输出遵循两段式缓冲约定。
 #[no_mangle]
 pub unsafe extern "C" fn matia_anim_sample(
     kernel: u64,
@@ -1273,7 +1387,15 @@ pub unsafe extern "C" fn matia_anim_sample(
     _out_ptr: *mut u8,
     _out_len: *mut u64,
 ) -> i32 {
-    not_implemented(kernel)
+    unsafe {
+        domain_call(kernel, |st| {
+            let (_, timeline) = animation(st)?;
+            let at = _t_ms.min(u64::from(timeline.duration())) as u32;
+            let samples: Vec<_> = timeline.sample(at).into_iter().map(|s| serde_json::json!({"target":s.target,"x":s.x.milli(),"y":s.y.milli(),"opacity":s.opacity})).collect();
+            let bytes = serde_json::to_vec(&samples).map_err(|_| MT_INTERNAL)?;
+            Ok(write_out(st, &bytes, _out_ptr, _out_len))
+        })
+    }
 }
 
 /// 播放控制（尚未实现：MT-8002）。
@@ -1299,17 +1421,34 @@ pub unsafe extern "C" fn matia_anim_keyframe_set(
     not_implemented(kernel)
 }
 
-/// 安装插件（尚未实现：MT-8002）。
+/// 从 UTF-8 目录路径向 CLI 默认插件仓库安装，校验和落盘由 PluginStore 执行；不启动代码。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// 路径内存在调用期间可读，句柄在调用期间有效。
 #[no_mangle]
 pub unsafe extern "C" fn matia_plugin_install(
     kernel: u64,
     _path: *const u8,
     _path_len: usize,
 ) -> i32 {
-    not_implemented(kernel)
+    unsafe {
+        domain_call(kernel, |st| {
+            if _path.is_null() || _path_len == 0 || _path_len > isize::MAX as usize {
+                return Err(MT_INVALID);
+            }
+            let path = std::str::from_utf8(std::slice::from_raw_parts(_path, _path_len))
+                .map_err(|_| MT_INVALID)?;
+            // PluginStore's read-modify-write index must be serialized across ABI kernels.
+            static INSTALL: Mutex<()> = Mutex::new(());
+            let _lock = INSTALL.lock().map_err(|_| MT_INTERNAL)?;
+            st.plugin_store
+                .as_ref()
+                .ok_or(MT_INVALID)?
+                .install(std::path::Path::new(path))
+                .map_err(|e| i32::from(e.code.number()))?;
+            Ok(MATIA_OK)
+        })
+    }
 }
 
 /// 启用/禁用插件（尚未实现：MT-8002）。
@@ -1358,17 +1497,32 @@ pub unsafe extern "C" fn matia_plugin_workspace_descriptor(
     not_implemented(kernel)
 }
 
-/// 插件列表（尚未实现：MT-8002）。
+/// 输出 CLI 默认插件仓库的当前版本列表（UTF-8 JSON，元素含 id/name/version）。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// 句柄在调用期间有效；输出遵循两段式缓冲约定。
 #[no_mangle]
 pub unsafe extern "C" fn matia_plugin_list(
     kernel: u64,
     _out_ptr: *mut u8,
     _out_len: *mut u64,
 ) -> i32 {
-    not_implemented(kernel)
+    unsafe {
+        domain_call(kernel, |st| {
+            let plugins = st
+                .plugin_store
+                .as_ref()
+                .ok_or(MT_INVALID)?
+                .list()
+                .map_err(|e| i32::from(e.code.number()))?;
+            let rows: Vec<_> = plugins
+                .into_iter()
+                .map(|p| serde_json::json!({"id":p.id,"name":p.name,"version":p.version}))
+                .collect();
+            let bytes = serde_json::to_vec(&rows).map_err(|_| MT_INTERNAL)?;
+            Ok(write_out(st, &bytes, _out_ptr, _out_len))
+        })
+    }
 }
 
 /// 字体状态（尚未实现：MT-8002）。
@@ -1547,6 +1701,125 @@ mod tests {
             "/../../assets/fonts/SourceHanSerifSC-Regular.otf"
         );
         std::fs::read(p).expect("字体必须存在（assets/fonts 已入库）")
+    }
+
+    fn query(mut call: impl FnMut(*mut u8, *mut u64) -> i32) -> Vec<u8> {
+        let mut size = 0;
+        assert_eq!(call(std::ptr::null_mut(), &mut size), MATIA_OK);
+        let mut bytes = vec![0; size as usize];
+        assert_eq!(call(bytes.as_mut_ptr(), &mut size), MATIA_OK);
+        bytes
+    }
+
+    #[test]
+    fn png_id_metadata_thumbnail_and_mask() {
+        let _serial = serial();
+        let png = matia_kernel::image::RgbaView::new(1, 1, &[1, 2, 3, 7])
+            .unwrap()
+            .encode_png()
+            .unwrap();
+        unsafe {
+            let k = matia_open(std::ptr::null(), 0) as u64;
+            let id = u64::from_le_bytes(
+                query(|p, n| matia_image_decode(k, png.as_ptr(), png.len(), p, n))
+                    .try_into()
+                    .unwrap(),
+            );
+            assert_eq!(id, 1, "查询长度不分配 ID");
+            let metadata: serde_json::Value =
+                serde_json::from_slice(&query(|p, n| matia_image_metadata(k, id, p, n))).unwrap();
+            assert_eq!(
+                metadata,
+                serde_json::json!({"width":1,"height":1,"format":"rgba8"})
+            );
+            let thumb = matia_kernel::image::decode_png(&query(|p, n| {
+                matia_image_thumbnail(k, id, 2, 1, p, n)
+            }))
+            .unwrap();
+            assert_eq!(thumb.pixels(), &[1, 2, 3, 7, 1, 2, 3, 7]);
+            assert_eq!(query(|p, n| matia_image_mask(k, id, p, n)), [7]);
+            assert_eq!(
+                matia_image_decode(k, b"x".as_ptr(), 1, std::ptr::null_mut(), &mut 0),
+                MATIA_ERR_INVALID
+            );
+            assert_eq!(matia_last_error(k), 4001);
+            assert_eq!(
+                matia_image_metadata(k, 2, std::ptr::null_mut(), &mut 0),
+                MATIA_ERR_INVALID
+            );
+            assert_eq!(matia_last_error(k), 8001);
+            assert_eq!(matia_kernel_close(k), MATIA_OK);
+        }
+    }
+
+    #[test]
+    fn animation_queries_read_document_source_and_interpolate() {
+        let _serial = serial();
+        let src=br##"{"format":"matia.anim/1","profile":"beta-1","duration":10,"page_size":{"w":1,"h":1},"scenes":[{"id":"s","page":0,"layers":[{"id":"l","items":[{"id":"a","kind":"vector","rect":{"x":0,"y":0,"w":1,"h":1},"fill":"#112233"}]}]}],"timeline":[{"target":"a","keyframes":[{"t":0,"props":{"x":0}},{"t":10,"props":{"x":100}}]}],"interactions":[]}"##;
+        let doc = matia_kernel::container::encode(&[
+            ("manifest.json", b"{}"),
+            ("content.canonical", b"format_version\t3\n"),
+            ("anim/source.json", src),
+        ])
+        .unwrap();
+        unsafe {
+            let k = matia_open(doc.as_ptr(), doc.len()) as u64;
+            assert_ne!(k, 0);
+            assert_eq!(query(|p, n| matia_anim_timeline(k, p, n)), src);
+            let sample: serde_json::Value =
+                serde_json::from_slice(&query(|p, n| matia_anim_sample(k, 5, p, n))).unwrap();
+            assert_eq!(
+                sample,
+                serde_json::json!([{"target":"a","x":50,"y":0,"opacity":1000}])
+            );
+            assert_eq!(matia_kernel_close(k), MATIA_OK);
+            let k = matia_open(std::ptr::null(), 0) as u64;
+            assert_eq!(
+                matia_anim_timeline(k, std::ptr::null_mut(), &mut 0),
+                MATIA_ERR_INVALID
+            );
+            assert_eq!(matia_last_error(k), 8001);
+            assert_eq!(matia_kernel_close(k), MATIA_OK);
+        }
+    }
+
+    #[test]
+    fn plugin_install_list_and_duplicate_error() {
+        let _serial = serial();
+        let root = std::env::temp_dir().join(format!(
+            "matia-abi-plugin-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let source = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../plugins/com.matia.example.numbering"
+        );
+        unsafe {
+            let h = matia_open(std::ptr::null(), 0);
+            (*h).state.lock().unwrap().plugin_store =
+                Some(matia_kernel::plugin::PluginStore::new(&root));
+            let k = h as u64;
+            assert_eq!(query(|p, n| matia_plugin_list(k, p, n)), b"[]");
+            assert_eq!(
+                matia_plugin_install(k, source.as_ptr(), source.len()),
+                MATIA_OK
+            );
+            let list: serde_json::Value =
+                serde_json::from_slice(&query(|p, n| matia_plugin_list(k, p, n))).unwrap();
+            assert_eq!(list[0]["id"], "com.matia.example.numbering");
+            assert_eq!(
+                matia_plugin_install(k, source.as_ptr(), source.len()),
+                MATIA_ERR_INVALID
+            );
+            assert_eq!(matia_last_error(k), 7001);
+            assert_eq!(matia_kernel_close(k), MATIA_OK);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
