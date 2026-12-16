@@ -6,6 +6,7 @@
 #![deny(unsafe_code)] // 开发规范 §8：默认禁止 unsafe（FFI 层除外）
 #![deny(missing_docs)]
 
+pub mod assets;
 pub mod budget;
 pub mod compute;
 pub mod container;

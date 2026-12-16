@@ -1,0 +1,61 @@
+{
+  "format": "matia.asset-library/1",
+  "id": "matia.example.assets",
+  "name": "内测几何与容器样例",
+  "version": "0.1.0",
+  "hash": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "items": [
+    {
+      "id": "beaker",
+      "name": "烧杯",
+      "kind": "graphic",
+      "geometry": { "figure": "InclinedPlane", "params": { "kind": "beaker", "capacity_ml": 250 } },
+      "attrs": {
+        "capacity": { "type": "measure", "unit": "ml", "value": 250 },
+        "material": { "type": "enum", "values": ["glass"], "value": "glass" },
+        "x-display": { "label": "器皿 🧪", "group": 1, "visible": true }
+      },
+      "slots": [
+        {
+          "id": "content",
+          "name": "容器内装物",
+          "accepts": ["image"],
+          "attrs": { "phase": { "type": "enum", "values": ["liquid"], "required": true } },
+          "constraints": [
+            { "op": "inside", "target": "content", "requires": { "phase": "liquid" } },
+            { "op": "capacity", "slot": "content", "attr": "volume", "max": "attrs.capacity" }
+          ]
+        }
+      ],
+      "constraints": [
+        { "op": "not_overlap_touch", "self": "self", "others": ["stand"], "reason": "烧杯应与支座分开" },
+        { "op": "limits", "attr": "capacity", "min": 50, "max": 500 },
+        { "op": "requires_attr", "attr": "material", "value": "glass" }
+      ]
+    },
+    {
+      "id": "water",
+      "name": "水",
+      "kind": "image",
+      "geometry": "sample-water",
+      "attrs": {
+        "phase": { "type": "enum", "values": ["liquid"], "value": "liquid" },
+        "volume": { "type": "measure", "unit": "µl", "value": 100000 },
+        "priority": { "type": "number", "value": -1 },
+        "label": { "type": "text", "value": "试液\n第 1 份" },
+        "container": { "type": "ref", "value": "beaker" },
+        "aliases": { "type": "list", "value": ["water", "H₂O"] }
+      }
+    },
+    {
+      "id": "stand",
+      "name": "支座",
+      "kind": "composite",
+      "geometry": { "figure": "stand", "params": { "layers": [1, 2] } },
+      "constraints": [
+        { "op": "not_overlap", "self": "self", "others": ["water"], "min_gap": 3 },
+        { "op": "coupled", "a": "self", "b": "beaker", "min": 100, "max": 150 }
+      ]
+    }
+  ]
+}

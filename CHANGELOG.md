@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- **H-24 K1-A 素材库最小集（2026-12-17）**：`matia-core` 新增 `assets` 模块（素材库 JSON 解析/序列化、属性与槽位数据模型、`MT-86xx` 诊断、整数包围盒的最小穿模校验与 7 个约束 op），`examples/assets/` 正反样例，新增 13 测（core 共 547 通过）；规范状态更新并记 G 类待拍板（§8 内容哈希规范化字节与 hash 字段处理）。
 - **H-9 P1-a 五域能力 API 首批 20 方法 + 权限门控（2026-12-17）**：`matia-presenter` 新增
   `capability_api` 模块（doc 读/查询 6、layout/export 3、graphics 3、image 3、anim 2、ui 面板 2、
   compute 1，共 20/65 个类型化能力端口；权限分类与未授权拒绝 MT-7003、Tier B 累计预算），

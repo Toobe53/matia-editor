@@ -1,0 +1,16 @@
+{
+  "format": "matia.asset-library/1",
+  "id": "matia.example.invalid",
+  "name": "非白名单操作",
+  "version": "0.1.0",
+  "hash": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "items": [
+    {
+      "id": "remote",
+      "name": "远程约束",
+      "kind": "image",
+      "geometry": "example-image",
+      "constraints": [{ "op": "fetch", "url": "https://example.invalid/rule" }]
+    }
+  ]
+}
