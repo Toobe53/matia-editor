@@ -5,6 +5,18 @@
 ## [Unreleased]
 
 ### Added
+- **K0-a 内核五域门面（2026-12-15，`85fdff2`）**：新建 `crates/matia-kernel`——layout 域转发 +
+  graphics/image/anim/plugin 四域占位；`matia-cli` 后续统一经此门面访问内核。
+- **MIG-0-a ABI v3 函数清单（2026-12-15，`725ac86`）**：`docs/dev/abi-functions.txt` 冻结 **60** 个
+  函数 + `tools/gen-abi.py`（`--check` 校验单一真源）与 dart 绑定桩生成。
+- **K0-b CLI 只经 kernel 门面（2026-12-15，`83a6c89`）**：`matia-cli` 不再直接引用
+  `matia_core::*`，行为零变化；`matia-kernel` 增补 9 个纯转发模块。
+- **MIG-0-b Flutter 壳最小骨架（2026-12-15，`499d529`）**：新增 `flutter/` 工程（pubspec/main +
+  生成的 `matia_ffi.dart` 桩），`flutter analyze` 0。
+- **K1-a 图形域骨架（2026-12-15，`d73ba6b`）**：新建 `crates/matia-graphics`——定点 Path/几何/
+  SVG 路径类型与 `outline PathCmd` 转换（7 单测，R1 零浮点）。
+- **K1-b 图形域收口（2026-12-15，`858a0f6`）**：R1 浮点扫描扩到 `crates/matia-graphics/src`
+  （带负控制）、`Path.segments` 收为 crate 内、内核/`context.md` 口径同步。
 - **v1 最终验收报告（2026-12-14）**：新增 `docs/v1-final-acceptance.md`——一句话结论
   （**v1 当前不可交付：8✅+1⚠️**，差 3 项决策 + 真机 10 条人工验收 + 发布打包收尾）、9 条硬标准逐项
   判定（证据到 commit/测试名/命令）、验收材料实测（verify 40/40、文本层 100%、D-20 3/5ms）、
