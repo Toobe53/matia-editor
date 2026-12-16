@@ -9,6 +9,7 @@ use matia_image::{ImageError, RgbaView};
 
 /// 光栅化一页并编码成 PNG。沿用预览的灰度、白底和 alpha 合成规则。
 /// 不符合 RGBA8 契约的页面图片返回 `MT-4001`。
+#[allow(dead_code)] // 当前只有本模块测试调用；ABI 光栅出口接线前保留（H-15）
 pub(crate) fn page_to_png(
     renderer: &Renderer<'_>,
     layout: &LayoutResult,
@@ -30,6 +31,7 @@ pub(crate) fn page_to_png(
         .map_err(image_error)
 }
 
+#[allow(dead_code)] // 与 page_to_png 成对；接线后移除
 fn image_error(error: ImageError) -> MatiaError {
     MatiaError::new(Code::ExportUnsupported, error.to_string())
 }
