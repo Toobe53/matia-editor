@@ -873,6 +873,7 @@
 - 13 条 ADR、开发手册（入门/日常）、架构图（Mermaid + ASCII）、开发规范（13 组正反例）
 
 ### Changed
+- **H-18 / D5 页眉页脚默认开启**：`matia build` 用 `--no-headers` 关闭，`--headers` 仍可显式开启。桌面 v1 的 `ui.conf` 缺行时开启，显式 `headers=0` 关闭。开关前后页数和正文统计相同。
 - **SVG/HTML 导出共享 `(gid, 字号)` 字形缓存（纯性能优化，输出逐字节不变）**：`render/mod.rs`
   新增 `GlyphPathCache`——照 `render/pdf.rs` 的 `/CharProcs` 去重模式，按 **`(gid, 字号毫点)`**
   缓存轮廓（同字不同字号轮廓不同，键里少了字号会把 21pt 画成 10.5pt）。缓存**不是全局可变状态**：

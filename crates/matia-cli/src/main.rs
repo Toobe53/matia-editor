@@ -10,6 +10,10 @@ mod zipread;
 use matia_kernel::facade::LayoutEngine as _;
 use std::process::ExitCode;
 
+const BUILD_USAGE: &str = "matia build <book.mta> -o <out> [--format pdf|svg|html|player|interactions|逗号分隔] [--font <otf>] [--size 10.5] [--no-headers | --headers]";
+const BUILD_HEADERS_HELP: &str =
+    "默认开启页眉页脚。--no-headers 关闭，--headers 显式开启（兼容旧命令）。";
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
@@ -38,13 +42,12 @@ fn main() -> ExitCode {
 fn print_help() {
     println!("Matia CLI (骨架版)\n");
     println!("用法：");
+    println!("  {BUILD_USAGE}");
     println!(
-        "  matia build <book.mta> -o <out> [--format pdf|svg|html|player|interactions|逗号分隔] [--headers]"
-    );
-    println!(
-        "     导出（默认 pdf；多格式时 -o 是目录，文件名 <输入stem>.<ext>；--headers 加页眉页脚；\
+        "     导出（默认 pdf；多格式时 -o 是目录，文件名 <输入stem>.<ext>；\
 player=演示播放页 player.html，interactions=交互定义 interactions.json）"
     );
+    println!("     {BUILD_HEADERS_HELP}");
     println!("  matia dump-doc <book.mta> -o <out.txt>    导出规范化文档（供三端比对/合规检查）");
     println!(
         "  matia save <book.mta> [-o <out.mta>]     写回 .mta（省略 -o = 原地保存，原子替换）"
@@ -59,27 +62,24 @@ player=演示播放页 player.html，interactions=交互定义 interactions.json
 }
 
 fn cmd_build(args: &[String]) -> ExitCode {
-    let (input, output) = match parse_io(args) {
-        Some(v) => v,
-        None => {
-            eprintln!(
-                "用法：matia build <book.mta> -o <out> [--format pdf|svg|html|player|interactions|逗号分隔] [--font <otf>] [--size 10.5] [--headers]"
-            );
-            eprintln!(
-                "  -o 单格式时是输出文件路径（指向已存在目录则写 <目录>/<输入stem>.<ext>）；多格式时必须是输出目录"
-            );
-            return ExitCode::from(2);
-        }
-    };
+    if args == ["--help"] || args == ["-h"] {
+        println!("用法：{BUILD_USAGE}\n  {BUILD_HEADERS_HELP}");
+        return ExitCode::SUCCESS;
+    }
+    let mut input = None;
+    let mut output = None;
     let mut font_path = None;
     let mut size_pt = 10.5f64;
-    // V-2：页眉页脚开关。**默认关**——不传这个 flag 时排版入口与导出字节与改前逐字节相同。
-    let mut headers = false;
+    let mut headers = true;
     // R-56②：导出格式。默认（一个都不给）→ pdf，与原行为一致；逗号分隔与重复出现都支持。
     let mut raw_formats: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "-o" | "--output" => {
+                output = args.get(i + 1).map(String::as_str);
+                i += 2;
+            }
             "--font" => {
                 font_path = args.get(i + 1).cloned();
                 i += 2;
@@ -91,8 +91,8 @@ fn cmd_build(args: &[String]) -> ExitCode {
                     .unwrap_or(size_pt);
                 i += 2;
             }
-            "--headers" => {
-                headers = true;
+            "--headers" | "--no-headers" => {
+                headers = args[i] == "--headers";
                 i += 1;
             }
             "--format" => {
@@ -111,11 +111,20 @@ fn cmd_build(args: &[String]) -> ExitCode {
                 // 兼容 `--format=pdf,svg` 写法（与 `--format pdf,svg` 等价）。
                 if let Some(value) = other.strip_prefix("--format=") {
                     raw_formats.push(value.to_string());
+                } else {
+                    input.get_or_insert(other);
                 }
                 i += 1;
             }
         }
     }
+    let (Some(input), Some(output)) = (input, output) else {
+        eprintln!("用法：{BUILD_USAGE}\n  {BUILD_HEADERS_HELP}");
+        eprintln!(
+            "  -o 单格式时是输出文件路径（指向已存在目录则写 <目录>/<输入stem>.<ext>）；多格式时必须是输出目录"
+        );
+        return ExitCode::from(2);
+    };
     // 未知格式必须在读容器/排版**之前**拒绝（不留半成品输出），错误点名格式本身。
     let formats = match parse_export_formats(&raw_formats) {
         Ok(v) => v,
@@ -125,13 +134,13 @@ fn cmd_build(args: &[String]) -> ExitCode {
         }
     };
     let multi_format = formats.len() > 1;
-    let output_path = std::path::Path::new(&output);
+    let output_path = std::path::Path::new(output);
     // 多格式的 -o 是**目录**；已存在同名文件时明确拒绝，别把它当目录用（否则写盘报错难懂）。
     if multi_format && output_path.exists() && !output_path.is_dir() {
         eprintln!("MT-4001 多格式导出时 -o 必须是目录：{output} 已存在且不是目录");
         return ExitCode::from(2);
     }
-    let bytes = match std::fs::read(&input) {
+    let bytes = match std::fs::read(input) {
         Ok(b) => b,
         Err(e) => {
             eprintln!("MT-1002 无法读取 {input}：{e}");
@@ -214,9 +223,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     let mut setup = matia_kernel::layout::PageSetup::a4_default();
     setup.body_size = matia_kernel::geom::Length::from_milli((size_pt * 1000.0) as i32);
     // ---------- 排版入口（R-39 统一入口）----------
-    // 一个入口同时承载两样东西：图资源表（V-1）与页眉页脚（V-2）。
-    // 默认只给资源表（无 `resources/` 时与旧 `layout()` 结果逐字段相同）；
-    // `--headers` 时再给页眉页脚——含图文档也**同时生效**，不再"保图舍页眉页脚"。
+    // 默认同时传入图资源表和页眉页脚（D5）。`--no-headers` 时只传资源表。
     // 页眉页脚进 PDF/SVG/HTML 的同一份 `Page.items`；导出哪些格式由 `--format` 决定（R-56②）。
     let layout_options = matia_kernel::layout::LayoutOptions {
         resources: Some(&resources),
@@ -250,7 +257,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
     //   · 单格式 + `-o` 是**已存在的目录** → `<目录>/<输入 stem>.<ext>`；
     //   · 多格式 → `-o` **必须是目录**（不存在则创建），每个格式写 `<目录>/<输入 stem>.<ext>`。
     // 输入 stem 取自输入 `.mta` 的文件名（`book.mta` → `book`），不是输出路径。
-    let input_stem = std::path::Path::new(&input)
+    let input_stem = std::path::Path::new(input)
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "doc".into());
@@ -269,7 +276,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
             let path = if output_as_dir {
                 output_path.join(format!("{stem}.{}", id.file_ext()))
             } else {
-                std::path::PathBuf::from(&output)
+                std::path::PathBuf::from(output)
             };
             (*id, path)
         })

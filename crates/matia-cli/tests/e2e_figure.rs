@@ -177,19 +177,15 @@ fn write_mta(dir: &TempDir, name: &str, bytes: &[u8]) -> PathBuf {
 // ───────────────────────────────────────────────────────── 跑 CLI + 独立复算
 
 /// 用 CLI 二进制跑 `matia build`（与用户敲的命令同一入口）。
-fn run_build(mta: &Path, pdf: &Path, headers: bool) -> std::process::Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_matia-cli"));
-    command
+fn run_build(mta: &Path, pdf: &Path, extra: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_matia-cli"))
         .arg("build")
         .arg(mta)
         .arg("-o")
         .arg(pdf)
         .arg("--font")
-        .arg(asset(FONT_REL));
-    if headers {
-        command.arg("--headers");
-    }
-    command
+        .arg(asset(FONT_REL))
+        .args(extra)
         .output()
         .expect("CLI 二进制必须能启动（cargo test 会构建它）")
 }
@@ -296,7 +292,7 @@ fn test_build_with_figure_embeds_png_in_pdf() {
     let mta = write_mta(&dir, "book.mta", &mta_bytes);
     let pdf_path = dir.path().join("book.pdf");
 
-    let output = run_build(&mta, &pdf_path, false);
+    let output = run_build(&mta, &pdf_path, &[]);
     let stdout = stdout_str(&output);
     let stderr = stderr_str(&output);
     assert!(
@@ -357,7 +353,7 @@ fn test_build_with_bad_png_reports_issue_and_still_exports() {
     let mta = write_mta(&dir, "book.mta", &mta_bytes);
     let pdf_path = dir.path().join("book.pdf");
 
-    let output = run_build(&mta, &pdf_path, false);
+    let output = run_build(&mta, &pdf_path, &[]);
     let stdout = stdout_str(&output);
     let stderr = stderr_str(&output);
     assert!(
@@ -395,7 +391,7 @@ fn test_build_with_missing_resource_reports_diagnostic() {
     let mta = write_mta(&dir, "book.mta", &mta_bytes);
     let pdf_path = dir.path().join("book.pdf");
 
-    let output = run_build(&mta, &pdf_path, false);
+    let output = run_build(&mta, &pdf_path, &[]);
     let stderr = stderr_str(&output);
     assert!(
         output.status.success(),
@@ -431,8 +427,8 @@ fn test_unreferenced_resource_does_not_change_pdf_bytes() {
     let pdf_a = out_a.join("book.pdf");
     let pdf_b = out_b.join("book.pdf");
 
-    let out_a_run = run_build(&mta_with, &pdf_a, false);
-    let out_b_run = run_build(&mta_without, &pdf_b, false);
+    let out_a_run = run_build(&mta_with, &pdf_a, &[]);
+    let out_b_run = run_build(&mta_without, &pdf_b, &[]);
     assert!(
         out_a_run.status.success() && out_b_run.status.success(),
         "两次 build 都必须成功：\n{}\n{}",
@@ -482,7 +478,7 @@ fn expected_old_pdf(canonical: &[u8], container_bytes: &[u8], stem: &str) -> Vec
 /// PDF 同时含 `/Subtype /Image` 与 9pt 页眉页脚字形轮廓（条数与独立复算的 Furniture
 /// 字形数相等），页数/统计行与 `layout_with_options` 复算逐项相等。
 ///
-/// 零行为变化的一半也在同一测试里：同一容器**不带** `--headers` 时 PDF 与旧生产入口
+/// 负控制也在同一测试里：同一容器传 `--no-headers` 时 PDF 与旧生产入口
 /// （`layout_with_resources` + `Registry::export(Pdf)`）**逐字节相同**、9pt 字形条数为 0。
 #[test]
 fn test_build_with_headers_embeds_image_and_furniture_together() {
@@ -528,7 +524,7 @@ fn test_build_with_headers_embeds_image_and_furniture_together() {
     assert_eq!(image_total, 1, "单图文档必须恰好产出一张 PageItem::Image");
 
     // ② 跑 CLI：--headers 与图资源**同一次** build 同时生效。
-    let with = run_build(&mta, &pdf_with, true);
+    let with = run_build(&mta, &pdf_with, &["--headers"]);
     let stdout = stdout_str(&with);
     let stderr = stderr_str(&with);
     assert!(
@@ -579,19 +575,19 @@ fn test_build_with_headers_embeds_image_and_furniture_together() {
         ),
     );
 
-    // ③ 零行为变化：不带 --headers 的 PDF 与旧生产入口逐字节相同、无 9pt 字形。
-    let without = run_build(&mta, &pdf_without, false);
+    // ③ --no-headers 的 PDF 与旧生产入口逐字节相同、无 9pt 字形。
+    let without = run_build(&mta, &pdf_without, &["--no-headers"]);
     assert!(
         without.status.success(),
-        "不带 --headers 的 build 必须成功：\n{}",
+        "build --no-headers 必须成功：\n{}",
         stderr_str(&without)
     );
-    let plain_pdf = std::fs::read(&pdf_without).expect("不带 --headers 的 build 必须写出 PDF");
+    let plain_pdf = std::fs::read(&pdf_without).expect("build --no-headers 必须写出 PDF");
     let control = expected_old_pdf(&canonical, &mta_bytes, "book");
     assert_eq!(
         plain_pdf,
         control,
-        "不带 --headers 的 PDF 必须与旧生产入口（layout_with_resources + Registry::export）\
+        "--no-headers 的 PDF 必须与旧生产入口（layout_with_resources + Registry::export）\
          逐字节相同：{} vs {} 字节",
         plain_pdf.len(),
         control.len()
@@ -599,6 +595,6 @@ fn test_build_with_headers_embeds_image_and_furniture_together() {
     assert_eq!(
         count_bytes(&plain_pdf, FURNITURE_GLYPH_MARKER),
         0,
-        "不带 --headers 时 PDF 不得出现 9pt 页眉页脚字形"
+        "--no-headers 时 PDF 不得出现 9pt 页眉页脚字形"
     );
 }

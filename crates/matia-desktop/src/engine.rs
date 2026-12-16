@@ -126,7 +126,7 @@ pub(crate) struct ShellEngine {
     /// （资源表属于文档内容，改文字不会改图）。空表 = 无图文档，排版走旧路径，
     /// 结果与改前逐字段相同。
     resources: ResourceMap,
-    /// 是否启用页眉页脚（`ui.conf` 的 `headers=1`；默认 `false` = 与改前逐字段相同）。
+    /// 是否启用页眉页脚。引擎先以 `false` 初始化，由桌面壳应用工作区配置。
     ///
     /// 由 [`ShellEngine::set_headers`] 在打开文档时按配置置位。`true` 时排版走
     /// [`matia_core::layout::layout_with_options`]（与图资源表**同一入口**），
@@ -323,8 +323,7 @@ impl ShellEngine {
 
     /// 开关页眉页脚（`ui.conf` 的 `headers=1/0`）：状态变了才重排。
     ///
-    /// 默认 `false`：不重排、结果与改前逐字段相同（"默认入口零行为变化"的壳层保证）。
-    /// `MatiaApp` 在构造时按 `ui.conf` 调一次；**失败回滚开关**并返回错误——排版成功前
+    /// `MatiaApp` 在构造时按 `ui.conf` 决定是否开启；**失败回滚开关**并返回错误——排版成功前
     /// `res` 不会被改，所以旧版面保留，开关与结果不会静默不一致。
     pub(crate) fn set_headers(&mut self, enabled: bool) -> Result<(), String> {
         if self.headers == enabled {
@@ -345,8 +344,7 @@ impl ShellEngine {
 
     /// 是否走统一入口的选项路径（含图或开页眉页脚）。
     ///
-    /// R-41③ 之前它决定"禁用增量缓存"；现在只决定诊断口径与局部重绘（这两类文档的
-    /// `Page.items` 变化无法用行级脏矩形表达 → 整页重绘），排版本身照样走缓存增量。
+    /// 选项路径使用排版时产生的诊断，也支持缓存增量重排。
     fn uses_layout_options(&self) -> bool {
         !self.resources.is_empty() || self.headers
     }
@@ -357,11 +355,8 @@ impl ShellEngine {
     /// 里需要同时可变借 `cache`，所以那边内联展开（字段级借用互不冲突）。
     fn layout_options(&self) -> LayoutOptions<'_> {
         LayoutOptions {
-            resources: if self.resources.is_empty() {
-                None
-            } else {
-                Some(&self.resources)
-            },
+            // 统一入口需要空资源表才能对不存在的图报告诊断。
+            resources: self.uses_layout_options().then_some(&self.resources),
             furniture: self.headers.then(|| FurnitureOpts {
                 doc_title: self.doc_title(),
                 enabled: true,
@@ -530,11 +525,7 @@ impl ShellEngine {
             }
         };
         let options = LayoutOptions {
-            resources: if self.resources.is_empty() {
-                None
-            } else {
-                Some(&self.resources)
-            },
+            resources: options_active.then_some(&self.resources),
             furniture: self.headers.then_some(FurnitureOpts {
                 doc_title,
                 enabled: true,
@@ -571,10 +562,9 @@ impl ShellEngine {
         self.layout_ms = elapsed;
         self.last_reflow = Some(reflow);
         // 仅"增量且未升级"才谈局部化；升级 = 块集合/样式/缓存键变了（§5.3 的规则表 +
-        // R-41③ 的资源表/furniture 变化），一律退回整页重光栅化。含图/页眉页脚文档
-        // 的 `Page.items` 变化（图/Furniture）无法用行级脏矩形表达 → 也整页重绘。
-        // `diff_dirty_pages` 在页数/块集合/非行内容变化时同样返回 `None`。
-        self.last_dirty = if reflow.escalated || options_active {
+        // R-41③ 的资源表/furniture 变化），一律退回整页重光栅化。含图文档沿用整页策略。
+        // `diff_dirty_pages` 在页数、块集合或 `Page.items`（含页眉页脚）变化时返回 `None`。
+        self.last_dirty = if reflow.escalated || !self.resources.is_empty() {
             None
         } else {
             diff_dirty_pages(&old_res, &self.res)

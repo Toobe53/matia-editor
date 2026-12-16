@@ -11,6 +11,7 @@ test_break_to_line_zero_height_break	docs/verify/typeset.verify.md
 test_budget_limits_match_prd	docs/verify/verify.verify.md
 test_budget_verdict_boundary	docs/verify/verify.verify.md
 test_build_blocks_forwards_to_build_flows	docs/verify/typeset.verify.md
+test_build_renders_headers_by_default	docs/verify/headers.verify.md
 test_build_with_bad_png_reports_issue_and_still_exports	docs/verify/figure.verify.md
 test_build_with_figure_embeds_png_in_pdf	docs/verify/figure.verify.md
 test_build_with_headers_renders_furniture_in_pdf	docs/verify/headers.verify.md
@@ -215,6 +216,7 @@ test_line_width_tolerance	docs/verify/line.verify.md
 test_many_footnotes_under_watchdog	docs/verify/notes.verify.md
 test_missing_figure_diagnostic_shown	docs/verify/diagnostics.verify.md
 test_multi_format_exports_three_files	docs/verify/cli.verify.md
+test_multi_format_exports_three_files	docs/verify/headers.verify.md
 test_multi_format_with_headers_furniture_in_all_three	docs/verify/cli.verify.md
 test_multicolumn_balance	docs/verify/page.verify.md
 test_no_blank_pages	docs/verify/typeset.verify.md
@@ -438,6 +440,7 @@ test_triple_click_selects_block	docs/verify/edit.verify.md
 test_triple_click_selects_whole_block	docs/verify/edit.verify.md
 test_type_to_relayout_latency_measured	docs/verify/edit.verify.md
 test_ui_conf_headers_switch_drives_engine_and_raster	docs/verify/headers.verify.md
+test_ui_config_headers_default_on_and_persists_opt_out	docs/verify/headers.verify.md
 test_ui_error_codes_are_pinned	docs/verify/plugin.verify.md
 test_ui_icon_whitelist	docs/verify/plugin.verify.md
 test_ui_json_subset_is_strict	docs/verify/plugin.verify.md

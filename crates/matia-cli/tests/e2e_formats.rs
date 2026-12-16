@@ -338,7 +338,7 @@ fn test_default_format_is_single_pdf() {
     let mta = write_mta(&dir, "book.mta", &mta_bytes);
     let out = dir.path().join("book.pdf");
 
-    let output = run_build(&mta, &out, &[]);
+    let output = run_build(&mta, &out, &["--no-headers"]);
     assert_success(&output, "默认 build");
     let stderr = stderr_str(&output);
     assert!(
@@ -381,7 +381,7 @@ fn test_single_format_svg() {
     let mta = write_mta(&dir, "book.mta", &mta_bytes);
     let out = dir.path().join("graph.svg");
 
-    let output = run_build(&mta, &out, &["--format", "svg"]);
+    let output = run_build(&mta, &out, &["--format", "svg", "--no-headers"]);
     assert_success(&output, "--format svg build");
     let svg = std::fs::read(&out).expect("--format svg 必须写出 -o 指定的文件");
     assert!(contains_str(&svg, "<svg"), "SVG 产物必须含 <svg 根元素");
@@ -410,7 +410,11 @@ fn test_multi_format_exports_three_files() {
     let mta = write_mta(&dir, "book.mta", &mta_bytes);
     let out_dir = dir.path().join("out");
 
-    let output = run_build(&mta, &out_dir, &["--format", "pdf,svg,html"]);
+    let output = run_build(
+        &mta,
+        &out_dir,
+        &["--format", "pdf,svg,html", "--no-headers"],
+    );
     assert_success(&output, "--format pdf,svg,html build");
     let stderr = stderr_str(&output);
     assert!(
@@ -634,7 +638,11 @@ fn test_repeated_format_flags_accumulate() {
     let mta = write_mta(&dir, "book.mta", &mta_bytes);
     let out_dir = dir.path().join("out");
 
-    let output = run_build(&mta, &out_dir, &["--format", "pdf", "--format", "svg"]);
+    let output = run_build(
+        &mta,
+        &out_dir,
+        &["--format", "pdf", "--format", "svg", "--no-headers"],
+    );
     assert_success(&output, "重复 --format build");
     let pdf = std::fs::read(out_dir.join("book.pdf")).expect("读 PDF");
     let svg = std::fs::read(out_dir.join("book.svg")).expect("读 SVG");
@@ -667,7 +675,11 @@ fn test_partial_format_failure_reports_and_exits_nonzero() {
     // 占位：让 svg 的写盘目标是一个**目录**（EISDIR）。
     std::fs::create_dir_all(out_dir.join("book.svg")).expect("建占位目录");
 
-    let output = run_build(&mta, &out_dir, &["--format", "pdf,svg,html"]);
+    let output = run_build(
+        &mta,
+        &out_dir,
+        &["--format", "pdf,svg,html", "--no-headers"],
+    );
     let stdout = stdout_str(&output);
     let stderr = stderr_str(&output);
     assert!(

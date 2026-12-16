@@ -22,9 +22,13 @@
 
 - 新增 `PageItem::Furniture(Block)`：承载页眉/页脚的一行文字（`Block` 复用文本流结构，但**不参与分页、
   不进 `Page.blocks`、不进编辑/命中/文本层正文序列**；渲染器从 `items` 通道画它）。
-- 新入口 `layout_with_furniture(tree, font, setup, &FurnitureOpts { doc_title: Option<&str>, enabled: bool })`
-  （可微调签名）返回 `(LayoutResult, Vec<LayoutDiagnostic>)`；**默认 `layout()` 不产 Furniture**（零行为变化，
-  样张三形态 sha 不变）。
+- `layout_with_options` 通过 `LayoutOptions.furniture` 接收 `FurnitureOpts { doc_title, enabled }`。
+  直接调用 `layout()` 时不产 Furniture。
+- D5：`matia build` 默认开启页眉页脚，书名取容器 manifest 的 `title`。`--no-headers` 关闭，
+  `--headers` 兼容旧命令，可显式开启。两个开关都传时以最后一个为准。
+- 桌面 v1 在 `ui.conf` 缺少 `headers` 行时默认开启，兼容旧文件中的 `headers=1`。
+  只有显式关闭才写 `headers=0`。画布与 PDF 导出共用该配置。
+- `matia typeset` 使用纯文本讲义和演示稿入口，沿用原有输出契约。
 - 页眉/页脚**不占版心高**（在页边距里），不影响正文分页/孤寡行/浮动体；只影响渲染与文本抽取的
   "页眉页脚序列"（导出文本层可选择不含 furniture——v1 不并入正文文本层，单独在渲染层画）。
 - 渲染：PDF 在页内容流画文字（既有 Type0/Type3 字形路径，坐标经 `to_pdf_space`）；SVG `<text>`
@@ -45,7 +49,8 @@
   - `test_furniture_does_not_change_pagination`：同一文档开/关页眉页脚 → 页数、每页 blocks/items(Rule/Image)
     与正文几何逐字段相同（只有 Furniture 新增）。
   - 负控制：无标题文档（doc_title=None）→ 偶数页不印页眉，不 panic。
-- 无页眉页脚入口的默认 `layout()` 样张三形态 sha 不变（`175883f9…`/`2157bec7…`/`9965415a…`）。
+- `matia build --no-headers` 的产物与旧生产入口对照，PDF 逐字节相同且无 9pt 页眉页脚字形。
+  默认态与显式开启的产物一致，开关前后页数、正文块数和正文字形数相同。
 - `tools/api-surface.txt` 登记新增 pub（R8 也扫 `pub(crate)`）。
 
 ## 4. 明确不做（v1）

@@ -507,8 +507,7 @@ impl MatiaApp {
         let draft_ui = DraftUi::from_setup(engine.draft());
         // 配置在创建时读一次；拿不到路径（无 HOME）就只用默认值，不报错。
         let ui_config = conf_path.as_deref().map(UiConfig::load).unwrap_or_default();
-        // V-2：`ui.conf` 的 `headers=1` → 打开文档后立刻按页眉页脚入口重排
-        // （默认 `0`：不调、不重排，结果与时序与改前相同）。
+        // D5：打开文档后按工作区配置启用页眉页脚，`headers=0` 时跳过重排。
         // 失败不阻断打开：保留无页眉页脚的版面，错误并进状态栏。
         let mut engine = engine;
         let headers_error = if ui_config.headers {
@@ -1731,8 +1730,7 @@ impl MatiaApp {
                 }
             }
         };
-        // V-2：页眉页脚开着时在状态栏标出来（`ui.conf` 的 `headers=1` 生效的可见证据）。
-        // 默认关 → 这段是空串，R5 文本与改前逐字节相同（冒烟断言的对象不变）。
+        // 状态栏标出已启用的页眉页脚。
         let furniture = if self.engine.headers() {
             " · 页眉页脚"
         } else {
@@ -1782,7 +1780,7 @@ impl MatiaApp {
         let headers = self.ui_config.headers;
         match crate::open_document(path, Some(&font)) {
             Ok(mut engine) => {
-                // V-2：新文档沿用当前工作区的页眉页脚开关（默认 0 = 不重排）。
+                // 新文档沿用当前工作区的页眉页脚开关。
                 let headers_error = if headers {
                     engine.set_headers(true).err()
                 } else {
@@ -6136,8 +6134,7 @@ when = "export.format == \"html\""
         Some((doc, font))
     }
 
-    /// 注入 `ui.conf` 的 `headers` 开关：1 → 引擎用 `layout_with_furniture`、GUI 光栅页眉带
-    /// 有墨；缺行/0 → 引擎与改前逐字段相同（R5 文本也不多"页眉页脚"）。
+    /// 缺 `headers` 行时默认产出 Furniture，GUI 光栅页眉带有墨；`headers=0` 恢复旧结果。
     #[test]
     fn test_ui_conf_headers_switch_drives_engine_and_raster() {
         let Some((doc, font)) = sample_paths() else {
@@ -6148,9 +6145,9 @@ when = "export.format == \"html\""
         let plugins = dir.join("plugins");
         std::fs::create_dir_all(&plugins).expect("建插件目录");
         let conf_on = dir.join("on.conf");
-        std::fs::write(&conf_on, "theme=light\nheaders=1\n").expect("写 ui.conf");
+        std::fs::write(&conf_on, "theme=light\n").expect("写 ui.conf");
         let conf_off = dir.join("off.conf");
-        std::fs::write(&conf_off, "theme=light\n").expect("写 ui.conf");
+        std::fs::write(&conf_off, "theme=light\nheaders=0\n").expect("写 ui.conf");
 
         let engine = crate::open_document(&doc.to_string_lossy(), Some(&font.to_string_lossy()))
             .expect("样张必须能打开");
@@ -6162,8 +6159,8 @@ when = "export.format == \"html\""
             Some(&plugins),
             Some(conf_on),
         );
-        // ① `ui.conf` 的 headers=1 必须落到引擎：开关打开、R5 文本标出、items 有 Furniture。
-        assert!(app.engine().headers(), "headers=1 必须驱动引擎开关");
+        // ① 缺 headers 行时引擎开关打开，R5 文本标出，items 有 Furniture。
+        assert!(app.engine().headers(), "缺 headers 行必须开启引擎开关");
         assert!(
             app.status_text().contains("页眉页脚"),
             "R5 文本必须标出页眉页脚已开：{}",
@@ -6178,7 +6175,7 @@ when = "export.format == \"html\""
             .count();
         assert!(
             furniture > 0,
-            "headers=1 必须产 Furniture（GUI 才有页眉页脚可画）"
+            "默认开启必须产 Furniture（GUI 才有页眉页脚可画）"
         );
         // ② 页数/正文档流不变（页眉页脚不占版心高）。
         assert_eq!(
@@ -6219,10 +6216,10 @@ when = "export.format == \"html\""
         );
         assert!(
             band_ink(&with_ink, rows) > 0,
-            "headers=1 时 GUI 光栅器必须画出页眉字形"
+            "默认开启时 GUI 光栅器必须画出页眉字形"
         );
 
-        // ④ 缺 headers 行 → 按 0：开关关、items 为空、R5 文本与改前一致。
+        // ④ `headers=0` → 开关关、items 为空、R5 文本与改前一致。
         let off_engine =
             crate::open_document(&doc.to_string_lossy(), Some(&font.to_string_lossy()))
                 .expect("样张必须能打开");
@@ -6232,7 +6229,7 @@ when = "export.format == \"html\""
             Some(&plugins),
             Some(conf_off),
         );
-        assert!(!off_app.engine().headers(), "缺 headers 行必须按 0");
+        assert!(!off_app.engine().headers(), "headers=0 必须关闭引擎开关");
         assert!(
             off_app
                 .engine()
@@ -6356,7 +6353,7 @@ when = "export.format == \"html\""
         let plugins = dir.join("plugins");
         std::fs::create_dir_all(&plugins).expect("建插件目录");
         let conf = dir.join("ui.conf");
-        std::fs::write(&conf, "theme=light\n").expect("写 ui.conf");
+        std::fs::write(&conf, "theme=light\nheaders=0\n").expect("写 ui.conf");
         let path = write_test_container(&dir, "book.mta", canonical, title, resources);
         let engine = crate::open_document(&path.to_string_lossy(), Some(&font.to_string_lossy()))
             .expect("测试容器必须能打开");
@@ -6375,7 +6372,7 @@ when = "export.format == \"html\""
     }
 
     /// R-48：V-6 不支持节点（`Formula`）→ 状态栏摘要**点类型 + 数量 + MT-2005**；
-    /// 诊断详情窗口（只读列表）同源可见；缓存默认路径（无资源/无 headers）也覆盖。
+    /// 诊断详情窗口（只读列表）同源可见，覆盖无资源且关闭页眉页脚的缓存路径。
     #[test]
     fn test_unsupported_node_diagnostic_shown_in_status() {
         let canonical = "format_version\t3\n\
@@ -6554,7 +6551,7 @@ when = "export.format == \"html\""
         );
     }
 
-    /// R-48：**缓存默认路径**（无资源/无 headers → `LayoutCache` 增量）编辑后
+    /// R-48：缓存路径（无资源且关闭页眉页脚 → `LayoutCache` 增量）编辑后
     /// "最近一次诊断"不丢——MT-2005 在重排前后都在状态栏与详情里。
     #[test]
     fn test_cached_document_diagnostics_survive_relayout() {
@@ -6576,7 +6573,7 @@ when = "export.format == \"html\""
             before_summary.contains("MT-2005"),
             "打开时的摘要必须含 MT-2005：{before_summary}"
         );
-        // 编辑一个字：默认缓存路径 → 增量重排；诊断必须原样保留（不是"重排后清空"）。
+        // 编辑一个字触发缓存增量重排，诊断必须原样保留。
         focus_and_type_one_char(&mut app, &ctx, &mut painter);
         assert!(
             app.is_dirty(),

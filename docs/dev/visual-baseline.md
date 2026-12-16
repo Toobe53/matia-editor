@@ -259,6 +259,18 @@ HTML `9965415ad7b9…` / 4 259 248 B；**字形数 4 843 → 4 844**（标题多
 页数 3 不变。`bench/a10-minimal` 同步 1 568 → 1 573 字形；`raster_rule` 的像素指纹按新行为重采一次
 （判据未放宽）。**这是 D-21 批准的明确基线变更**，不是回归。
 
+**H-18 / D5（生产导出默认开启页眉页脚）**：对 `bench/a10-minimal/book.mta` 以思源宋体、
+10.5pt 正文运行 `matia build --format pdf,svg,html`，并加 `--no-headers` 复验关闭态。
+两次均为 2 页、18 块、1 573 个正文字形。
+
+| 产物 | `--no-headers` SHA-256 | 默认开启 SHA-256 | 字节数（关 → 开） |
+|---|---|---|---|
+| PDF | `150bdab43f53f5e60e8996cfe74265e0e6c68d0ad2cdf87e4c4bc66de4d6ee37` | `abe79e2c1b4cf90e5ba0f92bc7c2ae764acf4e53156d8df7dc5a1e7b9e10380f` | 107 027 → 158 194 |
+| SVG | `0b3d667735d91576411b3fe70edc15d03998ec4b24f7d673d38a891210c79540` | `7195519834e23dcda2cd07e35af78586b44c5c059501ac1fcdc17d87b22cc09b` | 1 756 628 → 1 797 327 |
+| HTML | `c787795c5277fde454e93780787c77bb92cb07a4e0afdb9ef3d5100f4016ff62` | `e42fdec870b225e9eab069410a490fc4db99a6e14ca5ebede0413efb07d1a193` | 1 758 063 → 1 798 762 |
+
+前表记录 `matia typeset` 的纯文本样张，该入口沿用原有输出契约。
+
 ### 9.3 像素判据实测（`tools/pixel-diff.py`，`pdftoppm -gray -r 100`，旧 PDF vs 新 PDF）
 
 | 页 | 几何判据（墨迹包围盒端点差 ≤1px） | 视觉判据（σ=3 模糊后 `Δ>32` 占比 ≤0.05%） | 模糊后最大 Δ |

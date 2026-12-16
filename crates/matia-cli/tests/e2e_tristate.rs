@@ -18,7 +18,9 @@ use std::process::{Command, Output};
 use matia_core::doc::resources::decode_resources;
 use matia_core::doc::Tree;
 use matia_core::geom::Length;
-use matia_core::layout::{layout_with_options, LayoutOptions, LayoutResult, PageSetup};
+use matia_core::layout::{
+    layout_with_options, FurnitureOpts, LayoutOptions, LayoutResult, PageSetup,
+};
 use matia_core::render::registry::{Capabilities, ExportOpts, ExporterId, Registry};
 use skrifa::FontRef;
 
@@ -185,7 +187,10 @@ fn expected(canonical: &[u8], container_bytes: &[u8], stem: &str) -> (LayoutResu
     setup.body_size = Length::from_milli((10.5_f64 * 1000.0) as i32);
     let options = LayoutOptions {
         resources: Some(&resources),
-        furniture: None,
+        furniture: Some(FurnitureOpts {
+            doc_title: Some(DOC_TITLE),
+            enabled: true,
+        }),
     };
     let (layout, diagnostics) =
         layout_with_options(&tree, &font, &setup, &options).expect("期望排版必须成功");

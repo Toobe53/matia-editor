@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-Proprietary
 // Copyright 2026 The Matia Authors. All rights reserved.
-//! **V-2 页眉页脚的生产接线 e2e**：真实 `.mta` → `matia build [--headers]` → PDF。
+//! **V-2 页眉页脚的生产接线 e2e**：真实 `.mta` → `matia build [--no-headers | --headers]` → PDF。
 //!
 //! 为什么必须是 e2e（而不是 core 单测）：core 的 `layout_with_furniture` 已有
 //! `tests/headers_footers.rs` 钉排版几何与四端渲染；这里钉的是**生产接线**——
 //! CLI 有没有解析 `--headers`、有没有从 manifest 取书名、有没有把页面交给
-//! `layout_with_furniture`、以及**不带 flag 时是否逐字节不变**。
+//! `layout_with_furniture`，以及 `--no-headers` 是否恢复旧入口的导出字节。
 //! 反例：漏接入口时 PDF 仍能正常导出（只是没有页眉页脚），core 测试全绿。
 //!
 //! 判据全部是**内容等式**（不依赖 `pdftotext`；页眉页脚按规格是字形轮廓、不进文本层）：
@@ -13,7 +13,7 @@
 //! 1. 页眉页脚在 PDF 里 = 9pt 字形轮廓（`0.009000 0 0 0.009000` 这个 `cm` 缩放）。
 //!    独立复算 `layout_with_furniture` 的 Furniture 字形数，与 PDF 里的 `cm` 条数**相等**；
 //! 2. 页数/块数/字形数与 CLI stdout 统计行逐项相等（CLI 结果 == core 复算）；
-//! 3. 不带 `--headers`：PDF 与"旧生产入口"（`layout_with_resources` + `Registry::export`）
+//! 3. `--no-headers`：PDF 与"旧生产入口"（`layout_with_resources` + `Registry::export`）
 //!    **逐字节相同**，且 PDF 里 9pt 字形条数为 0（没有混进页眉页脚）；
 //! 4. 非法 UTF-8 canonical：`build` / `verify` 都必须非零退出 + stderr 含 MT-1002
 //!    （R-38：严格字节入口，不做有损替换），且不写出 PDF。
@@ -172,19 +172,15 @@ fn write_file(dir: &TempDir, name: &str, bytes: &[u8]) -> PathBuf {
 // ───────────────────────────────────────────────────────── 跑 CLI + 独立复算
 
 /// 用 CLI 二进制跑 `matia build`（与用户敲的命令同一入口）。
-fn run_build(mta: &Path, pdf: &Path, headers: bool) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_matia-cli"));
-    command
+fn run_build(mta: &Path, pdf: &Path, extra: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_matia-cli"))
         .arg("build")
         .arg(mta)
         .arg("-o")
         .arg(pdf)
         .arg("--font")
-        .arg(asset(FONT_REL));
-    if headers {
-        command.arg("--headers");
-    }
-    command
+        .arg(asset(FONT_REL))
+        .args(extra)
         .output()
         .expect("CLI 二进制必须能启动（cargo test 会构建它）")
 }
@@ -219,7 +215,7 @@ fn parse(canonical: &[u8]) -> Tree {
     Tree::from_canonical_bytes(canonical).expect("夹具 canonical 必须合法")
 }
 
-/// 独立复算：默认入口（`layout_with_resources`，无资源 = 旧 `layout()` 结果）。
+/// 独立复算：关闭页眉页脚的入口（`layout_with_resources`）。
 fn expected_plain(tree: &Tree, container_bytes: &[u8]) -> LayoutResult {
     let font_data = font_bytes();
     let font = FontRef::new(&font_data).expect("字体解析");
@@ -324,7 +320,7 @@ fn test_build_with_headers_renders_furniture_in_pdf() {
     let mta = write_file(&dir, "book.mta", &mta_bytes);
     let pdf_path = dir.path().join("book.pdf");
 
-    let output = run_build(&mta, &pdf_path, true);
+    let output = run_build(&mta, &pdf_path, &["--headers"]);
     let stdout = stdout_str(&output);
     let stderr = stderr_str(&output);
     assert!(
@@ -381,7 +377,31 @@ fn test_build_with_headers_renders_furniture_in_pdf() {
     );
 }
 
-/// 不带 `--headers`：PDF 与**旧生产入口**逐字节相同（零行为变化），且不含页眉页脚字形；
+/// D5：默认导出与兼容开关 `--headers` 的 PDF 逐字节相等，并输出复算所得的页眉页脚字形。
+#[test]
+fn test_build_renders_headers_by_default() {
+    let dir = TempDir::new("headers-default");
+    let canonical = canonical_2pages();
+    let mta = write_file(&dir, "book.mta", &container(&canonical, Some(DOC_TITLE)));
+    let pdf_path = dir.path().join("book.pdf");
+    let output = run_build(&mta, &pdf_path, &[]);
+    assert!(output.status.success(), "{}", stderr_str(&output));
+    let default_pdf = std::fs::read(&pdf_path).expect("默认 build 必须写出 PDF");
+    let (expected, _) = expected_furniture(&parse(&canonical), Some(DOC_TITLE));
+    let glyphs = furniture_glyph_count(&expected);
+    assert_ne!(glyphs, 0, "夹具必须产 Furniture 字形");
+    assert_eq!(count_bytes(&default_pdf, FURNITURE_GLYPH_MARKER), glyphs);
+
+    let explicit = run_build(&mta, &pdf_path, &["--no-headers", "--headers"]);
+    assert!(explicit.status.success(), "{}", stderr_str(&explicit));
+    assert_eq!(
+        std::fs::read(&pdf_path).expect("显式开启必须写出 PDF"),
+        default_pdf,
+        "--headers 必须能重新显式开启，并与默认导出逐字节相同"
+    );
+}
+
+/// `--no-headers`：PDF 与**旧生产入口**逐字节相同，且不含页眉页脚字形；
 /// 页数不变（页眉页脚不占版心高）。
 #[test]
 fn test_build_without_headers_is_byte_identical_to_old_entry() {
@@ -394,13 +414,13 @@ fn test_build_without_headers_is_byte_identical_to_old_entry() {
     std::fs::create_dir_all(pdf_plain.parent().expect("父目录")).expect("建输出目录");
     std::fs::create_dir_all(pdf_headers.parent().expect("父目录")).expect("建输出目录");
 
-    let plain = run_build(&mta, &pdf_plain, false);
+    let plain = run_build(&mta, &pdf_plain, &["--no-headers"]);
     assert!(
         plain.status.success(),
-        "不带 --headers 的 build 必须成功：\n{}",
+        "build --no-headers 必须成功：\n{}",
         stderr_str(&plain)
     );
-    let headers = run_build(&mta, &pdf_headers, true);
+    let headers = run_build(&mta, &pdf_headers, &[]);
     assert!(headers.status.success(), "{}", stderr_str(&headers));
 
     let bytes = std::fs::read(&pdf_plain).expect("读 PDF");
@@ -409,7 +429,7 @@ fn test_build_without_headers_is_byte_identical_to_old_entry() {
     assert_eq!(
         bytes,
         control,
-        "不带 --headers 的 PDF 必须与旧生产入口（layout_with_resources + Registry::export）\
+        "--no-headers 的 PDF 必须与旧生产入口（layout_with_resources + Registry::export）\
          逐字节相同：{} vs {} 字节",
         bytes.len(),
         control.len()
@@ -417,7 +437,7 @@ fn test_build_without_headers_is_byte_identical_to_old_entry() {
     assert_eq!(
         count_bytes(&bytes, FURNITURE_GLYPH_MARKER),
         0,
-        "不带 --headers 时 PDF 不得出现 9pt 页眉页脚字形"
+        "--no-headers 时 PDF 不得出现 9pt 页眉页脚字形"
     );
 
     // 页数不变：页眉页脚不占版心高（core 不变量在生产入口上复验）。
@@ -425,14 +445,14 @@ fn test_build_without_headers_is_byte_identical_to_old_entry() {
     assert_eq!(
         pdf_page_count(&bytes),
         pdf_page_count(&with_headers),
-        "开/关 --headers 的 PDF 页数必须相同"
+        "默认开启和 --no-headers 的 PDF 页数必须相同"
     );
     // 统计行（页/块/字形）也必须相同：页眉页脚只加 Page.items，不动正文/分页。
     let plain_stats = stats_counts(&stdout_str(&plain));
     let headers_stats = stats_counts(&stdout_str(&headers));
     assert_eq!(
         plain_stats, headers_stats,
-        "开/关 --headers 的 页/块/字形 统计必须相同"
+        "默认开启和 --no-headers 的页/块/字形统计必须相同"
     );
 }
 
@@ -461,7 +481,7 @@ fn test_build_with_headers_without_manifest_title_omits_even_header() {
     let mta = write_file(&dir, "book.mta", &mta_bytes);
     let pdf_path = dir.path().join("book.pdf");
 
-    let output = run_build(&mta, &pdf_path, true);
+    let output = run_build(&mta, &pdf_path, &["--headers"]);
     assert!(
         output.status.success(),
         "无 title 的文档 --headers 仍须成功：\n{}",
@@ -496,7 +516,7 @@ fn test_invalid_utf8_canonical_is_rejected_with_mt1002() {
     let mta = write_file(&dir, "book.mta", &mta_bytes);
     let pdf_path = dir.path().join("book.pdf");
 
-    let build = run_build(&mta, &pdf_path, false);
+    let build = run_build(&mta, &pdf_path, &[]);
     let stderr = stderr_str(&build);
     assert!(
         !build.status.success(),

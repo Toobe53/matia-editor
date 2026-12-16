@@ -111,7 +111,7 @@ lipo -archs out/Matia.app/Contents/Resources/matia-desktop-bin                # 
 | # | 步骤 | 预期 | 记录（PASS/FAIL/BLOCK + 证据） |
 |---|---|---|---|
 | 1 | 右键 `out/Matia.app` → 打开（或 `open out/Matia.app`） | 窗口出现；标题为「A-10 验收样张（只用段落与标题，故意不使用任何未支持特性） - Matia」；状态栏含「第 1/2 页」「字形 1573」「正文 10.5 pt」「预算内」 | |
-| 2 | 观察画布 | A4 白纸、标题+两段正文，无豆腐块（字体已从 `Resources/assets/fonts/` 读到）；无错误弹窗 | |
+| 2 | 使用缺少 `headers` 行的 `ui.conf`，观察画布 | A4 白纸、标题、两段正文、页眉及页脚页码。无豆腐块或错误弹窗。状态栏显示「页眉页脚」 | |
 | 3 | 菜单栏「文件 → 打开」或活动栏「打开」按钮 | 弹出「打开 .mta」对话框；输入框提示「路径（相对仓根或绝对路径）」（`.app` 里“仓根”= §0.2 的工作目录，**建议直接贴绝对路径**） | |
 | 4 | 先 `cp bench/a10-minimal/book.mta /tmp/matia-accept/book.mta`，在对话框输入 `/tmp/matia-accept/book.mta` → 打开 | 状态栏提示「已打开 /tmp/…/book.mta」；页码回到 1；标题更新为该文档 title | |
 | 5 | 输入一个不存在的路径 → 打开 | 状态栏给出 `MT-…` 错误（读不到文档），**旧文档仍在、应用不崩溃** | |
@@ -167,9 +167,10 @@ lipo -archs out/Matia.app/Contents/Resources/matia-desktop-bin                # 
 |---|---|---|---|
 | 1 | 点活动栏「导出」或菜单「文件 → 导出 PDF」 | 状态栏「已导出 "out/i1/<文档名>.pdf"（N 字节）」 | |
 | 2 | 到工作目录找文件：`~/Library/Application Support/Matia/run/out/i1/book.pdf` | 文件存在、大小非 0（页数应等于打开时页数，样张 = 2） | |
-| 3 | 用「预览」打开 PDF | 版面与窗口一致；中文字形正常（思源宋体子集嵌入）；文字**可选中/可搜索**（文本层 100%） | |
+| 3 | 用「预览」打开 PDF | 版面与窗口一致，含页眉和页脚页码。中文字形正常，正文可选中和搜索 | |
 | 4 | 终端等价验证（可跳过窗口） | `out/Matia.app/Contents/MacOS/matia-desktop --smoke-test --export /tmp/matia-accept/export.pdf` → 输出 `export : … 页数 = 2（期望 2）` + `SMOKE PASS` | |
 | 5 | 导出到不可写目录（如 `/System/x.pdf`） | 状态栏给 `MT-…` 写盘错误；应用不崩溃、当前文档不丢 | |
+| 6 | 在 `~/.config/matia/ui.conf` 写入 `headers=0`，重启应用并再次导出 | 画布和 PDF 均关闭页眉页脚，页数及正文不变，状态栏省略「页眉页脚」。完成后可删除该行恢复默认配置 | |
 
 ### A7 打印预览（**明确不支持**）
 
@@ -288,7 +289,6 @@ menus = "ui/menus.json"
 | app 图标 | **已做占位图**：脚本生成 `Contents/Resources/AppIcon.icns` + `CFBundleIconFile=AppIcon`；工具缺失时优雅跳过 | §0.5；`scripts/build-macos-app.sh` 的组装输出 |
 | 通用二进制（universal） | **可选、默认不做**：默认本机单架构；`--universal` 构建 arm64+x86_64 并用 lipo 合并，失败明确降级为 arm64（不静默） | §0.5；构建脚本输出 |
 | 代码签名 / 公证 | 未做：v0 本机包，首次 Finder 右键 → 打开（Gatekeeper 拦一次，属预期） | `scripts/build-macos-app.sh` 的非目标说明 |
-| 页眉页脚默认开启 | 默认关（`ui.conf` 的 `headers=1` 才开） | `docs/dev/desktop-shell.md`；`ui_theme.rs` |
 | 230 条内置命令 | 只有 `file.open` / `file.save` / `file.save_as` / `file.export.pdf` 真正实现，其余是禁用占位（点击提示「未实现（占位命令）」） | `crates/matia-presenter/src/commands.rs` 的 `GROUPS`/`COMMAND_COUNT` |
 | 状态栏引擎摘要「页码 x/y」 | 已修复（R-57①，`5adcd1b`）：与「第 x/y 页」同帧更新、越界夹取、空文档 1/0；测试 `test_status_text_page_follows_navigation` / `test_status_text_updates_after_page_navigation` | `engine.rs::status_text(page)` |
 
