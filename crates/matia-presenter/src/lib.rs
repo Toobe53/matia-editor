@@ -9,6 +9,7 @@
 #![deny(missing_docs)]
 
 pub mod commands;
+pub mod commands_exec;
 pub mod plugin_api;
 pub mod plugin_cmds;
 pub mod plugin_desc;

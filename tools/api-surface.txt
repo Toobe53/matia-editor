@@ -15,8 +15,8 @@
 # 注意：从本表消失（降级 pub(crate)/删除）不算红，只打提示——因为 §32 R1 的收窄
 #       工作（docs/dev/api-narrowing-plan.md S2–S8）正在把 pub fn 一批批降级。
 #
-# 条目数：699（其中契约 53，非契约 646）
-# 按 crate：matia-abi 60 / matia-cli 3 / matia-core 312 / matia-desktop 135 / matia-ffi 14 / matia-graphics 45 / matia-i18n 2 / matia-plugin 47 / matia-presenter 81
+# 条目数：719（其中契约 54，非契约 665）
+# 按 crate：matia-abi 60 / matia-cli 3 / matia-core 312 / matia-desktop 135 / matia-ffi 14 / matia-graphics 45 / matia-i18n 2 / matia-plugin 47 / matia-presenter 101
 matia-cli/pdfwrite.rs	one_page_pdf	非契约
 matia-cli/pdfwrite.rs	sanitize_ascii	非契约
 matia-cli/zipread.rs	read_entry	非契约
@@ -574,6 +574,26 @@ matia-plugin/store.rs	list	非契约
 matia-plugin/store.rs	new	非契约
 matia-plugin/store.rs	remove	非契约
 matia-presenter/commands.rs	registry	非契约
+matia-presenter/commands_exec.rs	cursor	非契约
+matia-presenter/commands_exec.rs	cursor_left	非契约
+matia-presenter/commands_exec.rs	cursor_right	非契约
+matia-presenter/commands_exec.rs	execute	非契约
+matia-presenter/commands_exec.rs	insert	非契约
+matia-presenter/commands_exec.rs	new	非契约
+matia-presenter/commands_exec.rs	page	非契约
+matia-presenter/commands_exec.rs	page_count	非契约
+matia-presenter/commands_exec.rs	page_down	非契约
+matia-presenter/commands_exec.rs	page_up	非契约
+matia-presenter/commands_exec.rs	redo	非契约
+matia-presenter/commands_exec.rs	redo_depth	非契约
+matia-presenter/commands_exec.rs	select_all	非契约
+matia-presenter/commands_exec.rs	selection	非契约
+matia-presenter/commands_exec.rs	text	非契约
+matia-presenter/commands_exec.rs	undo	非契约
+matia-presenter/commands_exec.rs	undo_depth	契约
+matia-presenter/commands_exec.rs	with_document	非契约
+matia-presenter/commands_exec.rs	zoom_in	非契约
+matia-presenter/commands_exec.rs	zoom_percent	非契约
 matia-presenter/plugin_api.rs	all	非契约
 matia-presenter/plugin_api.rs	all	非契约
 matia-presenter/plugin_api.rs	api	非契约

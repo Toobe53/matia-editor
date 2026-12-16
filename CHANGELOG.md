@@ -5,6 +5,12 @@
 ## [Unreleased]
 
 ### Added
+- **H-4 命令执行框架（2026-12-16）**：`matia-presenter` 新增 `commands_exec` 模块——统一
+  `CommandOutcome`（`Done`/`Unimplemented`/`Unknown`）与 `execute(cmd_id, &mut EditorState)`；
+  `edit.cmd00..06`（撤销/重做/光标左右/上下页/全选）与 `view.cmd00`（放大）8 条接真实 handler，
+  其余 222 条保持 `Unimplemented` 占位语义；`COMMAND_COUNT == 230` 与 registry 顺序不变；
+  `tools/api-surface.txt` 登记新增 20 个 pub fn（同时修正生成器漏记重复函数名的问题，见下）。
+
 - **K0-a 内核五域门面（2026-12-15，`85fdff2`）**：新建 `crates/matia-kernel`——layout 域转发 +
   graphics/image/anim/plugin 四域占位；`matia-cli` 后续统一经此门面访问内核。
 - **MIG-0-a ABI v3 函数清单（2026-12-15，`725ac86`）**：`docs/dev/abi-functions.txt` 冻结 **60** 个
