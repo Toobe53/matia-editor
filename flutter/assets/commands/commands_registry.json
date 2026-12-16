@@ -1,0 +1,1215 @@
+{
+ "schema": "matia.command-registry/1",
+ "source": "crates/matia-presenter/src/commands.rs::registry()",
+ "count": 230,
+ "groups": [
+  {
+   "id": "file",
+   "count": 18
+  },
+  {
+   "id": "edit",
+   "count": 16
+  },
+  {
+   "id": "text",
+   "count": 18
+  },
+  {
+   "id": "para",
+   "count": 18
+  },
+  {
+   "id": "insert",
+   "count": 26
+  },
+  {
+   "id": "table",
+   "count": 24
+  },
+  {
+   "id": "exercise",
+   "count": 22
+  },
+  {
+   "id": "graphics",
+   "count": 26
+  },
+  {
+   "id": "style",
+   "count": 14
+  },
+  {
+   "id": "view",
+   "count": 14
+  },
+  {
+   "id": "window",
+   "count": 8
+  },
+  {
+   "id": "ai",
+   "count": 6
+  },
+  {
+   "id": "version",
+   "count": 8
+  },
+  {
+   "id": "help",
+   "count": 12
+  }
+ ],
+ "commands": [
+  {
+   "id": "file.cmd00",
+   "title_key": "file.cmd00.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd01",
+   "title_key": "file.cmd01.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd02",
+   "title_key": "file.cmd02.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd03",
+   "title_key": "file.cmd03.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd04",
+   "title_key": "file.cmd04.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd05",
+   "title_key": "file.cmd05.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd06",
+   "title_key": "file.cmd06.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd07",
+   "title_key": "file.cmd07.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd08",
+   "title_key": "file.cmd08.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd09",
+   "title_key": "file.cmd09.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd10",
+   "title_key": "file.cmd10.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd11",
+   "title_key": "file.cmd11.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd12",
+   "title_key": "file.cmd12.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd13",
+   "title_key": "file.cmd13.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd14",
+   "title_key": "file.cmd14.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd15",
+   "title_key": "file.cmd15.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd16",
+   "title_key": "file.cmd16.title",
+   "group": "file"
+  },
+  {
+   "id": "file.cmd17",
+   "title_key": "file.cmd17.title",
+   "group": "file"
+  },
+  {
+   "id": "edit.cmd00",
+   "title_key": "edit.cmd00.title",
+   "group": "edit"
+  },
+  {
+   "id": "edit.cmd01",
+   "title_key": "edit.cmd01.title",
+   "group": "edit"
+  },
+  {
+   "id": "edit.cmd02",
+   "title_key": "edit.cmd02.title",
+   "group": "edit"
+  },
+  {
+   "id": "edit.cmd03",
+   "title_key": "edit.cmd03.title",
+   "group": "edit"
+  },
+  {
+   "id": "edit.cmd04",
+   "title_key": "edit.cmd04.title",
+   "group": "edit"
+  },
+  {
+   "id": "edit.cmd05",
+   "title_key": "edit.cmd05.title",
+   "group": "edit"
+  },
+  {
+   "id": "edit.cmd06",
+   "title_key": "edit.cmd06.title",
+   "group": "edit"
+  },
+  {
+   "id": "edit.cmd07",
+   "title_key": "edit.cmd07.title",
+   "group": "edit"
+  },
+  {
+   "id": "edit.cmd08",
+   "title_key": "edit.cmd08.title",
+   "group": "edit"
+  },
+  {
+   "id": "edit.cmd09",
+   "title_key": "edit.cmd09.title",
+   "group": "edit"
+  },
+  {
+   "id": "edit.cmd10",
+   "title_key": "edit.cmd10.title",
+   "group": "edit"
+  },
+  {
+   "id": "edit.cmd11",
+   "title_key": "edit.cmd11.title",
+   "group": "edit"
+  },
+  {
+   "id": "edit.cmd12",
+   "title_key": "edit.cmd12.title",
+   "group": "edit"
+  },
+  {
+   "id": "edit.cmd13",
+   "title_key": "edit.cmd13.title",
+   "group": "edit"
+  },
+  {
+   "id": "edit.cmd14",
+   "title_key": "edit.cmd14.title",
+   "group": "edit"
+  },
+  {
+   "id": "edit.cmd15",
+   "title_key": "edit.cmd15.title",
+   "group": "edit"
+  },
+  {
+   "id": "text.cmd00",
+   "title_key": "text.cmd00.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd01",
+   "title_key": "text.cmd01.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd02",
+   "title_key": "text.cmd02.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd03",
+   "title_key": "text.cmd03.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd04",
+   "title_key": "text.cmd04.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd05",
+   "title_key": "text.cmd05.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd06",
+   "title_key": "text.cmd06.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd07",
+   "title_key": "text.cmd07.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd08",
+   "title_key": "text.cmd08.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd09",
+   "title_key": "text.cmd09.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd10",
+   "title_key": "text.cmd10.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd11",
+   "title_key": "text.cmd11.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd12",
+   "title_key": "text.cmd12.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd13",
+   "title_key": "text.cmd13.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd14",
+   "title_key": "text.cmd14.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd15",
+   "title_key": "text.cmd15.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd16",
+   "title_key": "text.cmd16.title",
+   "group": "text"
+  },
+  {
+   "id": "text.cmd17",
+   "title_key": "text.cmd17.title",
+   "group": "text"
+  },
+  {
+   "id": "para.cmd00",
+   "title_key": "para.cmd00.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd01",
+   "title_key": "para.cmd01.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd02",
+   "title_key": "para.cmd02.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd03",
+   "title_key": "para.cmd03.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd04",
+   "title_key": "para.cmd04.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd05",
+   "title_key": "para.cmd05.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd06",
+   "title_key": "para.cmd06.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd07",
+   "title_key": "para.cmd07.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd08",
+   "title_key": "para.cmd08.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd09",
+   "title_key": "para.cmd09.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd10",
+   "title_key": "para.cmd10.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd11",
+   "title_key": "para.cmd11.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd12",
+   "title_key": "para.cmd12.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd13",
+   "title_key": "para.cmd13.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd14",
+   "title_key": "para.cmd14.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd15",
+   "title_key": "para.cmd15.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd16",
+   "title_key": "para.cmd16.title",
+   "group": "para"
+  },
+  {
+   "id": "para.cmd17",
+   "title_key": "para.cmd17.title",
+   "group": "para"
+  },
+  {
+   "id": "insert.cmd00",
+   "title_key": "insert.cmd00.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd01",
+   "title_key": "insert.cmd01.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd02",
+   "title_key": "insert.cmd02.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd03",
+   "title_key": "insert.cmd03.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd04",
+   "title_key": "insert.cmd04.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd05",
+   "title_key": "insert.cmd05.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd06",
+   "title_key": "insert.cmd06.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd07",
+   "title_key": "insert.cmd07.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd08",
+   "title_key": "insert.cmd08.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd09",
+   "title_key": "insert.cmd09.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd10",
+   "title_key": "insert.cmd10.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd11",
+   "title_key": "insert.cmd11.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd12",
+   "title_key": "insert.cmd12.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd13",
+   "title_key": "insert.cmd13.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd14",
+   "title_key": "insert.cmd14.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd15",
+   "title_key": "insert.cmd15.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd16",
+   "title_key": "insert.cmd16.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd17",
+   "title_key": "insert.cmd17.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd18",
+   "title_key": "insert.cmd18.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd19",
+   "title_key": "insert.cmd19.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd20",
+   "title_key": "insert.cmd20.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd21",
+   "title_key": "insert.cmd21.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd22",
+   "title_key": "insert.cmd22.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd23",
+   "title_key": "insert.cmd23.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd24",
+   "title_key": "insert.cmd24.title",
+   "group": "insert"
+  },
+  {
+   "id": "insert.cmd25",
+   "title_key": "insert.cmd25.title",
+   "group": "insert"
+  },
+  {
+   "id": "table.cmd00",
+   "title_key": "table.cmd00.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd01",
+   "title_key": "table.cmd01.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd02",
+   "title_key": "table.cmd02.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd03",
+   "title_key": "table.cmd03.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd04",
+   "title_key": "table.cmd04.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd05",
+   "title_key": "table.cmd05.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd06",
+   "title_key": "table.cmd06.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd07",
+   "title_key": "table.cmd07.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd08",
+   "title_key": "table.cmd08.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd09",
+   "title_key": "table.cmd09.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd10",
+   "title_key": "table.cmd10.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd11",
+   "title_key": "table.cmd11.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd12",
+   "title_key": "table.cmd12.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd13",
+   "title_key": "table.cmd13.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd14",
+   "title_key": "table.cmd14.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd15",
+   "title_key": "table.cmd15.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd16",
+   "title_key": "table.cmd16.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd17",
+   "title_key": "table.cmd17.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd18",
+   "title_key": "table.cmd18.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd19",
+   "title_key": "table.cmd19.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd20",
+   "title_key": "table.cmd20.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd21",
+   "title_key": "table.cmd21.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd22",
+   "title_key": "table.cmd22.title",
+   "group": "table"
+  },
+  {
+   "id": "table.cmd23",
+   "title_key": "table.cmd23.title",
+   "group": "table"
+  },
+  {
+   "id": "exercise.cmd00",
+   "title_key": "exercise.cmd00.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd01",
+   "title_key": "exercise.cmd01.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd02",
+   "title_key": "exercise.cmd02.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd03",
+   "title_key": "exercise.cmd03.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd04",
+   "title_key": "exercise.cmd04.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd05",
+   "title_key": "exercise.cmd05.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd06",
+   "title_key": "exercise.cmd06.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd07",
+   "title_key": "exercise.cmd07.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd08",
+   "title_key": "exercise.cmd08.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd09",
+   "title_key": "exercise.cmd09.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd10",
+   "title_key": "exercise.cmd10.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd11",
+   "title_key": "exercise.cmd11.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd12",
+   "title_key": "exercise.cmd12.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd13",
+   "title_key": "exercise.cmd13.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd14",
+   "title_key": "exercise.cmd14.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd15",
+   "title_key": "exercise.cmd15.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd16",
+   "title_key": "exercise.cmd16.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd17",
+   "title_key": "exercise.cmd17.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd18",
+   "title_key": "exercise.cmd18.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd19",
+   "title_key": "exercise.cmd19.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd20",
+   "title_key": "exercise.cmd20.title",
+   "group": "exercise"
+  },
+  {
+   "id": "exercise.cmd21",
+   "title_key": "exercise.cmd21.title",
+   "group": "exercise"
+  },
+  {
+   "id": "graphics.cmd00",
+   "title_key": "graphics.cmd00.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd01",
+   "title_key": "graphics.cmd01.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd02",
+   "title_key": "graphics.cmd02.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd03",
+   "title_key": "graphics.cmd03.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd04",
+   "title_key": "graphics.cmd04.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd05",
+   "title_key": "graphics.cmd05.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd06",
+   "title_key": "graphics.cmd06.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd07",
+   "title_key": "graphics.cmd07.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd08",
+   "title_key": "graphics.cmd08.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd09",
+   "title_key": "graphics.cmd09.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd10",
+   "title_key": "graphics.cmd10.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd11",
+   "title_key": "graphics.cmd11.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd12",
+   "title_key": "graphics.cmd12.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd13",
+   "title_key": "graphics.cmd13.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd14",
+   "title_key": "graphics.cmd14.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd15",
+   "title_key": "graphics.cmd15.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd16",
+   "title_key": "graphics.cmd16.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd17",
+   "title_key": "graphics.cmd17.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd18",
+   "title_key": "graphics.cmd18.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd19",
+   "title_key": "graphics.cmd19.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd20",
+   "title_key": "graphics.cmd20.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd21",
+   "title_key": "graphics.cmd21.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd22",
+   "title_key": "graphics.cmd22.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd23",
+   "title_key": "graphics.cmd23.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd24",
+   "title_key": "graphics.cmd24.title",
+   "group": "graphics"
+  },
+  {
+   "id": "graphics.cmd25",
+   "title_key": "graphics.cmd25.title",
+   "group": "graphics"
+  },
+  {
+   "id": "style.cmd00",
+   "title_key": "style.cmd00.title",
+   "group": "style"
+  },
+  {
+   "id": "style.cmd01",
+   "title_key": "style.cmd01.title",
+   "group": "style"
+  },
+  {
+   "id": "style.cmd02",
+   "title_key": "style.cmd02.title",
+   "group": "style"
+  },
+  {
+   "id": "style.cmd03",
+   "title_key": "style.cmd03.title",
+   "group": "style"
+  },
+  {
+   "id": "style.cmd04",
+   "title_key": "style.cmd04.title",
+   "group": "style"
+  },
+  {
+   "id": "style.cmd05",
+   "title_key": "style.cmd05.title",
+   "group": "style"
+  },
+  {
+   "id": "style.cmd06",
+   "title_key": "style.cmd06.title",
+   "group": "style"
+  },
+  {
+   "id": "style.cmd07",
+   "title_key": "style.cmd07.title",
+   "group": "style"
+  },
+  {
+   "id": "style.cmd08",
+   "title_key": "style.cmd08.title",
+   "group": "style"
+  },
+  {
+   "id": "style.cmd09",
+   "title_key": "style.cmd09.title",
+   "group": "style"
+  },
+  {
+   "id": "style.cmd10",
+   "title_key": "style.cmd10.title",
+   "group": "style"
+  },
+  {
+   "id": "style.cmd11",
+   "title_key": "style.cmd11.title",
+   "group": "style"
+  },
+  {
+   "id": "style.cmd12",
+   "title_key": "style.cmd12.title",
+   "group": "style"
+  },
+  {
+   "id": "style.cmd13",
+   "title_key": "style.cmd13.title",
+   "group": "style"
+  },
+  {
+   "id": "view.cmd00",
+   "title_key": "view.cmd00.title",
+   "group": "view"
+  },
+  {
+   "id": "view.cmd01",
+   "title_key": "view.cmd01.title",
+   "group": "view"
+  },
+  {
+   "id": "view.cmd02",
+   "title_key": "view.cmd02.title",
+   "group": "view"
+  },
+  {
+   "id": "view.cmd03",
+   "title_key": "view.cmd03.title",
+   "group": "view"
+  },
+  {
+   "id": "view.cmd04",
+   "title_key": "view.cmd04.title",
+   "group": "view"
+  },
+  {
+   "id": "view.cmd05",
+   "title_key": "view.cmd05.title",
+   "group": "view"
+  },
+  {
+   "id": "view.cmd06",
+   "title_key": "view.cmd06.title",
+   "group": "view"
+  },
+  {
+   "id": "view.cmd07",
+   "title_key": "view.cmd07.title",
+   "group": "view"
+  },
+  {
+   "id": "view.cmd08",
+   "title_key": "view.cmd08.title",
+   "group": "view"
+  },
+  {
+   "id": "view.cmd09",
+   "title_key": "view.cmd09.title",
+   "group": "view"
+  },
+  {
+   "id": "view.cmd10",
+   "title_key": "view.cmd10.title",
+   "group": "view"
+  },
+  {
+   "id": "view.cmd11",
+   "title_key": "view.cmd11.title",
+   "group": "view"
+  },
+  {
+   "id": "view.cmd12",
+   "title_key": "view.cmd12.title",
+   "group": "view"
+  },
+  {
+   "id": "view.cmd13",
+   "title_key": "view.cmd13.title",
+   "group": "view"
+  },
+  {
+   "id": "window.cmd00",
+   "title_key": "window.cmd00.title",
+   "group": "window"
+  },
+  {
+   "id": "window.cmd01",
+   "title_key": "window.cmd01.title",
+   "group": "window"
+  },
+  {
+   "id": "window.cmd02",
+   "title_key": "window.cmd02.title",
+   "group": "window"
+  },
+  {
+   "id": "window.cmd03",
+   "title_key": "window.cmd03.title",
+   "group": "window"
+  },
+  {
+   "id": "window.cmd04",
+   "title_key": "window.cmd04.title",
+   "group": "window"
+  },
+  {
+   "id": "window.cmd05",
+   "title_key": "window.cmd05.title",
+   "group": "window"
+  },
+  {
+   "id": "window.cmd06",
+   "title_key": "window.cmd06.title",
+   "group": "window"
+  },
+  {
+   "id": "window.cmd07",
+   "title_key": "window.cmd07.title",
+   "group": "window"
+  },
+  {
+   "id": "ai.cmd00",
+   "title_key": "ai.cmd00.title",
+   "group": "ai"
+  },
+  {
+   "id": "ai.cmd01",
+   "title_key": "ai.cmd01.title",
+   "group": "ai"
+  },
+  {
+   "id": "ai.cmd02",
+   "title_key": "ai.cmd02.title",
+   "group": "ai"
+  },
+  {
+   "id": "ai.cmd03",
+   "title_key": "ai.cmd03.title",
+   "group": "ai"
+  },
+  {
+   "id": "ai.cmd04",
+   "title_key": "ai.cmd04.title",
+   "group": "ai"
+  },
+  {
+   "id": "ai.cmd05",
+   "title_key": "ai.cmd05.title",
+   "group": "ai"
+  },
+  {
+   "id": "version.cmd00",
+   "title_key": "version.cmd00.title",
+   "group": "version"
+  },
+  {
+   "id": "version.cmd01",
+   "title_key": "version.cmd01.title",
+   "group": "version"
+  },
+  {
+   "id": "version.cmd02",
+   "title_key": "version.cmd02.title",
+   "group": "version"
+  },
+  {
+   "id": "version.cmd03",
+   "title_key": "version.cmd03.title",
+   "group": "version"
+  },
+  {
+   "id": "version.cmd04",
+   "title_key": "version.cmd04.title",
+   "group": "version"
+  },
+  {
+   "id": "version.cmd05",
+   "title_key": "version.cmd05.title",
+   "group": "version"
+  },
+  {
+   "id": "version.cmd06",
+   "title_key": "version.cmd06.title",
+   "group": "version"
+  },
+  {
+   "id": "version.cmd07",
+   "title_key": "version.cmd07.title",
+   "group": "version"
+  },
+  {
+   "id": "help.cmd00",
+   "title_key": "help.cmd00.title",
+   "group": "help"
+  },
+  {
+   "id": "help.cmd01",
+   "title_key": "help.cmd01.title",
+   "group": "help"
+  },
+  {
+   "id": "help.cmd02",
+   "title_key": "help.cmd02.title",
+   "group": "help"
+  },
+  {
+   "id": "help.cmd03",
+   "title_key": "help.cmd03.title",
+   "group": "help"
+  },
+  {
+   "id": "help.cmd04",
+   "title_key": "help.cmd04.title",
+   "group": "help"
+  },
+  {
+   "id": "help.cmd05",
+   "title_key": "help.cmd05.title",
+   "group": "help"
+  },
+  {
+   "id": "help.cmd06",
+   "title_key": "help.cmd06.title",
+   "group": "help"
+  },
+  {
+   "id": "help.cmd07",
+   "title_key": "help.cmd07.title",
+   "group": "help"
+  },
+  {
+   "id": "help.cmd08",
+   "title_key": "help.cmd08.title",
+   "group": "help"
+  },
+  {
+   "id": "help.cmd09",
+   "title_key": "help.cmd09.title",
+   "group": "help"
+  },
+  {
+   "id": "help.cmd10",
+   "title_key": "help.cmd10.title",
+   "group": "help"
+  },
+  {
+   "id": "help.cmd11",
+   "title_key": "help.cmd11.title",
+   "group": "help"
+  }
+ ]
+}

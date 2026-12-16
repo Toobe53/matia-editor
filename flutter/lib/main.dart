@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import 'ffi/native.dart';
 import 'reader/page_view.dart';
+import 'screens/workspace_shell.dart';
 
 void main() {
   runApp(const MatiaShellApp());
@@ -149,7 +150,10 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
                     ),
                   ),
                 )
-              : MatiaReader(document: document!),
+              : MatiaWorkspaceShell(
+                  editorBuilder: (BuildContext context) =>
+                      MatiaReader(document: document!),
+                ),
     );
   }
 }

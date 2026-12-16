@@ -1,0 +1,75 @@
+{
+ "schema": "matia.workspace/1",
+ "id": "quizbank",
+ "label": "题库",
+ "layout": {
+  "dir": "ltr",
+  "columns": [
+   {
+    "width": 244,
+    "panel": "groups"
+   },
+   {
+    "width": "1fr",
+    "panel": "editor"
+   },
+   {
+    "width": 268,
+    "panel": "inspector"
+   }
+  ]
+ },
+ "panels": {
+  "groups": {
+   "kind": "outline",
+   "source": "quizbank.groups",
+   "title": "题组"
+  },
+  "editor": {
+   "kind": "form",
+   "title": "题目",
+   "children": [
+    {
+     "kind": "text",
+     "bind": "q.stem",
+     "label": "题干"
+    },
+    {
+     "kind": "list",
+     "bind": "q.options",
+     "label": "选项"
+    },
+    {
+     "kind": "button",
+     "label": "保存到文档",
+     "command": "quizbank.apply"
+    }
+   ]
+  },
+  "inspector": {
+   "kind": "props",
+   "source": "quizbank.meta",
+   "title": "属性"
+  }
+ },
+ "menus": [
+  {
+   "menu": "工具",
+   "label": "生成试卷…",
+   "command": "quizbank.paper"
+  }
+ ],
+ "keybindings": [
+  {
+   "key": "CmdOrCtrl+Shift+Q",
+   "command": "quizbank.paper"
+  }
+ ],
+ "data": [
+  {
+   "id": "bank",
+   "uri": "plugin://quizbank/bank.csv",
+   "mode": "read"
+  }
+ ]
+}
