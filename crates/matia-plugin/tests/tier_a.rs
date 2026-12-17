@@ -63,12 +63,12 @@ fn load(root: &Path, id: &str, permissions: &[Permission]) -> Result<TierAPlugin
         ),
     )
 }
-fn rejected(plugin: &TierAPlugin, hook: HookName, rt: &TierARuntime, code: Code) {
+fn rejected(plugin: &TierAPlugin, hook: HookName, rt: &TierARuntime) -> PluginError {
     let mut doc = host();
     let error = rt.call(plugin, &mut doc, hook).unwrap_err();
-    assert_eq!(error.code, code);
     assert_eq!(doc.canonical(), DOC);
     assert_eq!(doc.plugin_undo_depth(ID), 0);
+    error
 }
 
 #[test]
@@ -144,7 +144,10 @@ fn test_tier_a_grants_bound_to_identity_and_manifest() {
 fn test_tier_a_missing_read_or_write_rejected() {
     let p = Package::with_body("doc.get('h-0001')\n    doc.update('h-0001', 'changed')");
     for grant in [&[Permission::DocRead][..], &[Permission::DocWrite][..]] {
-        rejected(&p.load(grant), HOOK, &runtime(), Code::PermissionDenied);
+        assert_eq!(
+            rejected(&p.load(grant), HOOK, &runtime()).code,
+            Code::PermissionDenied
+        );
     }
 }
 
@@ -152,13 +155,14 @@ fn test_tier_a_missing_read_or_write_rejected() {
 fn test_tier_a_undeclared_hook_or_api_denied_and_rolled_back() {
     let p = Package::with_body("doc.update('h-0001', 'draft')\n    doc._call('doc.commit')");
     let plugin = p.load(RW);
-    rejected(
-        &plugin,
-        HookName::OnSave,
-        &runtime(),
-        Code::PermissionDenied,
+    assert_eq!(
+        rejected(&plugin, HookName::OnSave, &runtime()).code,
+        Code::PermissionDenied
     );
-    rejected(&plugin, HOOK, &runtime(), Code::PermissionDenied);
+    assert_eq!(
+        rejected(&plugin, HOOK, &runtime()).code,
+        Code::PermissionDenied
+    );
 }
 
 #[test]
@@ -167,11 +171,9 @@ fn test_tier_a_after_export_readonly_even_with_write_grant() {
         &MANIFEST.replace("on_command", "after_export"),
         "def prefix_heading(doc): doc.update('h-0001', 'draft')",
     );
-    rejected(
-        &p.load(RW),
-        HookName::AfterExport,
-        &runtime(),
-        Code::ReadOnlyHook,
+    assert_eq!(
+        rejected(&p.load(RW), HookName::AfterExport, &runtime()).code,
+        Code::ReadOnlyHook
     );
 }
 
@@ -192,7 +194,10 @@ fn test_tier_a_h4_view_is_detached_data() {
 fn test_tier_a_hard_timeout_discards_transaction() {
     assert_eq!(HookBudget::TIER_A.deadline_ms, 200);
     let p = Package::with_body("doc.update('h-0001', 'draft')\n    while True: pass");
-    rejected(&p.load(RW), HOOK, &TierARuntime::default(), Code::Timeout);
+    assert_eq!(
+        rejected(&p.load(RW), HOOK, &TierARuntime::default()).code,
+        Code::Timeout
+    );
 }
 
 #[test]
@@ -201,14 +206,17 @@ fn test_tier_a_manifest_timeout_caps_host_override() {
         &format!("{MANIFEST}\n[limits]\ntimeout_ms = 80\n"),
         "import time\ndef prefix_heading(doc): time.sleep(0.3)",
     );
-    rejected(&p.load(RW), HOOK, &runtime(), Code::Timeout);
+    assert_eq!(rejected(&p.load(RW), HOOK, &runtime()).code, Code::Timeout);
 }
 
 #[test]
 fn test_tier_a_exception_and_abnormal_exit_leave_host_usable() {
     for failure in ["raise ValueError('secret')", "import os; os._exit(25)"] {
         let p = Package::with_body(&format!("doc.update('h-0001', 'draft')\n    {failure}"));
-        rejected(&p.load(RW), HOOK, &runtime(), Code::WorkerFailed);
+        assert_eq!(
+            rejected(&p.load(RW), HOOK, &runtime()).code,
+            Code::WorkerFailed
+        );
     }
     let p = Package::with_body("doc.update('h-0001','success')");
     let mut doc = host();
@@ -221,7 +229,10 @@ fn test_tier_a_plugin_cannot_return_forged_patch() {
     let p = Package::with_body(
         "doc.update('h-0001','draft')\n    return {'source': 'Human', 'edits': []}",
     );
-    rejected(&p.load(RW), HOOK, &runtime(), Code::WorkerFailed);
+    assert_eq!(
+        rejected(&p.load(RW), HOOK, &runtime()).code,
+        Code::WorkerFailed
+    );
 }
 
 #[test]
@@ -229,14 +240,20 @@ fn test_tier_a_completion_followed_by_nonzero_exit_rolls_back() {
     let p = Package::with_body(
         "import atexit, os\n    atexit.register(os._exit, 9)\n    doc.update('h-0001','draft')",
     );
-    rejected(&p.load(RW), HOOK, &runtime(), Code::WorkerFailed);
+    assert_eq!(
+        rejected(&p.load(RW), HOOK, &runtime()).code,
+        Code::WorkerFailed
+    );
 }
 
 #[test]
 fn test_tier_a_malformed_and_oversize_worker_output_rolls_back() {
     for data in ["b'not-json\\n'", "b'x' * (1 << 20)"] {
         let p = Package::with_body(&format!("import sys\n    doc.update('h-0001','draft')\n    sys.__stdout__.buffer.write({data})\n    sys.__stdout__.buffer.flush()"));
-        rejected(&p.load(RW), HOOK, &runtime(), Code::WorkerFailed);
+        assert_eq!(
+            rejected(&p.load(RW), HOOK, &runtime()).code,
+            Code::WorkerFailed
+        );
     }
 }
 

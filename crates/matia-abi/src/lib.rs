@@ -2024,12 +2024,13 @@ mod tests {
             assert_eq!(matia_layout(h), MATIA_OK);
             assert_eq!(matia_last_error(h as u64), 0);
             let pages = matia_page_count(h);
-            assert!(pages >= 1, "A4 上的一行中文应至少排出一页");
+            assert_ne!(pages, 0, "A4 上的一行中文应至少排出一页");
             assert_eq!(matia_set_page(h, 0), MATIA_OK);
             let mut w = 0u32;
             let mut hpx = 0u32;
             assert_eq!(matia_page_size_px(h, 96, &mut w, &mut hpx), MATIA_OK);
-            assert!(w > 0 && hpx > 0);
+            assert!(w != 0 && hpx != 0);
+            assert_eq!((w, hpx), (794, 1123), "A4 纸张在 96 DPI 下的像素尺寸");
             let frame = matia_acquire_frame(h, w, hpx);
             assert!(!frame.is_null());
             assert_eq!((*frame).abi, MATIA_FRAME_ABI);

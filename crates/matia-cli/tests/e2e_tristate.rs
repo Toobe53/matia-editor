@@ -236,6 +236,7 @@ fn exports_pdf_player_interactions_from_one_mta() {
     assert!(!player.is_empty(), "player.html 必须非空");
     assert!(!interactions.is_empty(), "interactions.json 必须非空");
     assert!(pdf.starts_with(b"%PDF-"), "PDF 必须以 %PDF- 开头");
+    assert!(player.contains("<title>book</title>"));
 
     // 独立复算：同一次排版的内核 HTML 投影。
     let (layout, kernel_html) = expected(&canonical, &mta_bytes, "book");
@@ -269,10 +270,9 @@ fn exports_pdf_player_interactions_from_one_mta() {
     );
     assert!(player.contains("data-action=\"prev\""), "必须有上一页按钮");
     assert!(player.contains("data-action=\"next\""), "必须有下一页按钮");
+    let progress = format!("<span class=\"matia-progress\" data-progress>1 / {pages}</span>");
     assert!(
-        player.contains(&format!(
-            "<span class=\"matia-progress\" data-progress>1 / {pages}</span>"
-        )),
+        player.contains(&progress),
         "进度条必须显示 1 / {pages}，实际 player 片段：{}",
         &player[player.len().saturating_sub(400)..]
     );

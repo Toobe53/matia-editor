@@ -45,8 +45,10 @@ fn workspace(panels: Vec<String>) -> WorkspaceRegistration {
     }
 }
 
-fn denied<T: std::fmt::Debug>(result: CapabilityResult<T>) {
-    assert_eq!(result.unwrap_err().code_str(), "MT-7003");
+fn denied<T: std::fmt::Debug>(result: CapabilityResult<T>) -> PluginApiError {
+    let error = result.unwrap_err();
+    assert_eq!(error.code_str(), "MT-7003");
+    error
 }
 
 #[test]
@@ -311,29 +313,35 @@ fn compute_sum_is_permissionless_and_saturating() {
 fn doc_rejects_read_when_either_grant_is_absent() {
     let mut doc = document();
     let api = doc.api(PLUGIN, read_grant(), Tier::A);
-    denied(host(&[]).doc_get_node(&api, "par-0001"));
+    let error = denied(host(&[]).doc_get_node(&api, "par-0001"));
+    assert!(error.detail.contains("permission=doc.read"));
     let mut doc = document();
     let api = doc.api(PLUGIN, GrantSet::empty(), Tier::A);
-    denied(host(&[PluginPermission::DocRead]).doc_get_node(&api, "par-0001"));
+    let error = denied(host(&[PluginPermission::DocRead]).doc_get_node(&api, "par-0001"));
+    assert!(error.detail.contains("permission=doc.read"));
 }
 
 #[test]
 fn doc_rejects_another_plugins_document_port() {
     let mut doc = document();
     let api = doc.api("other.plugin", read_grant(), Tier::A);
-    denied(host(&[PluginPermission::DocRead]).doc_get_node(&api, "par-0001"));
+    let error = denied(host(&[PluginPermission::DocRead]).doc_get_node(&api, "par-0001"));
+    assert_eq!(error.detail, "document port belongs to another plugin");
 }
 
 #[test]
 fn layout_rejects_unrelated_permission() {
-    denied(host(&[PluginPermission::DocRead]).layout_page_count());
+    let error = denied(host(&[PluginPermission::DocRead]).layout_page_count());
+    assert!(error.detail.contains("permission=layout.read"));
 }
 
 #[test]
 fn export_rejects_other_formats_grant() {
     let mut host = host(&[PluginPermission::ExportSvg]);
-    denied(host.export(ExportFormat::Pdf, &ExportOptions::default()));
-    denied(host.export(ExportFormat::Html, &ExportOptions::default()));
+    let pdf_error = denied(host.export(ExportFormat::Pdf, &ExportOptions::default()));
+    assert!(pdf_error.detail.contains("permission=export.pdf"));
+    let html_error = denied(host.export(ExportFormat::Html, &ExportOptions::default()));
+    assert!(html_error.detail.contains("permission=export.html"));
 }
 
 #[test]
@@ -345,18 +353,23 @@ fn graphics_rejects_missing_write_permission() {
 
 #[test]
 fn image_rejects_missing_read_permission_before_validation() {
-    denied(host(&[PluginPermission::ImageWrite]).image_decode(b"bad PNG"));
+    let error = denied(host(&[PluginPermission::ImageWrite]).image_decode(b"bad PNG"));
+    assert!(error.detail.contains("permission=image.read"));
 }
 
 #[test]
 fn anim_rejects_missing_write_permission() {
-    denied(host(&[]).anim_sample("timeline-1", 0));
+    let error = denied(host(&[]).anim_sample("timeline-1", 0));
+    assert!(error.detail.contains("permission=anim.write"));
 }
 
 #[test]
 fn ui_rejects_menu_and_workspace_permission_substitution() {
-    denied(host(&[PluginPermission::UiWorkspace]).ui_panel_register(panel()));
-    denied(host(&[PluginPermission::UiMenu]).ui_workspace_register(workspace(vec![])));
+    let panel_error = denied(host(&[PluginPermission::UiWorkspace]).ui_panel_register(panel()));
+    assert!(panel_error.detail.contains("permission=ui.menu"));
+    let workspace_error =
+        denied(host(&[PluginPermission::UiMenu]).ui_workspace_register(workspace(vec![])));
+    assert!(workspace_error.detail.contains("permission=ui.workspace"));
 }
 
 #[test]

@@ -21,10 +21,8 @@ fn grid() -> RgbaImage {
     RgbaImage::new(3, 2, GRID.concat()).unwrap()
 }
 
-fn assert_grid(image: &RgbaImage, width: u32, height: u32, positions: &[usize]) {
-    assert_eq!((image.width(), image.height()), (width, height));
-    let expected: Vec<_> = positions.iter().flat_map(|&i| GRID[i]).collect();
-    assert_eq!(image.pixels(), expected);
+fn grid_contents(image: &RgbaImage) -> (u32, u32, &[u8]) {
+    (image.width(), image.height(), image.pixels())
 }
 
 #[test]
@@ -89,32 +87,61 @@ fn png_normalizes_color_depth_and_transparency() {
 
 #[test]
 fn resize_samples_nearest_to_pixel_center() {
-    assert_grid(&grid().resize(2, 1).unwrap(), 2, 1, &[3, 5]);
-    assert_grid(
-        &grid().resize(6, 2).unwrap(),
-        6,
-        2,
-        &[0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5],
-    );
+    for (width, height, positions) in [
+        (2, 1, &[3, 5][..]),
+        (6, 2, &[0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5][..]),
+    ] {
+        let expected: Vec<_> = positions.iter().flat_map(|&i| GRID[i]).collect();
+        assert_eq!(
+            grid_contents(&grid().resize(width, height).unwrap()),
+            (width, height, expected.as_slice())
+        );
+    }
 }
 
 #[test]
 fn crop_includes_right_and_bottom_edges() {
-    assert_grid(&grid().crop(1, 0, 2, 2).unwrap(), 2, 2, &[1, 2, 4, 5]);
-    assert_grid(&grid().crop(2, 1, 1, 1).unwrap(), 1, 1, &[5]);
+    assert_eq!(
+        grid_contents(&grid().crop(1, 0, 2, 2).unwrap()),
+        (
+            2,
+            2,
+            [GRID[1], GRID[2], GRID[4], GRID[5]].concat().as_slice()
+        )
+    );
+    assert_eq!(
+        grid_contents(&grid().crop(2, 1, 1, 1).unwrap()),
+        (1, 1, GRID[5].as_slice())
+    );
 }
 
 #[test]
 fn rotates_non_square_image() {
-    assert_grid(&grid().rotate(Rotation::Cw90), 2, 3, &[3, 0, 4, 1, 5, 2]);
-    assert_grid(&grid().rotate(Rotation::Cw180), 3, 2, &[5, 4, 3, 2, 1, 0]);
-    assert_grid(&grid().rotate(Rotation::Cw270), 2, 3, &[2, 5, 1, 4, 0, 3]);
+    for (rotation, width, height, positions) in [
+        (Rotation::Cw90, 2, 3, [3, 0, 4, 1, 5, 2]),
+        (Rotation::Cw180, 3, 2, [5, 4, 3, 2, 1, 0]),
+        (Rotation::Cw270, 2, 3, [2, 5, 1, 4, 0, 3]),
+    ] {
+        let expected = positions.map(|i| GRID[i]).concat();
+        assert_eq!(
+            grid_contents(&grid().rotate(rotation)),
+            (width, height, expected.as_slice())
+        );
+    }
 }
 
 #[test]
 fn flips_each_axis() {
-    assert_grid(&grid().flip(Flip::Horizontal), 3, 2, &[2, 1, 0, 5, 4, 3]);
-    assert_grid(&grid().flip(Flip::Vertical), 3, 2, &[3, 4, 5, 0, 1, 2]);
+    for (direction, positions) in [
+        (Flip::Horizontal, [2, 1, 0, 5, 4, 3]),
+        (Flip::Vertical, [3, 4, 5, 0, 1, 2]),
+    ] {
+        let expected = positions.map(|i| GRID[i]).concat();
+        assert_eq!(
+            grid_contents(&grid().flip(direction)),
+            (3, 2, expected.as_slice())
+        );
+    }
 }
 
 #[test]

@@ -179,7 +179,9 @@ fn rejects_duplicate_item_track_and_interaction_ids() {
 
 #[test]
 fn rejects_empty_frames_unordered_times_and_out_of_range_ticks() {
-    reject("/timeline/0/keyframes", json!([]));
+    let mut v = data();
+    v["timeline"][0]["keyframes"] = json!([]);
+    assert_eq!(parse(&v).err(), Some(AnimError::Track(0)));
     for t in [
         json!(99),
         json!(100),
@@ -193,7 +195,9 @@ fn rejects_empty_frames_unordered_times_and_out_of_range_ticks() {
 
 #[test]
 fn rejects_bad_geometry_empty_props_and_numeric_coercions() {
-    reject("/page_size/h", json!(0));
+    let mut v = data();
+    v["page_size"]["h"] = json!(0);
+    assert_eq!(parse(&v).err(), Some(AnimError::Scene));
     reject("/scenes/0/layers/0/items/0/fill", json!("#11ff∑"));
     reject("/scenes/0/layers/0/items/0/rect/w", json!(-1));
     reject("/scenes/0/layers/0/items/0/id", json!("</script>"));
