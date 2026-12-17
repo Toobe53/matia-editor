@@ -18,7 +18,8 @@
 # 「仓库根」。打包后 exe 在包根，字体与样张按同一相对路径放在包根下，`findRepoRoot()`
 # 就能在不改 Dart 壳（H5）的前提下工作；`matia_abi.dll` 也与 exe 同目录。
 #
-# 用法（在 Git Bash / macOS / Linux 的 bash 下均可；CI 用 windows-latest 的 `shell: bash`）：
+# 用法（在 Git Bash / macOS / Linux 的 bash 下均可；Windows 发行包默认在 Windows 真机本地构建，
+# 见 scripts/build-windows-local.ps1 与 packaging/README.md；GitHub Actions 仅作可选备份）：
 #   bash scripts/package-windows.sh                 # 默认：Release 目录 + target/{release,debug}/matia_abi.dll
 #   bash scripts/package-windows.sh --check-only    # 只体检输入文件，不打包
 #   bash scripts/package-windows.sh --no-zip        # 只组装目录，不压 zip
@@ -38,7 +39,7 @@
 #
 # 产物：
 #   <out-dir>/Matia-Windows-<stamp>-<sha>/        解压即用的目录（matia.exe 在根）
-#   <out-dir>/Matia-Windows-<stamp>-<sha>.zip     同一目录的 zip（供 upload-artifact）
+#   <out-dir>/Matia-Windows-<stamp>-<sha>.zip     同一目录的 zip（供本地发行/回传）
 #   <out-dir>/Matia-Windows-<stamp>-<sha>.zip.sha256（本机有 sha256 工具时）
 #
 # 压缩实现（按可用性自动选，保证 Git Bash 与 PowerShell 宿主都能出 zip）：

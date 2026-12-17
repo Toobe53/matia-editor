@@ -1,12 +1,11 @@
 name: windows
 
 # H-21：Windows 构建链 —— windows-latest 上编通 matia-abi（cdylib → matia_abi.dll）
-# 并跑 ABI 测试；DLL 作为 artifact 上传，供后续 Windows 打包卡取用。
+# 并跑 ABI 测试；DLL 作为 artifact 上传。
+# 2026-12-17 起（G13）：Windows 发行构建改在真机本地完成
+# （scripts/build-windows-local.ps1 / scripts/remote-windows-build.sh，见 packaging/README.md），
+# 不再以本 workflow 为发版前置；这里仅保留手动 workflow_dispatch 作为可选备用（GitHub Actions 账务失败时也不影响出包）。
 on:
-  push:
-    branches: [main, 'release/**']
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 env:

@@ -45,5 +45,74 @@ target/debug/matia-cli build bench/a10-minimal/book.mta -o out/beta \
 
 ## Windows
 
-`bash scripts/package-windows.sh`（H-22）已存在：产出 `dist/Matia-Windows-<stamp>-<sha>/` 与 `.zip`。
-本目录不重复其物料。
+发行构建默认走 **Windows 真机本地构建**（H-23，2026-12-17 起不再依赖 GitHub Actions；
+私有仓 Actions 因账务失败时仍能出包）。打包本体仍是 `scripts/package-windows.sh`（H-22）：
+产出 `dist/Matia-Windows-<stamp>-<sha>/` 与 `.zip`。
+
+### 一键命令
+
+- Mac/Linux 端（推荐）：`bash scripts/remote-windows-build.sh`（`make app-win` 是别名）。
+  先 `tar` 同步仓库到 Windows `C:\matia-work\matia-editor`，经 SSH 在真机跑
+  `scripts/build-windows-local.ps1`，再把 zip 回传到本机 `dist/`。
+  默认主机 `matia-win`，可用 `--host/--sha/--stamp/--no-sync` 覆盖。
+- Windows 真机端（PowerShell 5.1+）：
+  `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-windows-local.ps1`。
+  参数：`-RepoRoot C:\matia-work\matia-editor -ToolchainsRoot C:\matia-toolchains
+  -CacheRoot C:\matia-cache -OutDir <dir> -Sha <sha> -Stamp YYYYMMDD`。
+
+### 省空间布局（SSD 做活跃区，USB 机械盘做冷归档）
+
+Mac 本地构建：`make app`（`scripts/package-macos.sh`，Rust/Flutter 产物 + `dist/Matia.app`）。
+Windows 机 **C 盘是 NVMe SSD**（约 35GB 可用）；**D 盘是 USB 外置机械盘**（400GB+）。
+实测 7z 解压 Flutter 到 D 盘只到 ~1.4 文件/秒（21,398 个小文件），换到 C 盘后明显快得多，
+所以采用「C 盘放活跃工具链+缓存、D 盘放安装包冷归档」的折中：
+
+- 工具链：`C:\matia-toolchains\flutter`（Flutter 3.38.5 stable，`flutter_windows_3.38.5-stable.zip`
+  sha256 `58e5042339a1a5363c741cac0c949a82145fa85681a4eb26ff08bc26b4051cea`）、
+  `C:\matia-toolchains\cargo`（`CARGO_HOME`）、`C:\matia-toolchains\rustup`（`RUSTUP_HOME`，1.92.0）。
+- 缓存/工程/产物：`C:\matia-cache\{pub,temp,target-win}`、`C:\matia-work\matia-editor`、
+  `C:\matia-work\matia-editor\dist`；脚本把 `PUB_CACHE`/`CARGO_TARGET_DIR`/`TEMP`/`TMP` 统一指到缓存盘，
+  并在构建前检查可用空间（<5GB 直接 `[FAIL]`，<12GB 警告）。删 `C:\matia-cache` 即可回收空间
+  （只影响编译缓存，不影响工具链）。冷归档（原始 Flutter zip / rustup-init.exe）留在
+  `D:\matia-toolchains\`，不参与增量构建。
+- 2026-12-17 清理 C 盘安全缓存：`%LOCALAPPDATA%\Temp` 169.6MB +
+  `C:\Windows\SoftwareDistribution\Download` 804.5MB（共回收约 1.0GB，未触碰用户数据）。
+- **清理 Windows 空间时禁止删除**：打印机驱动（如 Brother）、FlClash、Apple Music（用户硬约束）。
+  可安全清：`%LOCALAPPDATA%\Temp`、`C:\Windows\Temp`、`C:\Windows\SoftwareDistribution\Download`。
+
+### 一次性前置
+
+1. Windows 装 **Visual Studio 2022 Build Tools**（C++ 桌面开发：MSVC + Windows SDK + CMake；
+   2026-12-17 实测该 12500H 机已有，无需重装）。
+2. Windows 有 Git for Windows（Git Bash：`C:\Program Files\Git\bin\bash.exe`；包装脚本需要）。
+3. 解压 Flutter zip 到 `C:\matia-toolchains`（解出 `flutter\bin\flutter.bat`），并装 Rust：
+
+   ```powershell
+   $root = "C:\matia-toolchains"
+   # 安装包在 D:\matia-toolchains\；解压到 C 盘 SSD
+   & "C:\Program Files\7-Zip\7z.exe" x "D:\matia-toolchains\flutter_windows_3.38.5-stable.zip" "-o$root" -y
+   $env:RUSTUP_HOME = "$root\rustup"; $env:CARGO_HOME = "$root\cargo"
+   & "D:\matia-toolchains\rustup-init.exe" -y --default-toolchain 1.92.0 --profile minimal --no-modify-path
+   ```
+
+4. Mac 端 `~/.ssh/config` 配 `Host matia-win`（密钥登录，密码不进仓库）：
+
+   ```
+   Host matia-win
+       HostName 192.168.1.3
+       User zbq
+       IdentityFile ~/.ssh/matia_win_ed25519
+       IdentitiesOnly yes
+   ```
+
+5. 仓库同步不拷 `.git`/`target`/`flutter/build`/`.dart_tool`/`dist`/`.autopilot`，
+   但保留未跟踪的 `docs/beta/` 与真实 `assets/fonts/*.otf`（打包必需）。
+
+### 产物与验证
+
+- 产物：`dist/Matia-Windows-<stamp>-<sha>.zip` + `.zip.sha256`（回传后在 Mac `dist/`）。
+- 冒烟由 `package-windows.sh`/真机 5 步完成；记录写 `.autopilot/windows-smoke.md`。
+- 失败排查：先看 `powershell` 输出里的 `[FAIL]`；Flutter 首次构建会向
+  `C:\matia-toolchains\flutter` 拉 Windows 引擎产物（需网络/代理）；`flutter pub get` 需访问 pub.dev。
+
+`.github/workflows/windows.yml` 仅保留为手动 `workflow_dispatch` 备用，不再是发版阻塞项。

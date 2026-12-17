@@ -21,6 +21,17 @@ cargo test --workspace                    # 测试数随代码增长，以当日
 ./target/debug/matia-cli lines bench/oracle/sample.txt --width 80 --em 10  # 看断行结果
 ```
 
+## 本地打包（不经 GitHub Actions）
+
+```bash
+make app        # macOS：scripts/package-macos.sh → dist/Matia.app（未签名 ad-hoc）
+make app-win    # Windows：ssh matia-win 在真机 D 盘构建 → dist/Matia-Windows-<stamp>-<sha>.zip
+```
+
+Windows 工具链/缓存放 D 盘、仓库与产物都在 D 盘；一次性和排障说明见
+[`packaging/README.md`](packaging/README.md#windows)。Windows 真机本地构建脚本：
+`scripts/build-windows-local.ps1`（Windows 侧）/ `scripts/remote-windows-build.sh`（Mac 侧）。
+
 ## 质量门
 
 > 数字以当日命令输出为准：`make gates` = **23 步**；测试数 = `grep -rho '#\[test\]' crates --include='*.rs' | wc -l`（2026-12-15 实测 764）。下面是旧的手工分项清单：
