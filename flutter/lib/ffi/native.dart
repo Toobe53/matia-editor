@@ -72,6 +72,8 @@ abstract interface class MatiaDesktopDocument implements MatiaDocument {
   Future<void> saveCopy(String path);
 
   Future<void> exportPdf(String path);
+
+  Future<void> exportMdeck(String path);
 }
 
 /// ABI 调用失败（[code] 是 `matia_last_error` 的 MT 编号，或 ABI 返回的负码）。
@@ -252,21 +254,37 @@ class MatiaNativeDocument implements MatiaDesktopDocument {
   }
 
   @override
-  Future<void> exportPdf(String path) async {
+  Future<void> exportPdf(String path) =>
+      _export(path, 'PDF', _abi.matia_export_pdf);
+
+  @override
+  Future<void> exportMdeck(String path) => _export(
+    path,
+    '演示包',
+    _abi.matia_export_mdeck,
+    invalidContent: '此文档没有可导出的演示时间轴',
+  );
+
+  Future<void> _export(
+    String path,
+    String format,
+    int Function(int, ffi.Pointer<ffi.Uint8>, int) submit, {
+    String? invalidContent,
+  }) async {
     _ensureOpen();
-    if (_exporting) throw const MatiaAbiException('已有 PDF 正在导出');
+    if (_exporting) throw const MatiaAbiException('已有文件正在导出');
     _exporting = true;
     try {
       final bytes = utf8.encode(File(path).absolute.path);
       final ptr = _copyToNative(bytes);
       final int taskId;
       try {
-        taskId = _abi.matia_export_pdf(_handle.address, ptr, bytes.length);
+        taskId = submit(_handle.address, ptr, bytes.length);
       } finally {
         pkg_ffi.malloc.free(ptr);
       }
       if (taskId == 0) {
-        _check(-1, '无法开始导出 PDF');
+        _check(-1, '无法开始导出 $format');
       }
       while (true) {
         final output = _readOutput(
@@ -282,13 +300,14 @@ class MatiaNativeDocument implements MatiaDesktopDocument {
         if (event is! Map ||
             event['task_id'] != taskId ||
             event['error'] is! int) {
-          throw const MatiaAbiException('无法识别 PDF 导出结果');
+          throw MatiaAbiException('无法识别 $format 导出结果');
         }
         final error = event['error'] as int;
         if (error != 0) {
           final reason = switch (error) {
             4002 => '无法写入所选位置，请检查权限和剩余空间',
             4001 => '文档含有当前无法导出的内容',
+            8001 when invalidContent != null => invalidContent,
             _ => '排版或导出失败',
           };
           throw MatiaAbiException(reason, code: error);

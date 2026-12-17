@@ -20,23 +20,34 @@ const String _compiledDocumentPath = String.fromEnvironment(
 
 typedef DocumentOpener = Future<MatiaDocument> Function(String documentPath);
 
-enum MatiaFileAction { open, saveCopy, exportPdf }
+enum MatiaFileAction {
+  open('打开', 'Matia', 'mta'),
+  saveCopy('保存文档副本', 'Matia', 'mta'),
+  exportPdf('导出 PDF', 'PDF', 'pdf'),
+  exportMdeck('导出演示包', 'Matia 演示包', 'mdeck');
+
+  const MatiaFileAction(this.label, this.fileType, this.extension);
+
+  final String label;
+  final String fileType;
+  final String extension;
+}
 
 typedef DocumentPathPicker = Future<String?> Function(MatiaFileAction action);
 
 Future<String?> pickDocumentPath(MatiaFileAction action) async {
-  const matia = file_selector.XTypeGroup(label: 'Matia', extensions: ['mta']);
+  final types = [
+    file_selector.XTypeGroup(
+      label: action.fileType,
+      extensions: [action.extension],
+    ),
+  ];
   if (action == MatiaFileAction.open) {
-    return (await file_selector.openFile(acceptedTypeGroups: [matia]))?.path;
+    return (await file_selector.openFile(acceptedTypeGroups: types))?.path;
   }
-  final pdf = action == MatiaFileAction.exportPdf;
   return (await file_selector.getSaveLocation(
-    acceptedTypeGroups: [
-      pdf
-          ? const file_selector.XTypeGroup(label: 'PDF', extensions: ['pdf'])
-          : matia,
-    ],
-    suggestedName: pdf ? 'Matia.pdf' : 'Matia.mta',
+    acceptedTypeGroups: types,
+    suggestedName: 'Matia.${action.extension}',
   ))?.path;
 }
 
@@ -277,17 +288,15 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
   }
 
   Future<void> _publish(
-    MatiaDesktopDocument document, {
-    required bool pdf,
-  }) async {
+    MatiaDesktopDocument document,
+    MatiaFileAction action,
+  ) async {
     if (_fileAction) return;
-    final action = pdf ? '导出 PDF' : '保存文档副本';
-    final extension = pdf ? '.pdf' : '.mta';
+    final label = action.label;
+    final extension = '.${action.extension}';
     setState(() => _fileAction = true);
     try {
-      final picked = await widget.pathPicker(
-        pdf ? MatiaFileAction.exportPdf : MatiaFileAction.saveCopy,
-      );
+      final picked = await widget.pathPicker(action);
       if (!mounted || picked == null) return;
       // The dialog confirms replacement for the exact path it returns.
       // Some platform implementations leave the extension off.
@@ -304,23 +313,24 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
       if (!mounted) return;
       final revision = _editRevision;
       setState(() {
-        _publishMessage = '$action中…';
+        _publishMessage = '$label中…';
         _publishError = false;
       });
-      if (pdf) {
-        await document.exportPdf(path);
-      } else {
-        await document.saveCopy(path);
-      }
+      await switch (action) {
+        MatiaFileAction.saveCopy => document.saveCopy(path),
+        MatiaFileAction.exportPdf => document.exportPdf(path),
+        MatiaFileAction.exportMdeck => document.exportMdeck(path),
+        MatiaFileAction.open => throw ArgumentError.value(action),
+      };
       if (!mounted) return;
       setState(() {
-        if (!pdf) _savedRevision = revision;
-        _publishMessage = '$action成功\n$path';
+        if (action == MatiaFileAction.saveCopy) _savedRevision = revision;
+        _publishMessage = '$label成功\n$path';
       });
     } catch (error) {
       if (!mounted) return;
       setState(() {
-        _publishMessage = '$action失败：${_errorDetail(error)}';
+        _publishMessage = '$label失败：${_errorDetail(error)}';
         _publishError = true;
       });
     } finally {
@@ -340,13 +350,19 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
               FilledButton(
                 onPressed: _fileAction
                     ? null
-                    : () => _publish(document, pdf: true),
+                    : () => _publish(document, MatiaFileAction.exportPdf),
                 child: const Text('导出 PDF'),
+              ),
+              FilledButton.tonal(
+                onPressed: _fileAction
+                    ? null
+                    : () => _publish(document, MatiaFileAction.exportMdeck),
+                child: const Text('导出演示包'),
               ),
               OutlinedButton(
                 onPressed: _fileAction
                     ? null
-                    : () => _publish(document, pdf: false),
+                    : () => _publish(document, MatiaFileAction.saveCopy),
                 child: const Text('保存文档副本'),
               ),
             ],
@@ -365,6 +381,10 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
               ),
             ),
           ),
+        const Padding(
+          padding: EdgeInsets.only(top: 12),
+          child: Text('演示包（.mdeck）可用 ZIP 工具解压，在浏览器中打开 player.html 离线播放。'),
+        ),
       ],
     );
   }

@@ -37,7 +37,9 @@ class _DesktopDocument extends _FakeDocument implements MatiaDesktopDocument {
   @override
   final FakeEditorSession editor;
   final List<String> exported = [];
+  final List<String> exportedDecks = [];
   Completer<void>? pendingExport;
+  Completer<void>? pendingDeckExport;
   String? savedPath;
   String? savedText;
   bool disposed = false;
@@ -55,6 +57,12 @@ class _DesktopDocument extends _FakeDocument implements MatiaDesktopDocument {
   Future<void> exportPdf(String path) async {
     exported.add(path);
     await pendingExport?.future;
+  }
+
+  @override
+  Future<void> exportMdeck(String path) async {
+    exportedDecks.add(path);
+    await pendingDeckExport?.future;
   }
 
   @override
@@ -121,10 +129,11 @@ void main() {
     expect(find.byType(MatiaReader), findsOneWidget);
   });
 
-  testWidgets('同一会话编辑、保存并重开副本，PDF 失败后可以重试', (tester) async {
+  testWidgets('同一会话编辑、保存并重开副本，PDF 和演示包导出失败后可以重试', (tester) async {
     final document = _DesktopDocument();
     final copy = File('中文副本.mta').absolute.path;
     final pdf = File('中文稿.pdf').absolute.path;
+    final mdeck = File('Matia演示.mdeck').absolute.path;
     final actions = <app.MatiaFileAction>[];
     _DesktopDocument? reopened;
     await tester.pumpWidget(
@@ -139,6 +148,7 @@ void main() {
           return switch (action) {
             app.MatiaFileAction.open || app.MatiaFileAction.saveCopy => copy,
             app.MatiaFileAction.exportPdf => pdf,
+            app.MatiaFileAction.exportMdeck => mdeck,
           };
         },
       ),
@@ -187,11 +197,32 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('导出 PDF成功'), findsOneWidget);
     expect(current.exported, [pdf, pdf]);
+
+    current.pendingDeckExport = Completer<void>();
+    final deckExport = find.widgetWithText(FilledButton, '导出演示包');
+    await tester.tap(deckExport);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(deckExport).onPressed, isNull);
+    expect(tester.widget<FilledButton>(export).onPressed, isNull);
+    expect(find.textContaining('导出演示包中'), findsOneWidget);
+    current.pendingDeckExport!.completeError(
+      const MatiaAbiException('此文档没有可导出的演示时间轴', code: 8001),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('MT-8001'), findsOneWidget);
+    expect(tester.widget<FilledButton>(deckExport).onPressed, isNotNull);
+    current.pendingDeckExport = null;
+    await tester.tap(deckExport);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('导出演示包成功'), findsOneWidget);
+    expect(current.exportedDecks, [mdeck, mdeck]);
     expect(actions, [
       app.MatiaFileAction.saveCopy,
       app.MatiaFileAction.open,
       app.MatiaFileAction.exportPdf,
       app.MatiaFileAction.exportPdf,
+      app.MatiaFileAction.exportMdeck,
+      app.MatiaFileAction.exportMdeck,
     ]);
   });
 
