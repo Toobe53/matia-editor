@@ -55,23 +55,31 @@ impl DocumentSource {
         &self.tree
     }
 
-    /// 找到可独立编辑的最后一个普通叶子段落。
-    pub fn editable_paragraph(&self) -> Option<usize> {
+    /// 按文档顺序列出可独立编辑的普通叶子段落下标。
+    pub fn editable_paragraphs(&self) -> Vec<usize> {
         let parents: HashSet<_> = self
             .tree
             .nodes
             .iter()
             .filter_map(|node| node.parent)
             .collect();
-        self.tree.nodes.iter().enumerate().rposition(|(i, node)| {
-            node.kind == "Paragraph"
-                && !node.unknown
-                && !parents.contains(&i)
-                && node.parent.is_none_or(|parent| {
-                    let parent = &self.tree.nodes[parent];
-                    !parent.unknown && matches!(parent.kind.as_str(), "Document" | "Section")
-                })
-        })
+        self.tree
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, node)| {
+                (node.kind == "Paragraph"
+                    && !node.unknown
+                    && !parents.contains(&i)
+                    && node.parent.is_none_or(|parent| {
+                        self.tree.nodes.get(parent).is_some_and(|parent| {
+                            !parent.unknown
+                                && matches!(parent.kind.as_str(), "Document" | "Section")
+                        })
+                    }))
+                .then_some(i)
+            })
+            .collect()
     }
 
     /// 校验并缓存 beta-1 动画附件，缺失或无效时返回 `None`。
@@ -87,14 +95,28 @@ impl DocumentSource {
 
     /// 将独立的正文与插件改动叠加到同一快照。
     ///
-    /// 段落索引来自 `editable_paragraph`，插件树须保留原段落的位置与 ID。
+    /// 段落索引来自 `editable_paragraphs`，插件树须保留原段落的位置与 ID。
     pub fn snapshot(
         self: &Arc<Self>,
         edit_paragraph: Option<usize>,
         text: &str,
+        tree: Arc<Tree>,
+    ) -> Result<DocumentSnapshot, Code> {
+        let changes = edit_paragraph.into_iter().map(|i| (i, text));
+        let new_paragraph = if edit_paragraph.is_none() { text } else { "" };
+        self.snapshot_with_paragraphs(changes, new_paragraph, tree)
+    }
+
+    /// 组装所有可编辑段落与插件改动。插件树须保留这些段落的位置和 ID。
+    /// 没有原有可编辑段落时，`new_paragraph` 非空则追加一段。
+    pub fn snapshot_with_paragraphs<'a>(
+        self: &Arc<Self>,
+        paragraphs: impl IntoIterator<Item = (usize, &'a str)>,
+        new_paragraph: &str,
         mut tree: Arc<Tree>,
     ) -> Result<DocumentSnapshot, Code> {
-        let original_text = if let Some(i) = edit_paragraph {
+        let mut changed = !new_paragraph.is_empty() || !Arc::ptr_eq(&tree, &self.tree);
+        for (i, text) in paragraphs {
             let original = self.tree.nodes.get(i).ok_or(Code::DocMalformed)?;
             let candidate = tree.nodes.get(i).ok_or(Code::DocMalformed)?;
             if original.kind != "Paragraph"
@@ -103,12 +125,11 @@ impl DocumentSource {
             {
                 return Err(Code::DocMalformed);
             }
-            original.text.as_str()
-        } else {
-            ""
-        };
-        let body_edited = text != original_text;
-        let changed = body_edited || !Arc::ptr_eq(&tree, &self.tree);
+            if original.text != text {
+                Arc::make_mut(&mut tree).nodes[i].text = text.to_owned();
+                changed = true;
+            }
+        }
         if changed {
             let version = if tree.format_version < SUPPORTED_FORMAT
                 && tree.nodes.iter().any(|node| !node.props.is_default())
@@ -121,29 +142,25 @@ impl DocumentSource {
                 Arc::make_mut(&mut tree).format_version = version;
             }
         }
-        if body_edited {
+        if !new_paragraph.is_empty() {
             let current = Arc::make_mut(&mut tree);
-            if let Some(i) = edit_paragraph {
-                current.nodes.get_mut(i).ok_or(Code::DocMalformed)?.text = text.to_owned();
-            } else {
-                let ids: HashSet<_> = current.nodes.iter().map(|node| node.id.as_str()).collect();
-                let id = (1..)
-                    .map(|seq| format!("par-{seq:04}"))
-                    .find(|id| !ids.contains(id.as_str()))
-                    .unwrap_or_default();
-                let parent = current
-                    .nodes
-                    .iter()
-                    .position(|node| node.kind == "Document" && !node.unknown);
-                current.nodes.push(Node {
-                    id,
-                    kind: "Paragraph".into(),
-                    parent,
-                    unknown: false,
-                    text: text.to_owned(),
-                    props: Default::default(),
-                });
-            }
+            let ids: HashSet<_> = current.nodes.iter().map(|node| node.id.as_str()).collect();
+            let id = (1..)
+                .map(|seq| format!("par-{seq:04}"))
+                .find(|id| !ids.contains(id.as_str()))
+                .unwrap_or_default();
+            let parent = current
+                .nodes
+                .iter()
+                .position(|node| node.kind == "Document" && !node.unknown);
+            current.nodes.push(Node {
+                id,
+                kind: "Paragraph".into(),
+                parent,
+                unknown: false,
+                text: new_paragraph.to_owned(),
+                props: Default::default(),
+            });
         }
         Ok(DocumentSnapshot {
             source: Arc::clone(self),

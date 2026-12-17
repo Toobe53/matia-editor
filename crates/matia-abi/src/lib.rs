@@ -210,18 +210,22 @@ struct State {
     last_error: i32,
     /// 编辑态（H-14：命令面与事务面共用的最小编辑模型）
     editor: EditorState,
-    /// 当前编辑的独立正文段落，或由首次输入在文档末尾新建。
-    edit_paragraph: Option<usize>,
+    /// 可编辑段落按文档顺序对应的原始节点下标。
+    edit_paragraphs: Vec<usize>,
     /// 保存的两段式缓冲读取共用同一份快照。编辑和撤销/重做时清除。
     save_snapshot: Option<Arc<[u8]>>,
 }
 
 impl State {
     fn new(source: DocumentSource, font: Arc<[u8]>) -> Self {
-        let edit_paragraph = source.editable_paragraph();
-        let editor = edit_paragraph.map_or_else(EditorState::new, |i| {
-            EditorState::with_document(source.tree().nodes[i].text.clone(), 1)
-        });
+        let edit_paragraphs = source.editable_paragraphs();
+        let editor = EditorState::with_paragraphs(
+            edit_paragraphs
+                .iter()
+                .map(|&i| source.tree().nodes[i].text.clone())
+                .collect(),
+            1,
+        );
         Self {
             images: Vec::new(),
             plugin_store: std::env::var_os("HOME")
@@ -246,19 +250,38 @@ impl State {
             raster_page: 0,
             last_error: 0,
             editor,
-            edit_paragraph,
+            edit_paragraphs,
             save_snapshot: None,
         }
     }
 
     fn current_document(&self) -> Result<DocumentSnapshot, i32> {
         self.source
-            .snapshot(
-                self.edit_paragraph,
-                self.editor.text(),
+            .snapshot_with_paragraphs(
+                self.edit_paragraphs
+                    .iter()
+                    .copied()
+                    .zip(self.editor.paragraphs()),
+                if self.edit_paragraphs.is_empty() {
+                    self.editor.text()
+                } else {
+                    ""
+                },
                 self.heading_plugin.tree(self.source.tree()),
             )
             .map_err(|code| code as i32)
+    }
+
+    fn paragraph_ranges(&self) -> impl Iterator<Item = (usize, u64, u64, &str)> {
+        self.editor
+            .paragraphs()
+            .enumerate()
+            .scan(0, |start, (index, text)| {
+                let end = *start + text.len() as u64;
+                let entry = (index, *start, end, text);
+                *start = end + 1;
+                Some(entry)
+            })
     }
 
     fn snapshot(&mut self) -> Result<Arc<[u8]>, i32> {
@@ -895,13 +918,32 @@ pub unsafe extern "C" fn matia_redo(kernel: u64) -> i32 {
     not_implemented(kernel)
 }
 
-/// 设置选区（尚未实现：MT-8002）。
+/// 在单个可编辑段落内设置 UTF-8 选区，等值偏移放置光标。
+/// 偏移以 `matia_command_state` 的 `paragraphs` 为准：段落按文档顺序排列，
+/// 相邻段落起止位置相隔一个字节。越界、跨段或非字符边界返回 MT-8001。
 ///
 /// # Safety
-/// 参数见清单。
+/// `kernel` 在调用期间有效。
 #[no_mangle]
-pub unsafe extern "C" fn matia_selection_set(kernel: u64, _start: u64, _end: u64) -> i32 {
-    not_implemented(kernel)
+pub unsafe extern "C" fn matia_selection_set(kernel: u64, start: u64, end: u64) -> i32 {
+    unsafe {
+        domain_call(kernel, |st| {
+            let (index, base) = st
+                .paragraph_ranges()
+                .find(|&(_, first, last, _)| first <= start && start <= end && end <= last)
+                .map(|(index, base, _, _)| (index, base))
+                .ok_or(MT_INVALID)?;
+            if !st.editor.set_paragraph_selection(
+                index,
+                (start - base) as usize,
+                (end - base) as usize,
+            ) {
+                return Err(MT_INVALID);
+            }
+            st.last_error = 0;
+            Ok(MATIA_OK)
+        })
+    }
 }
 
 /// 页面几何（尚未实现：MT-8002）。
@@ -1060,33 +1102,29 @@ pub unsafe extern "C" fn matia_command_invoke(
     }
 }
 
-/// 把编辑态快照转成 JSON（字段顺序固定：text/cursor/selection/page/page_count/
-/// zoom_percent/undo_depth/redo_depth）。
-fn state_json(editor: &EditorState) -> String {
-    fn esc(s: &str) -> String {
-        let mut out = String::with_capacity(s.len() + 2);
-        for ch in s.chars() {
-            match ch {
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-                c => out.push(c),
-            }
-        }
-        out
-    }
-    let selection = match editor.selection() {
-        Some((start, end)) => format!("[{start},{end}]"),
-        None => "null".to_string(),
-    };
+/// `text`、`cursor`、`selection` 仍表示当前段内状态。
+fn state_json(st: &State) -> String {
+    let editor = &st.editor;
+    let paragraphs: Vec<_> = st
+        .paragraph_ranges()
+        .take(st.edit_paragraphs.len())
+        .map(|(index, start, end, text)| {
+            let id = &st.source.tree().nodes[st.edit_paragraphs[index]].id;
+            let preview: String = text.chars().take(40).collect();
+            serde_json::json!({"id": id, "start": start, "end": end, "preview": preview})
+        })
+        .collect();
+    let paragraph_id = st
+        .edit_paragraphs
+        .get(editor.paragraph())
+        .map(|&node| &st.source.tree().nodes[node].id);
+    let text = serde_json::json!(editor.text());
+    let selection = serde_json::json!(editor.selection());
+    let paragraph_id = serde_json::json!(paragraph_id);
+    let paragraphs = serde_json::json!(paragraphs);
     format!(
-        "{{\"text\":\"{}\",\"cursor\":{},\"selection\":{},\"page\":{},\"page_count\":{},\"zoom_percent\":{},\"undo_depth\":{},\"redo_depth\":{}}}",
-        esc(editor.text()),
+        "{{\"text\":{text},\"cursor\":{},\"selection\":{selection},\"page\":{},\"page_count\":{},\"zoom_percent\":{},\"undo_depth\":{},\"redo_depth\":{},\"paragraph_id\":{paragraph_id},\"paragraphs\":{paragraphs}}}",
         editor.cursor(),
-        selection,
         editor.page(),
         editor.page_count(),
         editor.zoom_percent(),
@@ -1095,7 +1133,8 @@ fn state_json(editor: &EditorState) -> String {
     )
 }
 
-/// 查询命令状态（H-14）：返回编辑态快照 JSON（UTF-8，见 [`state_json`]）。
+/// 查询命令状态，返回 UTF-8 JSON。`paragraph_id` 是当前段落 ID（尚无段落时为 null）。
+/// `paragraphs` 列出可编辑段落的 `id`、`start`、`end` 和 `preview`，供 [`matia_selection_set`] 使用。
 ///
 /// `id` 必须在 230 条注册表内（否则 MT-8001 / [`MATIA_ERR_INVALID`]）；输出缓冲
 /// 约定见 [`write_out`]。
@@ -1137,7 +1176,7 @@ pub unsafe extern "C" fn matia_command_state(
         record_error_locked(&mut st, MT_INVALID);
         return MATIA_ERR_INVALID;
     }
-    let json = state_json(&st.editor);
+    let json = state_json(&st);
     write_out(&mut st, json.as_bytes(), out_ptr, out_len)
 }
 
@@ -2010,6 +2049,83 @@ mod tests {
             ),
         ])
         .unwrap()
+    }
+
+    #[test]
+    fn selecting_editable_paragraphs_preserves_document_history_and_reopen() {
+        let _serial = serial();
+        let doc = "format_version\t4\ndoc-0001\tDocument\t-\t0\t\n\
+                   par-0001\tParagraph\t0\t0\t甲乙\n\
+                   h-0001\tHeading\t0\t0\t标题\n\
+                   par-0002\tParagraph\t0\t0\t丙丁\n";
+        unsafe {
+            let kernel = matia_open(doc.as_ptr(), doc.len()) as u64;
+            assert_ne!(kernel, 0);
+            let state = |kernel| {
+                serde_json::from_slice::<serde_json::Value>(&query(|p, n| {
+                    matia_command_state(kernel, b"edit.cmd00".as_ptr(), 10, p, n)
+                }))
+                .unwrap()
+            };
+            let save = || query(|p, n| matia_save(kernel, p, n));
+            let original = save();
+            let invoke = |id: &[u8]| {
+                matia_command_invoke(kernel, id.as_ptr(), id.len(), std::ptr::null(), 0)
+            };
+            let insert = |text: &str| matia_apply_txn(kernel, text.as_ptr(), text.len());
+
+            assert_eq!(state(kernel)["paragraph_id"], "par-0002");
+            assert_eq!(
+                state(kernel)["paragraphs"],
+                serde_json::json!([
+                    {"id":"par-0001","start":0,"end":6,"preview":"甲乙"},
+                    {"id":"par-0002","start":7,"end":13,"preview":"丙丁"}
+                ])
+            );
+            assert_eq!(matia_selection_set(kernel, 0, 3), MATIA_OK);
+            let selected = state(kernel);
+            assert_eq!(selected["selection"], serde_json::json!([0, 3]));
+            assert_eq!(selected["undo_depth"], 0);
+            assert_eq!(save(), original);
+            for (start, end) in [(1, 3), (6, 7), (3, 0), (14, 14)] {
+                assert_eq!(matia_selection_set(kernel, start, end), MATIA_ERR_INVALID);
+                assert_eq!(matia_last_error(kernel), MT_INVALID);
+                assert_eq!(state(kernel), selected);
+            }
+
+            assert_eq!(insert("新"), MATIA_OK);
+            let first_edit = save();
+            assert_eq!(state(kernel)["paragraphs"][1]["preview"], "丙丁");
+            assert_eq!(matia_selection_set(kernel, 13, 13), MATIA_OK);
+            assert_eq!(state(kernel)["undo_depth"], 1);
+            assert_eq!(insert("。"), MATIA_OK);
+            let both_edits = save();
+            let canonical = MtaArchive::open(&both_edits).unwrap();
+            assert_eq!(
+                std::str::from_utf8(canonical.canonical().unwrap()).unwrap(),
+                doc.replace("甲乙", "新乙").replace("丙丁", "丙丁。")
+            );
+            assert_eq!(matia_selection_set(kernel, 0, 0), MATIA_OK);
+            assert_eq!(invoke(b"edit.cmd00"), MATIA_OK);
+            assert_eq!(state(kernel)["paragraph_id"], "par-0002");
+            assert_eq!(save(), first_edit);
+            assert_eq!(matia_selection_set(kernel, 0, 0), MATIA_OK);
+            assert_eq!(state(kernel)["redo_depth"], 1);
+            assert_eq!(invoke(b"edit.cmd00"), MATIA_OK);
+            assert_eq!(save(), original);
+            assert_eq!(invoke(b"edit.cmd01"), MATIA_OK);
+            assert_eq!(invoke(b"edit.cmd01"), MATIA_OK);
+            assert_eq!(save(), both_edits);
+
+            let reopened = matia_open(both_edits.as_ptr(), both_edits.len()) as u64;
+            assert_ne!(reopened, 0);
+            assert_eq!(state(reopened)["text"], "丙丁。");
+            assert_eq!(matia_selection_set(reopened, 0, 0), MATIA_OK);
+            assert_eq!(state(reopened)["text"], "新乙");
+            assert_eq!(query(|p, n| matia_save(reopened, p, n)), both_edits);
+            assert_eq!(matia_kernel_close(reopened), MATIA_OK);
+            assert_eq!(matia_kernel_close(kernel), MATIA_OK);
+        }
     }
 
     #[test]

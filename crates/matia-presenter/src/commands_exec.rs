@@ -44,22 +44,27 @@ pub enum CommandOutcome {
     },
 }
 
-/// 编辑态快照（撤销/重做的单位）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Snapshot {
+struct Paragraph {
     text: String,
     cursor: usize,
     selection: Option<(usize, usize)>,
 }
 
+/// 编辑态快照（撤销/重做的单位）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Snapshot {
+    index: usize,
+    paragraph: Paragraph,
+}
+
 /// 最小编辑态：文档文本、光标、选区、页码与缩放；不依赖任何 UI。
 ///
-/// 光标与选区都用文档字节偏移表示，始终落在 UTF-8 字符边界上。
+/// 光标与选区都用段内字节偏移表示，始终落在 UTF-8 字符边界上。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorState {
-    text: String,
-    cursor: usize,
-    selection: Option<(usize, usize)>,
+    paragraphs: Vec<Paragraph>,
+    paragraph: usize,
     page: usize,
     page_count: usize,
     zoom_percent: u16,
@@ -81,10 +86,24 @@ impl EditorState {
 
     /// 用指定文本与页数新建编辑态（页数至少为 1，光标在开头）。
     pub fn with_document(text: impl Into<String>, page_count: usize) -> Self {
+        Self::with_paragraphs(vec![text.into()], page_count)
+    }
+
+    /// 按文档顺序载入可编辑段落，默认聚焦最后一段。无段落时准备一个空段。
+    pub fn with_paragraphs(mut paragraphs: Vec<String>, page_count: usize) -> Self {
+        if paragraphs.is_empty() {
+            paragraphs.push(String::new());
+        }
         Self {
-            text: text.into(),
-            cursor: 0,
-            selection: None,
+            paragraph: paragraphs.len() - 1,
+            paragraphs: paragraphs
+                .into_iter()
+                .map(|text| Paragraph {
+                    text,
+                    cursor: 0,
+                    selection: None,
+                })
+                .collect(),
             page: 0,
             page_count: page_count.max(1),
             zoom_percent: DEFAULT_ZOOM,
@@ -93,19 +112,45 @@ impl EditorState {
         }
     }
 
-    /// 当前文档文本。
+    /// 当前段落文本。
     pub fn text(&self) -> &str {
-        &self.text
+        &self.paragraphs[self.paragraph].text
+    }
+
+    /// 所有可编辑段落的文本，按文档顺序排列。
+    pub fn paragraphs(&self) -> impl Iterator<Item = &str> {
+        self.paragraphs
+            .iter()
+            .map(|paragraph| paragraph.text.as_str())
+    }
+
+    /// 当前段落在可编辑段落中的零基下标。
+    pub fn paragraph(&self) -> usize {
+        self.paragraph
+    }
+
+    /// 设置段内 UTF-8 选区。无效范围保持现状，合法选区切换不写入撤销栈。
+    pub fn set_paragraph_selection(&mut self, paragraph: usize, start: usize, end: usize) -> bool {
+        let Some(target) = self.paragraphs.get_mut(paragraph) else {
+            return false;
+        };
+        if target.text.get(start..end).is_none() {
+            return false;
+        }
+        self.paragraph = paragraph;
+        target.cursor = end;
+        target.selection = (start != end).then_some((start, end));
+        true
     }
 
     /// 当前光标字节偏移。
     pub fn cursor(&self) -> usize {
-        self.cursor
+        self.paragraphs[self.paragraph].cursor
     }
 
     /// 当前选区（`(start, end)` 字节偏移，`start <= end`）；无选区为 `None`。
     pub fn selection(&self) -> Option<(usize, usize)> {
-        self.selection
+        self.paragraphs[self.paragraph].selection
     }
 
     /// 当前页码（0 起始）。
@@ -134,33 +179,32 @@ impl EditorState {
     }
 
     /// 取当前状态快照。
-    fn snapshot(&self) -> Snapshot {
+    fn snapshot(&self, index: usize) -> Snapshot {
         Snapshot {
-            text: self.text.clone(),
-            cursor: self.cursor,
-            selection: self.selection,
+            index,
+            paragraph: self.paragraphs[index].clone(),
         }
     }
 
     /// 恢复到快照。
     fn restore(&mut self, snapshot: Snapshot) {
-        self.text = snapshot.text;
-        self.cursor = snapshot.cursor;
-        self.selection = snapshot.selection;
+        self.paragraph = snapshot.index;
+        self.paragraphs[self.paragraph] = snapshot.paragraph;
     }
 
     /// 在光标处插入或替换选区。一次撤销同时恢复原文、选区和光标。
     pub fn insert(&mut self, text: &str) {
-        let (start, end) = self.selection.unwrap_or((self.cursor, self.cursor));
-        if text.is_empty() || self.text.get(start..end).is_none() {
+        let (start, end) = self.selection().unwrap_or((self.cursor(), self.cursor()));
+        if text.is_empty() || self.text().get(start..end).is_none() {
             return;
         }
-        let before = self.snapshot();
+        let before = self.snapshot(self.paragraph);
         self.undo_stack.push(before);
         self.redo_stack.clear();
-        self.text.replace_range(start..end, text);
-        self.cursor = start + text.len();
-        self.selection = None;
+        let paragraph = &mut self.paragraphs[self.paragraph];
+        paragraph.text.replace_range(start..end, text);
+        paragraph.cursor = start + text.len();
+        paragraph.selection = None;
     }
 
     /// 撤销最近一次插入；撤销栈为空时状态不变并返回 `false`。
@@ -168,7 +212,7 @@ impl EditorState {
         let Some(snapshot) = self.undo_stack.pop() else {
             return false;
         };
-        let current = self.snapshot();
+        let current = self.snapshot(snapshot.index);
         self.redo_stack.push(current);
         self.restore(snapshot);
         true
@@ -179,7 +223,7 @@ impl EditorState {
         let Some(snapshot) = self.redo_stack.pop() else {
             return false;
         };
-        let current = self.snapshot();
+        let current = self.snapshot(snapshot.index);
         self.undo_stack.push(current);
         self.restore(snapshot);
         true
@@ -187,29 +231,31 @@ impl EditorState {
 
     /// 光标左移一个字符；有选区时折叠到选区起点。
     pub fn cursor_left(&mut self) {
-        if let Some((start, _)) = self.selection.take() {
-            self.cursor = start;
+        let paragraph = &mut self.paragraphs[self.paragraph];
+        if let Some((start, _)) = paragraph.selection.take() {
+            paragraph.cursor = start;
             return;
         }
-        self.cursor = self
+        paragraph.cursor = paragraph
             .text
             .char_indices()
             .rev()
-            .find(|(index, _)| *index < self.cursor)
+            .find(|(index, _)| *index < paragraph.cursor)
             .map_or(0, |(index, _)| index);
     }
 
     /// 光标右移一个字符；有选区时折叠到选区终点。
     pub fn cursor_right(&mut self) {
-        if let Some((_, end)) = self.selection.take() {
-            self.cursor = end;
+        let paragraph = &mut self.paragraphs[self.paragraph];
+        if let Some((_, end)) = paragraph.selection.take() {
+            paragraph.cursor = end;
             return;
         }
-        self.cursor = self
+        paragraph.cursor = paragraph
             .text
             .char_indices()
-            .find(|(index, _)| *index > self.cursor)
-            .map_or(self.text.len(), |(index, _)| index);
+            .find(|(index, _)| *index > paragraph.cursor)
+            .map_or(paragraph.text.len(), |(index, _)| index);
     }
 
     /// 上一页（已在首页则不变）。
@@ -223,11 +269,12 @@ impl EditorState {
         self.page = self.page.saturating_add(1).min(last);
     }
 
-    /// 全选：选区覆盖整篇文档，光标移到文末。
+    /// 全选：选区覆盖当前可编辑段落，光标移到段末。
     pub fn select_all(&mut self) {
-        let end = self.text.len();
-        self.cursor = end;
-        self.selection = Some((0, end));
+        let paragraph = &mut self.paragraphs[self.paragraph];
+        let end = paragraph.text.len();
+        paragraph.cursor = end;
+        paragraph.selection = Some((0, end));
     }
 
     /// 放大一档（上限 [`ZOOM_MAX`]）。
