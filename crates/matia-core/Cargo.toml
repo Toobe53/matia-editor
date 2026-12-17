@@ -19,6 +19,7 @@ matia-image.workspace = true
 # 图像解码/编码（T-075 / D-21）：纯 Rust（png/flate2/miniz_oxide，全 MIT/Apache-2.0/Zlib），
 # 已在 `deny.toml` 许可白名单内，**不需要**改动 deny.toml。v1 只接 PNG。
 png.workspace = true
+sha2 = "0.10"
 
 [dev-dependencies]
 proptest = "1"

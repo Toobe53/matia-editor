@@ -43,9 +43,12 @@ use export::ExportFormat;
 use heading_plugin::HeadingPlugin;
 use matia_core::error::Code;
 use matia_core::raster::Renderer;
-use matia_kernel::container::{self, MtaArchive, CANONICAL_ENTRY, MANIFEST_ENTRY};
+use matia_kernel::container::{
+    self, MtaArchive, CANONICAL_ENTRY, CONTENT_JSON_ENTRY, MANIFEST_ENTRY,
+};
 use matia_kernel::doc::{check_features, Node, Tree, SUPPORTED_FORMAT};
 use matia_kernel::layout::{LayoutResult, PageSetup};
+use matia_kernel::mtafile;
 use matia_presenter::commands_exec::{self, CommandOutcome, EditorState};
 use task::{Effect, TaskQueue};
 
@@ -272,13 +275,25 @@ impl State {
     }
 
     fn current_tree(&self) -> Arc<Tree> {
-        let tree = self.heading_plugin.tree(&self.tree);
-        if !self.edited() {
+        let mut tree = self.heading_plugin.tree(&self.tree);
+        let body_edited = self.edited();
+        if !body_edited && !self.heading_plugin.has_edit() {
             return tree;
         }
-        let mut tree = tree;
+        let version = if tree.format_version < SUPPORTED_FORMAT
+            && tree.nodes.iter().any(|node| !node.props.is_default())
+        {
+            SUPPORTED_FORMAT
+        } else {
+            tree.format_version.max(3)
+        };
+        if tree.format_version != version {
+            Arc::make_mut(&mut tree).format_version = version;
+        }
+        if !body_edited {
+            return tree;
+        }
         let current = Arc::make_mut(&mut tree);
-        current.format_version = current.format_version.max(3);
         if let Some(i) = self.edit_paragraph {
             current.nodes[i].text = self.editor.text().to_owned();
         } else {
@@ -331,10 +346,13 @@ impl State {
         let mut extras = Vec::new();
         let manifest = if container {
             let archive = MtaArchive::open(&self.doc).map_err(|e| e.code as i32)?;
-            extras =
-                matia_kernel::mtafile::passthrough_entries(&self.doc).map_err(|e| e.code as i32)?;
-            // content.json describes the source tree, which has changed.
-            extras.retain(|(name, _)| name != "content.json");
+            if let Some(json) = archive.content_json() {
+                if !mtafile::can_drop_content_json(&self.tree, json) {
+                    return Err(Code::DocMalformed as i32);
+                }
+            }
+            extras = mtafile::passthrough_entries(&self.doc).map_err(|e| e.code as i32)?;
+            extras.retain(|(name, _)| name != CONTENT_JSON_ENTRY);
             let original = archive.manifest().ok_or(MT_CONTAINER)?;
             if tree.format_version != self.tree.format_version {
                 let mut manifest: serde_json::Value =
@@ -357,7 +375,7 @@ impl State {
                 .iter()
                 .map(|(name, data)| (name.as_str(), data.as_slice())),
         );
-        container::encode(&entries)
+        container::encode_with_refreshed_checksums(&entries)
             .map(Arc::from)
             .map_err(|e| e.code as i32)
     }
@@ -910,6 +928,7 @@ pub unsafe extern "C" fn matia_release_frame(h: *mut MatiaHandle, view: *const F
 }
 
 /// 将当前文档序列化为 `.mta` 容器字节，遵循两段式缓冲约定。
+/// 编辑后若无法无损移除旧 `content.json`，返回 [`MATIA_ERR_INVALID`] 并记 MT-1002。
 ///
 /// # Safety
 /// `kernel` 必须有效。`out_len` 指向可写容量/长度槽，非空 `out_ptr` 指向
@@ -1950,7 +1969,8 @@ fn parse_document(doc: &[u8]) -> Result<Tree, i32> {
             Some(v) => v,
             None => return Err(MT_CONTAINER),
         };
-        return Tree::from_canonical_bytes(canonical).map_err(|e| e.code.number() as i32);
+        return mtafile::read_tree_with_json_props(canonical, archive.content_json())
+            .map_err(|e| e.code.number() as i32);
     }
     Tree::from_canonical_bytes(doc).map_err(|e| e.code.number() as i32)
 }
@@ -1991,6 +2011,8 @@ fn json_string_array(json: &[u8], key: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matia_kernel::container::CHECKSUMS_ENTRY;
+    use sha2::{Digest, Sha256};
 
     /// 单测串行锁：全局 last_error 在并行测试间会互相覆盖。
     static TEST_SERIAL: Mutex<()> = Mutex::new(());
@@ -2013,6 +2035,29 @@ mod tests {
         let mut bytes = vec![0; size as usize];
         assert_eq!(call(bytes.as_mut_ptr(), &mut size), MATIA_OK);
         bytes
+    }
+
+    fn assert_checksums(doc: &[u8], with_sizes: bool) {
+        let entries = container::read_entries(doc).unwrap();
+        let checksum = |data| format!("{:x}", Sha256::digest(data));
+        let manifest = entries
+            .iter()
+            .find(|(name, _)| name == CHECKSUMS_ENTRY)
+            .unwrap();
+        let text = std::str::from_utf8(&manifest.1).unwrap();
+        let mut records = text.lines();
+        for (name, data) in entries.iter().filter(|(name, _)| name != CHECKSUMS_ENTRY) {
+            let (hash, fields) = records.next().unwrap().split_once("  ").unwrap();
+            assert_eq!(hash, checksum(data), "{name}");
+            if with_sizes {
+                let (size, listed) = fields.trim_start().split_once("  ").unwrap();
+                assert_eq!(size.parse::<usize>().unwrap(), data.len(), "{name}");
+                assert_eq!(listed, name);
+            } else {
+                assert_eq!(fields, name);
+            }
+        }
+        assert_eq!(records.next(), None);
     }
 
     pub(super) fn test_dir(label: &str) -> std::path::PathBuf {
@@ -2125,6 +2170,121 @@ mod tests {
             assert_eq!(query(|p, n| matia_save(kernel, p, n)), doc);
             assert_eq!(invoke(b"edit.cmd01"), MATIA_OK);
             assert_eq!(query(|p, n| matia_save(kernel, p, n)), saved);
+            assert_eq!(matia_kernel_close(kernel), MATIA_OK);
+        }
+    }
+
+    fn v3_book(section_props: &serde_json::Value) -> Vec<u8> {
+        let canonical = "format_version\t3\ndoc-0001\tDocument\t-\t0\t\n\
+                         sec-0002\tSection\t0\t0\t\nh-0003\tHeading\t1\t0\t第一章\n\
+                         par-0004\tParagraph\t1\t0\t正文一段。\nh-0005\tHeading\t1\t0\t第一节\n";
+        let json = serde_json::json!({"root":{"id":"doc-0001","type":"Document","text":"","children":[
+            {"id":"sec-0002","type":"Section","text":"","props":section_props,"children":[
+                {"id":"h-0003","type":"Heading","text":"第一章","props":{"level":1}},
+                {"id":"par-0004","type":"Paragraph","text":"正文一段。"},
+                {"id":"h-0005","type":"Heading","text":"第一节","props":{"level":2,"font_size":14000}}
+            ]}]}}).to_string();
+        container::encode(&[
+            (MANIFEST_ENTRY, br#"{"format_version":3,"title":"Legacy"}"#),
+            (CANONICAL_ENTRY, canonical.as_bytes()),
+            ("content.json", json.as_bytes()),
+            (
+                CHECKSUMS_ENTRY,
+                format!("{:x}  content.json\n", Sha256::digest(json.as_bytes())).as_bytes(),
+            ),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn v3_properties_survive_body_edit_and_reopen() {
+        let _serial = serial();
+        let doc = v3_book(&serde_json::json!({}));
+        unsafe {
+            let kernel = matia_open(doc.as_ptr(), doc.len()) as u64;
+            assert_ne!(kernel, 0);
+            assert_eq!(query(|p, n| matia_save(kernel, p, n)), doc);
+            assert_eq!(matia_apply_txn(kernel, b"!".as_ptr(), 1), MATIA_OK);
+            let saved = query(|p, n| matia_save(kernel, p, n));
+            let reopened = matia_open(saved.as_ptr(), saved.len());
+            assert!(!reopened.is_null());
+            let archive = MtaArchive::open(&saved).unwrap();
+            let manifest: serde_json::Value =
+                serde_json::from_slice(archive.manifest().unwrap()).unwrap();
+            assert_eq!(
+                manifest,
+                serde_json::json!({"format_version":4,"title":"Legacy"})
+            );
+            assert!(archive.content_json().is_none());
+            assert_checksums(&saved, false);
+            let tree = (*reopened).state.lock().unwrap().current_tree();
+            assert_eq!(tree.format_version, 4);
+            assert_eq!(tree.nodes[2].props.heading_level, Some(1));
+            assert!(tree.nodes[3].text.contains('!'));
+            assert_eq!(tree.nodes[4].props.heading_level, Some(2));
+            assert_eq!(tree.nodes[4].props.font_size.unwrap().milli(), 14_000);
+            assert_eq!(query(|p, n| matia_save(reopened as u64, p, n)), saved);
+            assert_eq!(matia_kernel_close(reopened as u64), MATIA_OK);
+            assert_eq!(matia_kernel_close(kernel), MATIA_OK);
+        }
+    }
+
+    #[test]
+    fn v3_unknown_properties_block_lossy_save() {
+        let _serial = serial();
+        let book = v3_book(&serde_json::json!({"columns":2,"header_odd":"第一章"}));
+        unsafe {
+            let handle = matia_open(book.as_ptr(), book.len());
+            assert!(!handle.is_null());
+            let kernel = handle as u64;
+            let tree = (*handle).state.lock().unwrap().current_tree();
+            assert_eq!(tree.nodes[2].props.heading_level, Some(1));
+            assert_eq!(tree.nodes[4].props.heading_level, Some(2));
+            assert_eq!(tree.nodes[4].props.font_size.unwrap().milli(), 14_000);
+            assert_eq!(query(|p, n| matia_save(kernel, p, n)), book);
+            assert_eq!(matia_apply_txn(kernel, b"!".as_ptr(), 1), MATIA_OK);
+            let mut len = 0;
+            assert_eq!(
+                matia_save(kernel, std::ptr::null_mut(), &mut len),
+                MATIA_ERR_INVALID
+            );
+            assert_eq!(matia_last_error(kernel), Code::DocMalformed as i32);
+            assert_eq!(len, 0);
+            assert_eq!(
+                matia_command_invoke(kernel, b"edit.cmd00".as_ptr(), 10, std::ptr::null(), 0),
+                MATIA_OK
+            );
+            assert_eq!(query(|p, n| matia_save(kernel, p, n)), book);
+            assert_eq!(matia_kernel_close(kernel), MATIA_OK);
+        }
+    }
+
+    #[test]
+    fn demo_body_edit_refreshes_checksums() {
+        let _serial = serial();
+        let demo = include_bytes!("../../../bench/beta-demo/demo.mta");
+        unsafe {
+            let kernel = matia_open(demo.as_ptr(), demo.len()) as u64;
+            assert_ne!(kernel, 0);
+            assert_eq!(matia_apply_txn(kernel, b"!".as_ptr(), 1), MATIA_OK);
+            let saved = query(|p, n| matia_save(kernel, p, n));
+            assert_checksums(&saved, true);
+            let archive = MtaArchive::open(&saved).unwrap();
+            for name in [
+                "anim/source.json",
+                "resources/figs/demo-figure.png",
+                "resources/figs/demo-vector.mvec",
+            ] {
+                let original = container::read_entry(demo, name).unwrap();
+                assert_eq!(container::read_entry(&saved, name), Some(original));
+            }
+            assert!(std::str::from_utf8(archive.canonical().unwrap())
+                .unwrap()
+                .contains('!'));
+            let reopened = matia_open(saved.as_ptr(), saved.len()) as u64;
+            assert_ne!(reopened, 0);
+            assert_eq!(query(|p, n| matia_save(reopened, p, n)), saved);
+            assert_eq!(matia_kernel_close(reopened), MATIA_OK);
             assert_eq!(matia_kernel_close(kernel), MATIA_OK);
         }
     }
@@ -2598,10 +2758,14 @@ mod tests {
             assert!(expected.contains(insert));
             assert_eq!(after_archive.canonical(), Some(expected.as_bytes()));
             assert_eq!(after_archive.manifest(), before_archive.manifest());
-            assert_eq!(
-                matia_kernel::mtafile::passthrough_entries(&after).unwrap(),
-                matia_kernel::mtafile::passthrough_entries(&before).unwrap(),
-            );
+            assert_checksums(&before, true);
+            assert_checksums(&after, true);
+            let attachments = |doc| {
+                let mut entries = matia_kernel::mtafile::passthrough_entries(doc).unwrap();
+                entries.retain(|(name, _)| name != CHECKSUMS_ENTRY);
+                entries
+            };
+            assert_eq!(attachments(&after), attachments(&before),);
             let reopened = matia_open(after.as_ptr(), after.len()) as u64;
             assert_ne!(reopened, 0);
             assert_eq!(query(|p, n| matia_save(reopened, p, n)), after);

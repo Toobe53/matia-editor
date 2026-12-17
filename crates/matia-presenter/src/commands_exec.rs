@@ -149,16 +149,17 @@ impl EditorState {
         self.selection = snapshot.selection;
     }
 
-    /// 在光标处插入文本，并把插入前状态压入撤销栈（同时清空重做栈）。
+    /// 在光标处插入或替换选区。一次撤销同时恢复原文、选区和光标。
     pub fn insert(&mut self, text: &str) {
-        if !self.text.is_char_boundary(self.cursor) {
+        let (start, end) = self.selection.unwrap_or((self.cursor, self.cursor));
+        if text.is_empty() || self.text.get(start..end).is_none() {
             return;
         }
         let before = self.snapshot();
         self.undo_stack.push(before);
         self.redo_stack.clear();
-        self.text.insert_str(self.cursor, text);
-        self.cursor += text.len();
+        self.text.replace_range(start..end, text);
+        self.cursor = start + text.len();
         self.selection = None;
     }
 

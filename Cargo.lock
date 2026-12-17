@@ -1362,6 +1362,7 @@ dependencies = [
  "matia-kernel",
  "matia-presenter",
  "serde_json",
+ "sha2",
  "skrifa 0.50.0",
 ]
 
@@ -1396,6 +1397,7 @@ dependencies = [
  "png 0.17.16",
  "proptest",
  "read-fonts 0.47.0",
+ "sha2",
  "skrifa 0.50.0",
 ]
 

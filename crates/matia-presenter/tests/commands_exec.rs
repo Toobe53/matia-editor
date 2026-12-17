@@ -122,6 +122,29 @@ fn test_select_all_command_selects_whole_document() {
 }
 
 #[test]
+fn selected_text_is_replaced_in_one_undoable_edit() {
+    let original = "原文🌙abc";
+    let mut state = EditorState::with_document(original, 1);
+    assert_eq!(execute("edit.cmd06", &mut state), CommandOutcome::Done);
+    state.insert("新字🦀");
+    assert_eq!(state.text(), "新字🦀");
+    assert_eq!(state.cursor(), "新字🦀".len());
+    assert_eq!(state.selection(), None);
+    assert_eq!(state.undo_depth(), 1);
+    assert!(state.undo());
+    assert_eq!(state.text(), original);
+    assert_eq!(state.selection(), Some((0, original.len())));
+    assert_eq!(state.cursor(), original.len());
+    assert!(state.redo());
+    assert_eq!(state.text(), "新字🦀");
+    assert_eq!(state.selection(), None);
+    assert!(state.undo());
+    state.insert("另一次");
+    assert_eq!(state.text(), "另一次");
+    assert!(!state.redo());
+}
+
+#[test]
 fn test_zoom_in_command_steps_and_clamps() {
     let mut state = EditorState::new();
     assert_eq!(state.zoom_percent(), 100);

@@ -43,8 +43,10 @@
 
 #![deny(missing_docs)]
 
+use std::collections::HashMap;
+
 use crate::doc::{NodeProps, Tree, SUPPORTED_FORMAT};
-use crate::error::{Code, MatiaError, Result};
+use crate::error::Result;
 use crate::geom::Length;
 
 /// `.mta` 容器的本地文件头（zip local file header）。
@@ -84,42 +86,94 @@ const ZIP_LOCAL: [u8; 4] = [0x50, 0x4b, 0x03, 0x04];
 /// # }
 /// ```
 pub fn v3_to_v4(bytes: &[u8]) -> Result<Tree> {
-    // 1) 取 canonical（+ 可选的 content.json）
-    let (canonical, content_json) = if bytes.starts_with(&ZIP_LOCAL) {
+    let mut tree = if bytes.starts_with(&ZIP_LOCAL) {
         let ar = crate::container::MtaArchive::open(bytes)?;
-        let canonical = ar.canonical().unwrap_or(&[]).to_vec();
-        (canonical, ar.content_json().map(<[u8]>::to_vec))
+        read_tree_with_json_props(ar.canonical().unwrap_or(&[]), ar.content_json())?
     } else {
-        (bytes.to_vec(), None)
+        Tree::from_canonical_bytes(bytes)?
     };
-
-    // 2) 解析 canonical。v1–v3 读进来 props 全默认；v4 的第 6 列直接生效。
-    let text = std::str::from_utf8(&canonical).map_err(|_| {
-        MatiaError::new(
-            Code::DocMalformed,
-            "content.canonical 不是合法 UTF-8（.mta 的 canonical 必须是文本）",
-        )
-    })?;
-    let mut tree = Tree::from_canonical(text)?;
-
-    // 3) canonical 没带属性（= 输入是 v1–v3，或 v4 但全默认）时，从 content.json 补。
-    //    已带的属性不被覆盖：canonical 是权威形态。
-    if content_json.as_deref().is_some_and(|j| !j.is_empty()) {
-        if let Some(json) = content_json
-            .as_deref()
-            .and_then(|j| std::str::from_utf8(j).ok())
-        {
-            if let Some(root) = json_parse(json) {
-                merge_content_json_props(&mut tree, &root);
-            }
-            // content.json 解析失败/不是 UTF-8：**忽略**。它是可选的人读形态，
-            // 正文与属性都有 canonical 兜底；为它拒绝打开整份文档是错的取舍。
-        }
-    }
-
-    // 4) 显式升版（这是本函数唯一允许改版本号的地方）
     tree.format_version = SUPPORTED_FORMAT;
     Ok(tree)
+}
+
+/// 读出 canonical 树并按节点 ID 从 `content.json` 补属性，保留源格式版本。
+///
+/// canonical 中已有的属性优先。JSON 读不出时仍可打开正文。
+pub fn read_tree_with_json_props(canonical: &[u8], content_json: Option<&[u8]>) -> Result<Tree> {
+    let mut tree = Tree::from_canonical_bytes(canonical)?;
+    if let Some(root) = content_json.and_then(parse_content_json) {
+        merge_content_json_props(&mut tree, &root);
+    }
+    Ok(tree)
+}
+
+fn parse_content_json(bytes: &[u8]) -> Option<Json> {
+    json_parse(std::str::from_utf8(bytes).ok()?)
+}
+
+/// 检查内容修改后能否移除旧 `content.json`，避免丢失 canonical 无法表达的字段。
+/// `tree` 是修改前、已通过 [`read_tree_with_json_props`] 补齐属性的树。
+pub fn can_drop_content_json(tree: &Tree, bytes: &[u8]) -> bool {
+    let Some(Json::Obj(fields)) = parse_content_json(bytes) else {
+        return false;
+    };
+    if fields.is_empty() {
+        return true;
+    }
+    let [(key, root)] = fields.as_slice() else {
+        return false;
+    };
+    if key != "root" {
+        return false;
+    }
+    let indices: HashMap<_, _> = tree
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.id.as_str(), index))
+        .collect();
+    let mut next_index = 0;
+    let mut pending = vec![(None, root)];
+    while let Some((parent, input)) = pending.pop() {
+        let Some(fields) = input.as_object() else {
+            return false;
+        };
+        let id = object_get(fields, "id").and_then(Json::as_str);
+        let Some(&index) = id.and_then(|id| indices.get(id)) else {
+            return false;
+        };
+        let node = &tree.nodes[index];
+        if index < next_index || parent != node.parent {
+            return false;
+        }
+        next_index = index + 1;
+        for (field_index, (key, value)) in fields.iter().enumerate() {
+            if object_get(&fields[..field_index], key).is_some() {
+                return false;
+            }
+            match (key.as_str(), value) {
+                ("id", Json::Str(id)) if id == &node.id => {}
+                ("text", Json::Str(text)) if text == &node.text => {}
+                ("type", Json::Str(kind)) if kind == &node.kind => {}
+                ("children", Json::Arr(children)) => {
+                    pending.extend(children.iter().rev().map(|child| (Some(index), child)));
+                }
+                ("props", Json::Obj(props)) => {
+                    let represented = props.iter().enumerate().all(|(index, prop)| {
+                        let parsed = props_from_json(std::slice::from_ref(prop), &node.kind);
+                        !parsed.is_default()
+                            && merge_props(parsed, node.props) == node.props
+                            && object_get(&props[..index], &prop.0).is_none()
+                    });
+                    if !represented {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+    }
+    true
 }
 
 /// 从 `content.json` 的 `root` 里把认识的属性合并进树。
@@ -143,18 +197,21 @@ fn merge_content_json_props(tree: &mut Tree, root: &Json) {
     let Some(node_root) = object_get(obj, "root") else {
         return;
     };
-    // 广度优先遍历整棵节点树，把 (id, props, type) 收进一张表 —— 用 Vec 保序，
-    // 不引 HashMap：迁移结果必须与迭代序无关（同 id 重复时**先到者生效**）。
-    let mut found: Vec<(String, NodeProps)> = Vec::new();
+    // 按 JSON 的文档顺序补属性，哈希表只用于按 ID 查找。
+    let mut nodes: HashMap<_, _> = tree
+        .nodes
+        .iter_mut()
+        .rev()
+        .map(|node| (node.id.as_str(), &mut node.props))
+        .collect();
     let mut queue: Vec<&Json> = vec![node_root];
     while let Some(n) = queue.pop() {
         let Some(o) = n.as_object() else { continue };
         let id = object_get(o, "id").and_then(Json::as_str).unwrap_or("");
         let ty = object_get(o, "type").and_then(Json::as_str).unwrap_or("");
         if let Some(props) = object_get(o, "props").and_then(Json::as_object) {
-            let p = props_from_json(props, ty);
-            if !p.is_default() && !id.is_empty() {
-                found.push((id.to_string(), p));
+            if let Some(target) = nodes.get_mut(id).filter(|_| !id.is_empty()) {
+                **target = merge_props(**target, props_from_json(props, ty));
             }
         }
         if let Some(children) = object_get(o, "children").and_then(Json::as_array) {
@@ -162,11 +219,6 @@ fn merge_content_json_props(tree: &mut Tree, root: &Json) {
             for c in children.iter().rev() {
                 queue.push(c);
             }
-        }
-    }
-    for (id, p) in found {
-        if let Some(node) = tree.nodes.iter_mut().find(|n| n.id == id) {
-            node.props = merge_props(node.props, p);
         }
     }
 }
@@ -475,6 +527,7 @@ impl<'a> Parser<'a> {
 mod tests {
     use super::*;
     use crate::doc::Node;
+    use crate::error::Code;
 
     fn v3_canonical() -> String {
         "format_version\t3\n\
@@ -569,6 +622,32 @@ mod tests {
             tree.nodes[2].text, "第一章",
             "合并属性不许改正文（最长的不变量）"
         );
+    }
+
+    #[test]
+    fn test_json_removal_requires_represented_fields_and_structure() {
+        let canonical = v3_canonical();
+        let json = content_json_v3();
+        let tree = read_tree_with_json_props(canonical.as_bytes(), Some(json.as_bytes())).unwrap();
+        assert_eq!(tree.format_version, 3);
+        assert!(!can_drop_content_json(&tree, json.as_bytes()));
+
+        let json = json.replace(r#""props":{"columns":2,"header_odd":"第一章"},"#, "");
+        assert!(can_drop_content_json(&tree, json.as_bytes()));
+        // 节点 ID、顺序、正文和属性都一致，但三项子节点错误地挂在 Document 上。
+        let misparented = r#"{"root":{"id":"doc-0001","type":"Document","text":"","children":[
+            {"id":"sec-0002","type":"Section","text":"","children":[]},
+            {"id":"h-0003","type":"Heading","text":"第一章","props":{"level":1}},
+            {"id":"par-0004","type":"Paragraph","text":"正文一段。"},
+            {"id":"h-0005","type":"Heading","text":"第一节","props":{"level":2,"font_size":14000}}
+        ]}}"#;
+        assert!(json_parse(misparented).is_some());
+        assert!(!can_drop_content_json(&tree, misparented.as_bytes()));
+        let duplicate = json
+            .replace("par-0004", "h-0003")
+            .replace("Paragraph", "Heading")
+            .replace("正文一段。", "第一章");
+        assert!(!can_drop_content_json(&tree, duplicate.as_bytes()));
     }
 
     #[test]

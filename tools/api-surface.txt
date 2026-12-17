@@ -142,6 +142,7 @@ matia-core/compute/sort.rs	sort_by	非契约
 matia-core/container.rs	canonical	非契约
 matia-core/container.rs	content_json	非契约
 matia-core/container.rs	encode	非契约
+matia-core/container.rs	encode_with_refreshed_checksums	非契约
 matia-core/container.rs	entries	非契约
 matia-core/container.rs	manifest	非契约
 matia-core/container.rs	open	非契约
@@ -316,6 +317,8 @@ matia-core/line/mod.rs	is_tail_forbidden	非契约
 matia-core/line/mod.rs	last_char	非契约
 matia-core/line/mod.rs	tokenize_items	非契约
 matia-core/line/mod.rs	tokenize_items_shaped	非契约
+matia-core/migrate.rs	can_drop_content_json	非契约
+matia-core/migrate.rs	read_tree_with_json_props	非契约
 matia-core/migrate.rs	v3_to_v4	非契约
 matia-core/mtafile.rs	passthrough_entries	非契约
 matia-core/mtafile.rs	save_book	非契约

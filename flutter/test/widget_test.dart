@@ -40,6 +40,7 @@ class _DesktopDocument extends _FakeDocument implements MatiaDesktopDocument {
   final List<String> exportedDecks = [];
   Completer<void>? pendingExport;
   Completer<void>? pendingDeckExport;
+  Object? saveError;
   String? savedPath;
   String? savedText;
   bool disposed = false;
@@ -49,6 +50,7 @@ class _DesktopDocument extends _FakeDocument implements MatiaDesktopDocument {
 
   @override
   Future<void> saveCopy(String path) async {
+    if (saveError case final error?) throw error;
     savedPath = path;
     savedText = (await editor.fetchState()).text;
   }
@@ -245,6 +247,134 @@ void main() {
       app.MatiaFileAction.exportMdeck,
       app.MatiaFileAction.exportMdeck,
     ]);
+  });
+
+  testWidgets('输入草稿跨预览、工作区和取消换档保留；保存前明确置入且不重复', (tester) async {
+    final doc = _DesktopDocument();
+    var picks = 0;
+    await tester.pumpWidget(
+      app.MatiaShellApp(
+        documentOpener: (path) async {
+          if (path != app.defaultDocumentPath) throw StateError('无法打开');
+          return doc;
+        },
+        pathPicker: (action) async {
+          picks++;
+          return 'test.mta';
+        },
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    Future<void> tap(Finder finder) async {
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    final input = find.byKey(const Key('editor-input'));
+    await tap(find.text('编辑正文段落'));
+    await tester.enterText(input, '还没有点置入');
+    // 测试环境异步解码期间进度指示器会持续请求帧；这里验证的是预览切换。
+    await tester.tap(find.text('查看排版'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byType(MatiaReader), findsOneWidget);
+    expect(input, findsNothing);
+    await tap(find.text('编辑正文段落'));
+    expect(tester.widget<TextField>(input).controller!.text, '还没有点置入');
+    await tap(find.text('打开 .mta'));
+    await tap(find.text('取消'));
+    await tap(find.text('打开 .mta'));
+    await tap(find.text('继续'));
+    expect(doc.disposed, isFalse);
+    expect(tester.widget<TextField>(input).controller!.text, '还没有点置入');
+    await tap(find.byKey(const Key('matia-ws-publish')));
+    await tap(find.text('导出 PDF'));
+    await tap(find.text('取消'));
+    expect(picks, 2);
+    expect(doc.exported, isEmpty);
+    await tap(find.byKey(const Key('matia-ws-editor')));
+    expect(tester.widget<TextField>(input).controller!.text, '还没有点置入');
+    await tap(find.byKey(const Key('matia-ws-publish')));
+    await tap(find.text('保存文档副本'));
+    await tap(find.text('继续'));
+    expect(doc.savedText, '还没有点置入');
+    await tap(find.text('保存文档副本'));
+    expect(doc.savedText, '还没有点置入');
+    expect((await doc.editor.fetchState()).undoDepth, 1);
+  });
+
+  testWidgets('退出时取消、取消保存都保留草稿或已置入的改动', (tester) async {
+    final doc = _DesktopDocument();
+    await tester.pumpWidget(
+      app.MatiaShellApp(
+        documentOpener: (_) async => doc,
+        pathPicker: (_) async => null,
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('编辑正文段落'));
+    await tester.pumpAndSettle();
+    final input = find.byKey(const Key('editor-input'));
+    await tester.enterText(input, '今天');
+    final exit = tester.binding.handleRequestAppExit();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(await exit, ui.AppExitResponse.cancel);
+    expect(tester.widget<TextField>(input).controller!.text, '今天');
+    final save = tester.binding.handleRequestAppExit();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存副本后退出'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('继续'));
+    await tester.pumpAndSettle();
+    expect(await save, ui.AppExitResponse.cancel);
+    expect((await doc.editor.fetchState()).text, '今天');
+    final discard = tester.binding.handleRequestAppExit();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('放弃并退出'));
+    await tester.pumpAndSettle();
+    expect(await discard, ui.AppExitResponse.exit);
+  });
+
+  testWidgets('退出保存失败后仍看到正文和原因，重试成功只置入一次', (tester) async {
+    final doc = _DesktopDocument(text: '已经写下')
+      ..saveError = const MatiaAbiException('生成文档副本失败', code: 1002);
+    await tester.pumpWidget(
+      app.MatiaShellApp(
+        documentOpener: (_) async => doc,
+        pathPicker: (_) async => 'retry.mta',
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    Future<void> tap(String text) async {
+      await tester.tap(find.text(text));
+      await tester.pumpAndSettle();
+    }
+
+    await tap('编辑正文段落');
+    await tester.enterText(find.byKey(const Key('editor-input')), '的草稿🍃');
+    final failed = tester.binding.handleRequestAppExit();
+    await tester.pumpAndSettle();
+    await tap('保存副本后退出');
+    await tap('继续');
+    expect(await failed, ui.AppExitResponse.cancel);
+    expect(doc.disposed, isFalse);
+    expect(doc.savedPath, isNull);
+    expect(find.text('已经写下的草稿🍃'), findsOneWidget);
+    expect(find.textContaining('MT-1002'), findsOneWidget);
+    expect(find.textContaining('保留'), findsOneWidget);
+
+    doc.saveError = null;
+    final retry = tester.binding.handleRequestAppExit();
+    await tester.pumpAndSettle();
+    await tap('保存副本后退出');
+    expect(await retry, ui.AppExitResponse.exit);
+    expect(doc.savedText, '已经写下的草稿🍃');
+    expect((await doc.editor.fetchState()).undoDepth, 1);
   });
 
   testWidgets('标题插件需授权，失败后可重试，成功与撤销刷新页面', (tester) async {

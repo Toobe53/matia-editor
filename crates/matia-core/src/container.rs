@@ -74,6 +74,8 @@
 
 use std::collections::HashSet;
 
+use sha2::{Digest, Sha256};
+
 use crate::error::{Code, MatiaError, Result};
 
 /// `manifest.json` 条目名（必需）。
@@ -82,6 +84,8 @@ pub const MANIFEST_ENTRY: &str = "manifest.json";
 pub const CANONICAL_ENTRY: &str = "content.canonical";
 /// `content.json` 条目名（可选，人读形态；引擎不用它排版）。
 pub const CONTENT_JSON_ENTRY: &str = "content.json";
+/// 可选的 SHA-256 完整性清单。
+pub const CHECKSUMS_ENTRY: &str = "meta/checksums.txt";
 
 /// 单条目解压上限（zip bomb 防线）。
 ///
@@ -589,6 +593,51 @@ impl MtaArchive {
 }
 
 // ---------------------------------------------------------------- 编码（写回）
+
+/// 使用最终条目内容重写已有 SHA-256 清单，再编码容器。
+///
+/// 清单不对自身取哈希。保留样本使用的可选字节数列，也支持规范的双列格式。
+pub fn encode_with_refreshed_checksums(entries: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+    let Some(index) = entries
+        .iter()
+        .position(|(name, _)| *name == CHECKSUMS_ENTRY)
+    else {
+        return encode(entries);
+    };
+    let previous = entries[index].1;
+    let include_size = std::str::from_utf8(previous).is_ok_and(|text| {
+        text.lines().any(|line| {
+            let Some((hash, rest)) = line.split_once("  ") else {
+                return false;
+            };
+            let unpadded = rest.trim_start_matches(' ');
+            hash.len() == 64
+                && unpadded.split_once("  ").is_some_and(|(size, name)| {
+                    rest.len() - unpadded.len() + size.len() >= 8
+                        && size.parse::<usize>().is_ok()
+                        && !name.is_empty()
+                })
+        })
+    });
+    let mut checksums = String::new();
+    for (name, data) in entries.iter().copied() {
+        if name == CHECKSUMS_ENTRY {
+            continue;
+        }
+        if name.contains(['\n', '\r']) {
+            return Err(unencodable(format!("校验清单的条目名含换行：{name:?}")));
+        }
+        let hash = Sha256::digest(data);
+        if include_size {
+            checksums.push_str(&format!("{hash:x}  {:8}  {name}\n", data.len()));
+        } else {
+            checksums.push_str(&format!("{hash:x}  {name}\n"));
+        }
+    }
+    let mut updated = entries.to_vec();
+    updated[index].1 = checksums.as_bytes();
+    encode(&updated)
+}
 
 /// 条目数上限（EOCD 的条目计数字段是 u16；ZIP64 不支持，理由同读取侧）。
 const MAX_ENCODED_ENTRIES: usize = u16::MAX as usize;

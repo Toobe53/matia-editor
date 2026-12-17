@@ -14,18 +14,28 @@ class MatiaEditorWorkspace extends StatefulWidget {
     required this.session,
     this.title = '编辑',
     this.onDocumentChanged,
+    this.draft,
+    this.onBusyChanged,
+    this.onDraftCommitted,
+    this.locked = false,
   });
 
   final MatiaEditorSession session;
   final String title;
   final VoidCallback? onDocumentChanged;
+  // 输入框随工作区销毁，尚未置入的文字随打开的文档保留。
+  final TextEditingController? draft;
+  final ValueChanged<bool>? onBusyChanged;
+  final ValueChanged<String>? onDraftCommitted;
+  final bool locked;
 
   @override
   State<MatiaEditorWorkspace> createState() => _MatiaEditorWorkspaceState();
 }
 
 class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
-  final TextEditingController _input = TextEditingController();
+  final TextEditingController _localInput = TextEditingController();
+  TextEditingController get _input => widget.draft ?? _localInput;
   final FocusNode _workspaceFocus = FocusNode();
   EditorStateView _state = EditorStateView.empty;
   String? _hint;
@@ -39,7 +49,7 @@ class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
 
   @override
   void dispose() {
-    _input.dispose();
+    _localInput.dispose();
     _workspaceFocus.dispose();
     super.dispose();
   }
@@ -59,34 +69,52 @@ class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
   }
 
   Future<void> _commitInput() async {
-    if (_busy) return;
-    final text = _input.text;
+    if (_busy || widget.locked) return;
+    final input = _input;
+    final text = input.text;
     if (text.isEmpty) return;
+    if (input.value.isComposingRangeValid &&
+        !input.value.composing.isCollapsed) {
+      setState(() => _hint = '请先在输入法中确认文字');
+      return;
+    }
+    final parentBusy = widget.onBusyChanged;
+    final changed = widget.onDocumentChanged;
+    final committed = widget.onDraftCommitted;
     setState(() => _busy = true);
+    parentBusy?.call(true);
     try {
       await widget.session.insertText(text);
+      if (committed != null) {
+        committed(text);
+      } else if (mounted) {
+        changed?.call();
+        if (input.text == text) input.clear();
+      }
       if (!mounted) return;
-      widget.onDocumentChanged?.call();
-      _input.clear();
       await _refresh();
     } catch (e) {
       if (mounted) setState(() => _hint = '输入失败：$e');
     } finally {
+      parentBusy?.call(false);
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _runCommand(String commandId) async {
-    if (_busy) return;
+    if (_busy || widget.locked) return;
+    final parentBusy = widget.onBusyChanged;
+    final changed = widget.onDocumentChanged;
     setState(() => _busy = true);
+    parentBusy?.call(true);
     try {
       final ok = await widget.session.invoke(commandId);
-      if (!mounted) return;
       if (ok &&
           (commandId == EditorCommands.undo ||
               commandId == EditorCommands.redo)) {
-        widget.onDocumentChanged?.call();
+        changed?.call();
       }
+      if (!mounted) return;
       await _refresh();
       if (!ok && mounted) {
         setState(() => _hint = '命令未接通：$commandId');
@@ -94,6 +122,7 @@ class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
     } catch (e) {
       if (mounted) setState(() => _hint = '命令失败：$e');
     } finally {
+      parentBusy?.call(false);
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -174,7 +203,7 @@ class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
                       child: TextField(
                         key: const Key('editor-input'),
                         controller: _input,
-                        enabled: !_busy,
+                        enabled: !_busy && !widget.locked,
                         decoration: const InputDecoration(
                           labelText: '输入区（中文 IME commit 后提交）',
                           border: OutlineInputBorder(),
@@ -186,7 +215,7 @@ class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
                     const SizedBox(width: 8),
                     FilledButton(
                       key: const Key('editor-commit'),
-                      onPressed: _busy ? null : _commitInput,
+                      onPressed: _busy || widget.locked ? null : _commitInput,
                       child: const Text('置入文档'),
                     ),
                   ],
@@ -239,7 +268,7 @@ class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
   Widget _toolButton(String label, String commandId) {
     return OutlinedButton(
       key: Key('cmd-$commandId'),
-      onPressed: _busy ? null : () => _runCommand(commandId),
+      onPressed: _busy || widget.locked ? null : () => _runCommand(commandId),
       child: Text(label),
     );
   }

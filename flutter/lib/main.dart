@@ -3,6 +3,7 @@
 // 打开配置的 `.mta`（经 matia-abi v3 `MatiaAbiV3`），排版后显示页面。
 // 所有文档/排版业务都在 Rust ABI 内（H5/H6）。
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:file_selector/file_selector.dart' as file_selector;
 import 'package:flutter/material.dart';
@@ -169,6 +170,14 @@ class MatiaHomePage extends StatefulWidget {
 }
 
 class _MatiaHomePageState extends State<MatiaHomePage> {
+  final _draft = TextEditingController();
+  late final AppLifecycleListener _lifecycle;
+  bool _editBusy = false;
+  bool _exitPrompt = false;
+  bool get _busy => _fileAction || _pluginBusy || _editBusy || _opening;
+  bool get _unsaved =>
+      _draft.text.isNotEmpty || _editRevision != _savedRevision;
+
   MatiaDocument? _document;
   Object? _error;
   bool _opening = true;
@@ -181,6 +190,7 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
   int _editRevision = 0;
   int _savedRevision = 0;
   int _layoutRevision = 0;
+  int _externalEditRevision = 0;
   String? _pluginMessage;
   bool _pluginError = false;
   String? _publishMessage;
@@ -190,7 +200,47 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(onExitRequested: _requestExit);
     _open(initial: true);
+  }
+
+  Future<AppExitResponse> _requestExit() async {
+    if (_busy || _exitPrompt) return AppExitResponse.cancel;
+    if (!_unsaved) return AppExitResponse.exit;
+    _exitPrompt = true;
+    try {
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('退出 Matia？'),
+          content: const Text('当前文档有未保存的改动或尚未置入的文字。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'discard'),
+              child: const Text('放弃并退出'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'save'),
+              child: const Text('保存副本后退出'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || _busy) return AppExitResponse.cancel;
+      if (choice == 'discard') return AppExitResponse.exit;
+      final document = _document;
+      if (choice == 'save' && document is MatiaDesktopDocument) {
+        await _publish(document, MatiaFileAction.saveCopy);
+        if (mounted && !_unsaved) return AppExitResponse.exit;
+      }
+      return AppExitResponse.cancel;
+    } finally {
+      _exitPrompt = false;
+    }
   }
 
   Future<void> _open({bool initial = false, String? path}) async {
@@ -211,6 +261,8 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
         return;
       }
       final previous = _document;
+      // 只有新文档已成功打开，才释放旧文档的草稿。
+      _draft.clear();
       setState(() {
         _document = document;
         _documentPath = target;
@@ -280,13 +332,12 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
   }
 
   Future<void> _openCopy() async {
-    if (_fileAction || _pluginBusy) return;
+    if (_busy || _exitPrompt) return;
     setState(() => _fileAction = true);
     try {
       final path = await widget.pathPicker(MatiaFileAction.open);
       if (!mounted || path == null) return;
-      if (_editRevision != _savedRevision &&
-          !await _confirm('打开其他文档', '当前文档有未保存的改动。继续打开？')) {
+      if (_unsaved && !await _confirm('打开其他文档', '继续打开将放弃未保存的改动和输入框里尚未置入的文字。')) {
         return;
       }
       if (mounted) await _open(path: File(path).absolute.path);
@@ -301,11 +352,34 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
     MatiaDesktopDocument document,
     MatiaFileAction action,
   ) async {
-    if (_fileAction || _pluginBusy) return;
+    if (_busy) return;
     final label = action.label;
     final extension = '.${action.extension}';
     setState(() => _fileAction = true);
     try {
+      if (_draft.text.isNotEmpty) {
+        final value = _draft.value;
+        if (value.isComposingRangeValid && !value.composing.isCollapsed) {
+          _showError(label, '请回到编辑区，在输入法中确认文字后重试');
+          return;
+        }
+        if (!await _confirm('输入框里还有文字', '继续会先把草稿置入正文，再$label。取消会保留草稿。') ||
+            !mounted) {
+          return;
+        }
+        if (_draft.text != value.text) return;
+        await document.editor.insertText(value.text);
+        if (!mounted) return;
+        // A canceled picker or a failed write leaves the committed text in
+        // the open document. Reload the editor even if no file was written.
+        setState(() {
+          _editRevision++;
+          _externalEditRevision++;
+          _layoutDirty = true;
+        });
+        if (_draft.text != value.text) return;
+        _draft.clear();
+      }
       final picked = await widget.pathPicker(action);
       if (!mounted || picked == null) return;
       // The dialog confirms replacement for the exact path it returns.
@@ -339,17 +413,24 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
       });
     } catch (error) {
       if (!mounted) return;
+      final detail =
+          action == MatiaFileAction.saveCopy &&
+              error is MatiaAbiException &&
+              error.code == 1002
+          ? '无法完整保留文档格式，已停止写入。请保留原件并复制需要的文字（MT-1002）'
+          : _errorDetail(error);
       setState(() {
-        _publishMessage = '$label失败：${_errorDetail(error)}';
+        _publishMessage = '$label失败：$detail';
         _publishError = true;
       });
+      if (_exitPrompt) _showError('$label失败', detail);
     } finally {
       if (mounted) setState(() => _fileAction = false);
     }
   }
 
   Future<void> _toggleHeadingPlugin(MatiaHeadingPluginDocument document) async {
-    if (_fileAction || _pluginBusy) return;
+    if (_busy || _exitPrompt) return;
     final enabled = !_pluginEnabled;
     setState(() => _pluginBusy = true);
     try {
@@ -378,7 +459,7 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
     MatiaHeadingPluginDocument document, {
     bool undo = false,
   }) async {
-    if (_fileAction || _pluginBusy) return;
+    if (_busy || _exitPrompt) return;
     setState(() {
       _pluginBusy = true;
       _pluginMessage = undo ? '正在撤销标题修改…' : '正在运行标题插件…';
@@ -417,7 +498,7 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
   });
 
   Widget _buildPluginControls(MatiaHeadingPluginDocument document) {
-    final busy = _fileAction || _pluginBusy;
+    final busy = _busy;
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
       child: Column(
@@ -469,19 +550,19 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
             spacing: 12,
             children: [
               FilledButton(
-                onPressed: _fileAction || _pluginBusy
+                onPressed: _busy
                     ? null
                     : () => _publish(document, MatiaFileAction.exportPdf),
                 child: const Text('导出 PDF'),
               ),
               FilledButton.tonal(
-                onPressed: _fileAction || _pluginBusy
+                onPressed: _busy
                     ? null
                     : () => _publish(document, MatiaFileAction.exportMdeck),
                 child: const Text('导出演示包'),
               ),
               OutlinedButton(
-                onPressed: _fileAction || _pluginBusy
+                onPressed: _busy
                     ? null
                     : () => _publish(document, MatiaFileAction.saveCopy),
                 child: const Text('保存文档副本'),
@@ -517,26 +598,41 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
         Align(
           alignment: Alignment.centerLeft,
           child: TextButton(
-            onPressed: () {
-              try {
-                if (_layoutDirty) document.refreshLayout();
-                setState(() {
-                  _editing = !_editing;
-                  _layoutDirty = false;
-                });
-              } catch (error) {
-                _showError('更新排版失败', error);
-              }
-            },
+            onPressed: _busy
+                ? null
+                : () {
+                    try {
+                      if (_layoutDirty) document.refreshLayout();
+                      setState(() {
+                        _editing = !_editing;
+                        _layoutDirty = false;
+                      });
+                    } catch (error) {
+                      _showError('更新排版失败', error);
+                    }
+                  },
             child: Text(_editing ? '查看排版' : '编辑正文段落'),
           ),
         ),
         Expanded(
           child: _editing
               ? MatiaEditorWorkspace(
+                  key: ValueKey(_externalEditRevision),
                   session: document.editor,
+                  draft: _draft,
+                  onDraftCommitted: (text) {
+                    if (!mounted || !identical(_document, document)) return;
+                    _editRevision++;
+                    _layoutDirty = true;
+                    if (_draft.text == text) _draft.clear();
+                  },
+                  locked: _busy,
+                  onBusyChanged: (busy) {
+                    if (mounted) setState(() => _editBusy = busy);
+                  },
                   title: '正文段落',
                   onDocumentChanged: () {
+                    if (!mounted) return;
                     _editRevision++;
                     _layoutDirty = true;
                   },
@@ -549,6 +645,8 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
+    _draft.dispose();
     _document?.dispose();
     super.dispose();
   }
@@ -563,9 +661,7 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
         actions: [
           if (desktop != null)
             TextButton(
-              onPressed: _fileAction || _pluginBusy || _opening
-                  ? null
-                  : _openCopy,
+              onPressed: _busy ? null : _openCopy,
               child: const Text('打开 .mta'),
             ),
         ],
