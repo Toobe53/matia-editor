@@ -652,6 +652,15 @@ matia-image/lib.rs	rotate	非契约
 matia-image/lib.rs	split_rgb_alpha	非契约
 matia-image/lib.rs	view	非契约
 matia-image/lib.rs	width	非契约
+matia-kernel/document.rs	animation	非契约
+matia-kernel/document.rs	bytes	非契约
+matia-kernel/document.rs	editable_paragraph	非契约
+matia-kernel/document.rs	encode	非契约
+matia-kernel/document.rs	open	非契约
+matia-kernel/document.rs	snapshot	非契约
+matia-kernel/document.rs	source	非契约
+matia-kernel/document.rs	tree	非契约
+matia-kernel/document.rs	tree	非契约
 matia-plugin/error.rs	new	非契约
 matia-plugin/error.rs	number	非契约
 matia-plugin/lifecycle.rs	can_execute_hook	非契约

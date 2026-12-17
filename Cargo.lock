@@ -1453,6 +1453,7 @@ dependencies = [
  "matia-graphics",
  "matia-image",
  "matia-plugin",
+ "serde_json",
 ]
 
 [[package]]

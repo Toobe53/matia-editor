@@ -8,10 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use matia_core::error::Code;
-use matia_kernel::doc::{
-    resources::{decode_resources, decode_vectors},
-    Tree,
-};
+use matia_kernel::doc::resources::{decode_resources, decode_vectors};
+use matia_kernel::document::{DocumentSnapshot, DocumentSource};
 use matia_kernel::layout::{
     layout_with_vectors, LayoutDiagnostic, LayoutOptions, LayoutResult, PageSetup,
 };
@@ -19,8 +17,7 @@ use matia_kernel::render::registry::{Capabilities, ExportOpts, ExporterId, Regis
 
 use crate::task::Effect;
 use crate::{
-    load_animation, lookup_handle, record_error, record_error_locked, MT_INTERNAL, MT_INVALID,
-    MT_NO_FONT,
+    lookup_handle, record_error, record_error_locked, MT_INTERNAL, MT_INVALID, MT_NO_FONT,
 };
 
 pub(super) enum ExportFormat {
@@ -44,24 +41,23 @@ impl ExportFormat {
 enum Input {
     Layout {
         id: ExporterId,
-        doc: Arc<[u8]>,
-        tree: Arc<Tree>,
+        snapshot: DocumentSnapshot,
         font: Arc<[u8]>,
         setup: PageSetup,
     },
-    Deck(Arc<[u8]>),
+    Deck(Arc<DocumentSource>),
 }
 
 pub(super) fn layout_document(
-    doc: &[u8],
-    tree: &Tree,
+    snapshot: &DocumentSnapshot,
     font: &skrifa::FontRef<'_>,
     setup: &PageSetup,
 ) -> Result<(LayoutResult, Vec<LayoutDiagnostic>), i32> {
-    let (resources, _) = decode_resources(doc);
-    let (vectors, _) = decode_vectors(doc);
+    let source = snapshot.source().bytes();
+    let (resources, _) = decode_resources(source);
+    let (vectors, _) = decode_vectors(source);
     layout_with_vectors(
-        tree,
+        snapshot.tree(),
         font,
         setup,
         &LayoutOptions {
@@ -83,13 +79,12 @@ impl Task {
         let bytes = match self.input {
             Input::Layout {
                 id,
-                doc,
-                tree,
+                snapshot,
                 font,
                 setup,
             } => {
                 let font = skrifa::FontRef::new(&font).map_err(|_| MT_NO_FONT)?;
-                let (layout, diagnostics) = layout_document(&doc, &tree, &font, &setup)?;
+                let (layout, diagnostics) = layout_document(&snapshot, &font, &setup)?;
                 for diagnostic in diagnostics {
                     match diagnostic {
                         LayoutDiagnostic::FigureMissingResource { .. }
@@ -120,7 +115,9 @@ impl Task {
                     )
                     .map_err(|e| i32::from(e.code.number()))?
             }
-            Input::Deck(doc) => load_animation(&doc)?
+            Input::Deck(source) => source
+                .animation()
+                .ok_or(MT_INVALID)?
                 .1
                 .to_mdeck()
                 .map_err(|_| Code::ExportUnsupported as i32)?,
@@ -184,13 +181,12 @@ pub(super) unsafe fn submit(kernel: u64, path: *const u8, len: usize, format: Ex
                 }
                 Input::Layout {
                     id,
-                    doc: Arc::clone(&st.doc),
-                    tree: st.current_tree(),
+                    snapshot: st.current_document()?,
                     font: Arc::clone(&st.font),
                     setup: st.setup,
                 }
             }
-            None => Input::Deck(Arc::clone(&st.doc)),
+            None => Input::Deck(Arc::clone(&st.source)),
         };
         st.tasks
             .submit(move || Task { path, input }.run().map(|()| Effect::Export))

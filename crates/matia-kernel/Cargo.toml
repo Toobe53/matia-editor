@@ -3,13 +3,14 @@ name = "matia-kernel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Matia 内核五域组合门面（排版/矢量/图像/动画/插件）—— 只做转发、不含业务"
+description = "Matia 内核五域组合门面（排版/矢量/图像/动画/插件）"
 
 [dependencies]
 # 依赖方向（kernel-architecture §8.1）：matia-kernel → {core, graphics, image, anim, plugin, presenter}。
-# 各域由对应 crate 实现；本 crate 仅提供纯转发门面。
+# 各域由对应 crate 实现。
 matia-core.workspace = true
 matia-graphics.workspace = true
 matia-image.workspace = true
 matia-anim = { path = "../matia-anim" }
 matia-plugin.workspace = true
+serde_json = "1"

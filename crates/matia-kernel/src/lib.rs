@@ -3,7 +3,7 @@
 //! `matia-kernel`：内核五域的组合门面（K0-a/K0-b 骨架已建）。
 //!
 //! 目标架构见 ADR-0026 与 `docs/dev/kernel-architecture.md`：壳层 / CLI / 插件只经本 crate
-//! 访问内核（H6）。本 crate **只做转发、不含业务**，不改变任何排版、导出或序列化行为。
+//! 访问内核（H6）。本 crate 负责转发与文档来源、快照的编排。
 //!
 //! 五域现状（写"已支持"前先读这里）：
 //!
@@ -11,6 +11,7 @@
 //! - [`doc`] / [`geom`] / [`line`] / [`render`] / [`mtafile`] / [`container`] /
 //!   [`verify`] / [`budget`] / [`facade`]：K0-b 为 CLI 经门面访问内核而增补的纯转发模块，
 //!   各自 `pub use` 对应 `matia_core` 模块的公开面，不含业务；
+//! - [`document`]：组装保存、排版和导出使用的文档快照；
 //! - [`graphics`]：转发 `matia-graphics` 的节点、路径、基本几何与导出原语；
 //! - [`image`]：转发 PNG 解码、RGBA8 变换及有界缓存；
 //! - [`anim`]：转发单页 beta-1 时间轴、采样、播放交互及 deck API；
@@ -30,6 +31,7 @@ pub mod anim;
 pub mod budget;
 pub mod container;
 pub mod doc;
+pub mod document;
 pub mod facade;
 pub mod geom;
 pub mod graphics;

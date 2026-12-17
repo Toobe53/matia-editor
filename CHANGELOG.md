@@ -879,6 +879,7 @@
 - 13 条 ADR、开发手册（入门/日常）、架构图（Mermaid + ASCII）、开发规范（13 组正反例）
 
 ### Changed
+- **H-30 文档快照（2026-12-18）**：`matia-kernel::document` 管理打开时的正文和附件，并将当前正文及插件标题改动组装为同一快照供桌面保存、排版和文稿导出使用。演示和交互继续从同一文档来源读取已校验的附件。C ABI 函数签名保持不变。
 - **H-18 / D5 页眉页脚默认开启**：`matia build` 用 `--no-headers` 关闭，`--headers` 仍可显式开启。桌面 v1 的 `ui.conf` 缺行时开启，显式 `headers=0` 关闭。开关前后页数和正文统计相同。
 - **SVG/HTML 导出共享 `(gid, 字号)` 字形缓存（纯性能优化，输出逐字节不变）**：`render/mod.rs`
   新增 `GlyphPathCache`——照 `render/pdf.rs` 的 `/CharProcs` 去重模式，按 **`(gid, 字号毫点)`**

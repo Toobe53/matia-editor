@@ -35,7 +35,7 @@ mod export;
 mod heading_plugin;
 mod task;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -43,12 +43,8 @@ use export::ExportFormat;
 use heading_plugin::HeadingPlugin;
 use matia_core::error::Code;
 use matia_core::raster::Renderer;
-use matia_kernel::container::{
-    self, MtaArchive, CANONICAL_ENTRY, CONTENT_JSON_ENTRY, MANIFEST_ENTRY,
-};
-use matia_kernel::doc::{check_features, Node, Tree, SUPPORTED_FORMAT};
+use matia_kernel::document::{DocumentSnapshot, DocumentSource};
 use matia_kernel::layout::{LayoutResult, PageSetup};
-use matia_kernel::mtafile;
 use matia_presenter::commands_exec::{self, CommandOutcome, EditorState};
 use task::{Effect, TaskQueue};
 
@@ -86,8 +82,6 @@ const MT_FRAME_BORROWED: i32 = 8005;
 const MT_INTERNAL: i32 = 8007;
 /// 未给字体时 `matia_layout` 报的 MT 编号（MT-3001 字体读不到/解析失败）。
 const MT_NO_FONT: i32 = Code::FontUnreadable as i32;
-/// 容器损坏（zip 条目缺失/不是合法容器）。
-const MT_CONTAINER: i32 = Code::DocContainerBroken as i32;
 /// 默认光栅化 DPI（`matia_layout` 用它在没有壳层尺寸时定帧大小）。
 const DEFAULT_DPI: u32 = 96;
 /// 单边最大像素数（防壳层传 10 万进来一把吃掉几百 MB）。
@@ -189,13 +183,8 @@ pub struct FrameView {
     pub data: *mut u8,
 }
 
-type AnimationSnapshot = (Arc<[u8]>, matia_kernel::anim::Timeline);
-
 struct State {
     images: Vec<matia_kernel::image::RgbaImage>,
-    // doc is immutable for this handle. Cache both acceptance and rejection so
-    // sampling at display cadence never reopens the archive or reparses JSON.
-    animation: OnceLock<Result<AnimationSnapshot, i32>>,
     plugin_store: Option<matia_kernel::plugin::PluginStore>,
     heading_plugin: HeadingPlugin,
     heading_task: Option<u64>,
@@ -204,10 +193,7 @@ struct State {
     /// 与 borrowed 生命周期绑定的像素缓冲（FrameView.data 指向它）
     pixels: Vec<u8>,
     seq: u64,
-    /// 打开时传入的容器字节
-    doc: Arc<[u8]>,
-    /// 解析后的语义树
-    tree: Arc<Tree>,
+    source: Arc<DocumentSource>,
     /// 字体字节（空 = 没设字体）
     font: Arc<[u8]>,
     /// 页面设置（A4 默认）
@@ -231,14 +217,13 @@ struct State {
 }
 
 impl State {
-    fn new(doc: Arc<[u8]>, tree: Tree, font: Arc<[u8]>) -> Self {
-        let edit_paragraph = editable_paragraph(&tree);
+    fn new(source: DocumentSource, font: Arc<[u8]>) -> Self {
+        let edit_paragraph = source.editable_paragraph();
         let editor = edit_paragraph.map_or_else(EditorState::new, |i| {
-            EditorState::with_document(tree.nodes[i].text.clone(), 1)
+            EditorState::with_document(source.tree().nodes[i].text.clone(), 1)
         });
         Self {
             images: Vec::new(),
-            animation: OnceLock::new(),
             plugin_store: std::env::var_os("HOME")
                 .filter(|h| !h.is_empty())
                 .map(|home| {
@@ -252,8 +237,7 @@ impl State {
             borrowed: None,
             pixels: Vec::new(),
             seq: 0,
-            doc,
-            tree: Arc::new(tree),
+            source: Arc::new(source),
             font,
             setup: PageSetup::a4_default(),
             layout: None,
@@ -267,55 +251,14 @@ impl State {
         }
     }
 
-    fn edited(&self) -> bool {
-        let original = self
-            .edit_paragraph
-            .map_or("", |i| self.tree.nodes[i].text.as_str());
-        self.editor.text() != original
-    }
-
-    fn current_tree(&self) -> Arc<Tree> {
-        let mut tree = self.heading_plugin.tree(&self.tree);
-        let body_edited = self.edited();
-        if !body_edited && !self.heading_plugin.has_edit() {
-            return tree;
-        }
-        let version = if tree.format_version < SUPPORTED_FORMAT
-            && tree.nodes.iter().any(|node| !node.props.is_default())
-        {
-            SUPPORTED_FORMAT
-        } else {
-            tree.format_version.max(3)
-        };
-        if tree.format_version != version {
-            Arc::make_mut(&mut tree).format_version = version;
-        }
-        if !body_edited {
-            return tree;
-        }
-        let current = Arc::make_mut(&mut tree);
-        if let Some(i) = self.edit_paragraph {
-            current.nodes[i].text = self.editor.text().to_owned();
-        } else {
-            let ids: HashSet<_> = current.nodes.iter().map(|node| node.id.as_str()).collect();
-            let id = (1..)
-                .map(|seq| format!("par-{seq:04}"))
-                .find(|id| !ids.contains(id.as_str()))
-                .unwrap_or_default();
-            let parent = current
-                .nodes
-                .iter()
-                .position(|node| node.kind == "Document" && !node.unknown);
-            current.nodes.push(Node {
-                id,
-                kind: "Paragraph".into(),
-                parent,
-                unknown: false,
-                text: self.editor.text().to_owned(),
-                props: Default::default(),
-            });
-        }
-        tree
+    fn current_document(&self) -> Result<DocumentSnapshot, i32> {
+        self.source
+            .snapshot(
+                self.edit_paragraph,
+                self.editor.text(),
+                self.heading_plugin.tree(self.source.tree()),
+            )
+            .map_err(|code| code as i32)
     }
 
     fn snapshot(&mut self) -> Result<Arc<[u8]>, i32> {
@@ -328,56 +271,9 @@ impl State {
     }
 
     fn encode_document(&self) -> Result<Arc<[u8]>, i32> {
-        let container = self.doc.starts_with(b"PK\x03\x04");
-        let changed = self.edited() || self.heading_plugin.has_edit();
-        if container && !changed {
-            return Ok(Arc::clone(&self.doc));
-        }
-        let tree = self.current_tree();
-        let canonical = if !changed && !self.doc.is_empty() {
-            self.doc.to_vec()
-        } else {
-            tree.to_canonical().into_bytes()
-        };
-        if Tree::from_canonical_bytes(&canonical).map_err(|e| e.code as i32)? != *tree {
-            return Err(Code::DocMalformed as i32);
-        }
-
-        let mut extras = Vec::new();
-        let manifest = if container {
-            let archive = MtaArchive::open(&self.doc).map_err(|e| e.code as i32)?;
-            if let Some(json) = archive.content_json() {
-                if !mtafile::can_drop_content_json(&self.tree, json) {
-                    return Err(Code::DocMalformed as i32);
-                }
-            }
-            extras = mtafile::passthrough_entries(&self.doc).map_err(|e| e.code as i32)?;
-            extras.retain(|(name, _)| name != CONTENT_JSON_ENTRY);
-            let original = archive.manifest().ok_or(MT_CONTAINER)?;
-            if tree.format_version != self.tree.format_version {
-                let mut manifest: serde_json::Value =
-                    serde_json::from_slice(original).map_err(|_| MT_CONTAINER)?;
-                let fields = manifest.as_object_mut().ok_or(MT_CONTAINER)?;
-                fields.insert("format_version".into(), tree.format_version.into());
-                serde_json::to_vec(&manifest).map_err(|_| MT_CONTAINER)?
-            } else {
-                original.to_vec()
-            }
-        } else {
-            format!(r#"{{"format_version":{}}}"#, tree.format_version).into_bytes()
-        };
-        let mut entries = vec![
-            (MANIFEST_ENTRY, manifest.as_slice()),
-            (CANONICAL_ENTRY, canonical.as_slice()),
-        ];
-        entries.extend(
-            extras
-                .iter()
-                .map(|(name, data)| (name.as_str(), data.as_slice())),
-        );
-        container::encode_with_refreshed_checksums(&entries)
-            .map(Arc::from)
-            .map_err(|e| e.code as i32)
+        self.current_document()?
+            .encode()
+            .map_err(|code| code as i32)
     }
 
     /// 换成新字体/新排版后，缓存的帧就不再可信了。
@@ -405,8 +301,11 @@ impl State {
 
     fn invoke_heading_plugin(&mut self, command: &[u8]) -> Result<(), i32> {
         self.ensure_heading_available()?;
-        let current = self.current_tree();
-        if self.heading_plugin.invoke(command, &current, &self.tree)? {
+        let current = self.current_document()?;
+        if self
+            .heading_plugin
+            .invoke(command, current.tree(), self.source.tree())?
+        {
             self.heading_changed();
         }
         Ok(())
@@ -417,10 +316,11 @@ impl State {
         let plugin = self.heading_plugin.authorized()?;
         let id = match command {
             heading_plugin::PREFIX => {
-                let current = self.current_tree();
-                let original = Arc::clone(&self.tree);
+                let current = self.current_document()?;
+                let original = Arc::clone(self.source.tree());
                 self.tasks.submit(move || {
-                    heading_plugin::run_prefix(&plugin, &current, &original).map(Effect::Heading)
+                    heading_plugin::run_prefix(&plugin, current.tree(), &original)
+                        .map(Effect::Heading)
                 })?
             }
             heading_plugin::UNDO => self.tasks.submit(|| Ok(Effect::UndoHeading))?,
@@ -429,20 +329,6 @@ impl State {
         self.heading_task = Some(id);
         Ok(id)
     }
-}
-
-/// The minimal editor can modify one plain block without rewriting inline children.
-fn editable_paragraph(tree: &Tree) -> Option<usize> {
-    let parents: HashSet<_> = tree.nodes.iter().filter_map(|node| node.parent).collect();
-    tree.nodes.iter().enumerate().rposition(|(i, node)| {
-        node.kind == "Paragraph"
-            && !node.unknown
-            && !parents.contains(&i)
-            && node.parent.is_none_or(|parent| {
-                let parent = &tree.nodes[parent];
-                !parent.unknown && matches!(parent.kind.as_str(), "Document" | "Section")
-            })
-    })
 }
 
 /// 一个引擎实例（每个窗口一个）。
@@ -498,10 +384,10 @@ unsafe fn open_impl(
         // SAFETY: ptr 非空且 len > 0，由调用方保证这段内存有效。
         Arc::from(unsafe { std::slice::from_raw_parts(ptr, len) })
     };
-    let tree = match parse_document(&doc) {
-        Ok(t) => t,
-        Err(mt) => {
-            GLOBAL_ERROR.store(mt, Ordering::SeqCst);
+    let source = match DocumentSource::open(doc) {
+        Ok(source) => source,
+        Err(code) => {
+            GLOBAL_ERROR.store(code as i32, Ordering::SeqCst);
             return std::ptr::null_mut();
         }
     };
@@ -521,7 +407,7 @@ unsafe fn open_impl(
         Arc::from(bytes)
     };
     let h = Box::into_raw(Box::new(MatiaHandle {
-        state: Mutex::new(State::new(doc, tree, font)),
+        state: Mutex::new(State::new(source, font)),
     }));
     register_handle(h);
     h
@@ -743,7 +629,7 @@ pub unsafe extern "C" fn matia_doc_len(h: *mut MatiaHandle) -> u64 {
     // SAFETY: h 由调用方保证有效。
     let handle = unsafe { &*h };
     match handle.state.lock() {
-        Ok(st) => st.doc.len() as u64,
+        Ok(st) => st.source.bytes().len() as u64,
         Err(_) => 0,
     }
 }
@@ -1618,21 +1504,6 @@ pub unsafe extern "C" fn matia_image_mask(
     }
 }
 
-// Only consume source snapshots that pass the existing beta-1 validator. No
-// implicit demo timeline and no invented tracks for ordinary documents.
-fn animation(st: &State) -> Result<&AnimationSnapshot, i32> {
-    st.animation
-        .get_or_init(|| load_animation(&st.doc))
-        .as_ref()
-        .map_err(|mt| *mt)
-}
-
-fn load_animation(doc: &[u8]) -> Result<AnimationSnapshot, i32> {
-    let bytes = matia_kernel::container::read_entry(doc, "anim/source.json").ok_or(MT_INVALID)?;
-    let timeline = matia_kernel::anim::Timeline::from_json(&bytes).map_err(|_| MT_INVALID)?;
-    Ok((bytes.into(), timeline))
-}
-
 /// 读取 .mta 中符合 beta-1 的 `anim/source.json`，输出校验过的完整 JSON；无动画返回 MT-8001。
 ///
 /// # Safety
@@ -1645,7 +1516,7 @@ pub unsafe extern "C" fn matia_anim_timeline(
 ) -> i32 {
     unsafe {
         domain_call(kernel, |st| {
-            let bytes = Arc::clone(&animation(st)?.0);
+            let bytes = Arc::clone(&st.source.animation().ok_or(MT_INVALID)?.0);
             Ok(write_out(st, &bytes, _out_ptr, _out_len))
         })
     }
@@ -1664,7 +1535,7 @@ pub unsafe extern "C" fn matia_anim_sample(
 ) -> i32 {
     unsafe {
         domain_call(kernel, |st| {
-            let (_, timeline) = animation(st)?;
+            let (_, timeline) = st.source.animation().ok_or(MT_INVALID)?;
             let at = _t_ms.min(u64::from(timeline.duration())) as u32;
             let samples: Vec<_> = timeline.sample(at).into_iter().map(|s| serde_json::json!({"target":s.target,"x":s.x.milli(),"y":s.y.milli(),"opacity":s.opacity})).collect();
             let bytes = serde_json::to_vec(&samples).map_err(|_| MT_INTERNAL)?;
@@ -1917,17 +1788,18 @@ fn page_size_px(setup: &PageSetup, dpi: u32) -> (u32, u32) {
 /// 排版 + 光栅化（同时产出 `LayoutResult` 与 RGBA8）。
 fn render_state(st: &State, width: u32, height: u32) -> Result<(LayoutResult, Vec<u8>), i32> {
     let renderer = Renderer::new(&st.font).map_err(|e| e.code.number() as i32)?;
-    let tree = st.current_tree();
+    let snapshot = st.current_document()?;
+    let tree = snapshot.tree();
     let res = if tree
         .nodes
         .iter()
         .any(|node| node.kind == "Figure" && !node.unknown)
     {
         let font = skrifa::FontRef::new(&st.font).map_err(|_| MT_NO_FONT)?;
-        export::layout_document(&st.doc, &tree, &font, &st.setup)?.0
+        export::layout_document(&snapshot, &font, &st.setup)?.0
     } else {
         renderer
-            .layout(&tree, &st.setup)
+            .layout(tree, &st.setup)
             .map_err(|e| i32::from(e.code.number()))?
     };
     let img = renderer
@@ -1949,69 +1821,13 @@ fn raster_only(st: &State, width: u32, height: u32) -> Result<Vec<u8>, i32> {
     Ok(img.to_rgba8())
 }
 
-/// 文档字节 → 语义树（`.mta` 容器或裸 canonical 文本）。
-fn parse_document(doc: &[u8]) -> Result<Tree, i32> {
-    if doc.is_empty() {
-        return Ok(Tree {
-            nodes: Vec::new(),
-            format_version: SUPPORTED_FORMAT,
-        });
-    }
-    if doc.starts_with(b"PK\x03\x04") {
-        let archive = MtaArchive::open(doc).map_err(|e| e.code.number() as i32)?;
-        let manifest = match archive.manifest() {
-            Some(v) => v,
-            None => &[],
-        };
-        let required = json_string_array(manifest, "features_required");
-        check_features(&required).map_err(|e| e.code.number() as i32)?;
-        let canonical = match archive.canonical() {
-            Some(v) => v,
-            None => return Err(MT_CONTAINER),
-        };
-        return mtafile::read_tree_with_json_props(canonical, archive.content_json())
-            .map_err(|e| e.code.number() as i32);
-    }
-    Tree::from_canonical_bytes(doc).map_err(|e| e.code.number() as i32)
-}
-
-/// 从 manifest JSON 里取字符串数组（只服务 `features_required` 的极简解析）。
-fn json_string_array(json: &[u8], key: &str) -> Vec<String> {
-    let text = String::from_utf8_lossy(json);
-    let needle = format!("\"{key}\"");
-    let Some(k) = text.find(&needle) else {
-        return Vec::new();
-    };
-    let rest = &text[k + needle.len()..];
-    let Some(open) = rest.find('[') else {
-        return Vec::new();
-    };
-    let Some(close) = rest[open..].find(']') else {
-        return Vec::new();
-    };
-    let body = &rest[open + 1..open + close];
-    let mut out: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let mut in_str = false;
-    for c in body.chars() {
-        if in_str {
-            if c == '"' {
-                in_str = false;
-                out.push(std::mem::take(&mut cur));
-            } else {
-                cur.push(c);
-            }
-        } else if c == '"' {
-            in_str = true;
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use matia_kernel::container::CHECKSUMS_ENTRY;
+    use matia_kernel::container::{
+        self, MtaArchive, CANONICAL_ENTRY, CHECKSUMS_ENTRY, MANIFEST_ENTRY,
+    };
+    use matia_kernel::doc::Tree;
     use sha2::{Digest, Sha256};
 
     /// 单测串行锁：全局 last_error 在并行测试间会互相覆盖。
@@ -2217,7 +2033,13 @@ mod tests {
             );
             assert!(archive.content_json().is_none());
             assert_checksums(&saved, false);
-            let tree = (*reopened).state.lock().unwrap().current_tree();
+            let snapshot = (*reopened)
+                .state
+                .lock()
+                .unwrap()
+                .current_document()
+                .unwrap();
+            let tree = snapshot.tree();
             assert_eq!(tree.format_version, 4);
             assert_eq!(tree.nodes[2].props.heading_level, Some(1));
             assert!(tree.nodes[3].text.contains('!'));
@@ -2237,7 +2059,8 @@ mod tests {
             let handle = matia_open(book.as_ptr(), book.len());
             assert!(!handle.is_null());
             let kernel = handle as u64;
-            let tree = (*handle).state.lock().unwrap().current_tree();
+            let snapshot = (*handle).state.lock().unwrap().current_document().unwrap();
+            let tree = snapshot.tree();
             assert_eq!(tree.nodes[2].props.heading_level, Some(1));
             assert_eq!(tree.nodes[4].props.heading_level, Some(2));
             assert_eq!(tree.nodes[4].props.font_size.unwrap().milli(), 14_000);
@@ -2314,7 +2137,8 @@ mod tests {
             assert_ne!(edited, before);
             let saved = query(|p, n| matia_save(kernel, p, n));
             assert_eq!(matia_kernel_close(kernel), MATIA_OK);
-            let tree = parse_document(&saved).unwrap();
+            let source = DocumentSource::open(Arc::from(saved.as_slice())).unwrap();
+            let tree = source.tree();
             let original = Tree::from_canonical_bytes(doc).unwrap();
             assert_eq!(&tree.nodes[..2], original.nodes);
             assert_eq!(tree.nodes[2].parent, Some(0));

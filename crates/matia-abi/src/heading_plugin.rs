@@ -201,7 +201,7 @@ fn prefix_heading(
 ))]
 mod tests {
     use super::*;
-    use crate::{parse_document, State};
+    use crate::{DocumentSource, State};
 
     #[test]
     #[cfg(any(target_os = "macos", windows))]
@@ -241,8 +241,7 @@ mod tests {
     fn worker_failure_preserves_live_document_and_snapshot() {
         let demo = include_bytes!("../../../bench/beta-demo/demo.mta");
         let mut state = State::new(
-            Arc::from(demo.as_slice()),
-            parse_document(demo).unwrap(),
+            DocumentSource::open(Arc::from(demo.as_slice())).unwrap(),
             Arc::from([]),
         );
         state.editor.insert("保留编辑");
