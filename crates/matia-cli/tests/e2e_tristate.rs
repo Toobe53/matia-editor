@@ -304,6 +304,84 @@ fn exports_pdf_player_interactions_from_one_mta() {
     );
 }
 
+/// 同一份 demo 的独立交互导出与离线包使用同一组已校验动作。
+#[test]
+fn exports_the_beta_demo_interactions_from_its_timeline() {
+    use matia_kernel::{anim::Timeline, container};
+
+    let tmp = TempDir::new("beta-demo");
+    let mta = asset("bench/beta-demo/demo.mta");
+    let doc = std::fs::read(&mta).expect("读取仓库中的 demo");
+    let source = container::read_entry(&doc, "anim/source.json").expect("demo 有动画源");
+    let deck = Timeline::from_json(&source)
+        .expect("demo 时间轴通过校验")
+        .to_mdeck()
+        .expect("生成同源演示包");
+    let deck_items = container::read_entry(&deck, "interactions.json").expect("演示包含交互定义");
+    let deck_items = std::str::from_utf8(&deck_items).expect("交互定义为 UTF-8");
+    assert_eq!(
+        deck_items,
+        r#"[{"id":"mute","trigger":{"type":"click","target":"J"},"action":{"type":"hide","target":"J"}}]"#
+    );
+
+    let out = tmp.path().join("demo.interactions.json");
+    assert_success(
+        &run_build(&mta, &out, &["--format", "interactions"]),
+        "demo 交互导出",
+    );
+    assert_eq!(
+        read_text(&out),
+        format!("{{\n  \"format\": \"matia.interactions/1\",\n  \"title\": \"Matia 内测演示：五域走通\",\n  \"page_count\": 2,\n  \"block_count\": 9,\n  \"interactions\": {deck_items}\n}}\n")
+    );
+}
+
+#[test]
+fn damaged_animation_fails_interactions_export_and_still_exports_pdf() {
+    let tmp = TempDir::new("damaged-animation");
+    let source = b"invalid animation payload";
+    let mut doc = matia_kernel::container::encode(&[
+        ("manifest.json", br#"{"format_version":3}"#),
+        ("content.canonical", &canonical_plain()),
+        ("anim/source.json", source),
+    ])
+    .expect("构造带 CRC 的文档");
+    let offset = doc
+        .windows(source.len())
+        .position(|window| window == source)
+        .expect("找到动画条目的 STORE 数据");
+    doc[offset] ^= 1;
+    let mta = write_mta(&tmp, "book.mta", &doc);
+    let out = tmp.path().join("out");
+    let output = run_build(&mta, &out, &["--format", "interactions,pdf"]);
+    assert!(!output.status.success());
+    let stderr = stderr_str(&output);
+    assert!(stderr.contains("anim/source.json") && stderr.contains("CRC"));
+    assert!(!out.join("book.interactions.json").exists());
+    assert!(std::fs::read(out.join("book.pdf"))
+        .unwrap()
+        .starts_with(b"%PDF-"));
+}
+
+#[test]
+fn invalid_animation_json_fails_interactions_export() {
+    let tmp = TempDir::new("invalid-animation-json");
+    let mta = write_mta(
+        &tmp,
+        "book.mta",
+        &store_zip(&[
+            ("manifest.json", br#"{"format_version":3}"#),
+            ("content.canonical", &canonical_plain()),
+            ("anim/source.json", b"{}"),
+        ]),
+    );
+    let out = tmp.path().join("book.interactions.json");
+    let output = run_build(&mta, &out, &["--format", "interactions"]);
+    assert!(!output.status.success());
+    let stderr = stderr_str(&output);
+    assert!(stderr.contains("anim/source.json") && stderr.contains("invalid animation JSON"));
+    assert!(!out.exists());
+}
+
 /// 单格式 `-o` 仍是文件路径（原样写出），`-o` 已存在目录时写 `<目录>/<stem>.<ext>`。
 #[test]
 fn single_format_player_and_interactions_honor_output_path_rules() {

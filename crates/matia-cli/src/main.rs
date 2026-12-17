@@ -310,9 +310,9 @@ fn cmd_build(args: &[String]) -> ExitCode {
     for (id, path) in &jobs {
         let opts = matia_kernel::render::registry::ExportOpts::new(stem.clone());
         let result = match id {
-            CliExportFormat::Kernel(kernel_id) => {
-                registry.export(*kernel_id, &res, &font, &opts, &need)
-            }
+            CliExportFormat::Kernel(kernel_id) => registry
+                .export(*kernel_id, &res, &font, &opts, &need)
+                .map_err(|e| e.to_string()),
             // 演示播放页：复用内核 HTML 投影（同一次排版），再包一层单页播放器外壳。
             CliExportFormat::Player => registry
                 .export(
@@ -322,11 +322,11 @@ fn cmd_build(args: &[String]) -> ExitCode {
                     &opts,
                     &need,
                 )
-                .map(|html| player_html(&String::from_utf8_lossy(&html), page_count).into_bytes()),
-            // 交互定义：H-7（anim 域）落地前的最小声明式产物。
-            CliExportFormat::Interactions => {
-                Ok(interactions_json(&title, page_count, blocks).into_bytes())
-            }
+                .map(|html| player_html(&String::from_utf8_lossy(&html), page_count).into_bytes())
+                .map_err(|e| e.to_string()),
+            // 交互定义：有时间轴时复用 anim 域已校验的声明；无时间轴旧文档保持空数组。
+            CliExportFormat::Interactions => animation_interactions(&bytes)
+                .map(|items| interactions_json(&title, page_count, blocks, &items).into_bytes()),
         };
         match result {
             Ok(data) => {
@@ -338,7 +338,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
                     Err(e) => failed.push((*id, path.clone(), format!("MT-4001 写出失败：{e}"))),
                 }
             }
-            Err(e) => failed.push((*id, path.clone(), e.to_string())),
+            Err(message) => failed.push((*id, path.clone(), message)),
         }
     }
 
@@ -405,7 +405,7 @@ fn cmd_build(args: &[String]) -> ExitCode {
 /// CLI 级导出格式：内核三投影（pdf/svg/html）+ 三态导出（H-11）的两个衍生产物。
 ///
 /// `Player` 复用内核 HTML 投影（同一次排版），再包一层单页播放器外壳；
-/// `Interactions` 输出声明式交互定义 JSON（H-7 anim 域落地前的最小 schema）。
+/// `Interactions` 输出声明式交互定义与排版统计。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CliExportFormat {
     /// 内核 `Registry` 支持的格式（pdf/svg/html）
@@ -601,17 +601,26 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-/// 最小交互定义（H-11 的交互产物）。
-///
-/// H-7（anim 域）落地前，文档级交互为空数组；schema 与
-/// `docs/dev/mta-animation-spec.md` §5 的 `interactions` 数组对齐（`matia.interactions/1`），
-/// 后续 H-7 往 `interactions` 里填条目、不改外层结构。
-fn interactions_json(title: &str, page_count: usize, block_count: usize) -> String {
+fn animation_interactions(document: &[u8]) -> Result<String, String> {
+    const SOURCE: &str = "anim/source.json";
+    let Some(source) = matia_kernel::container::read_optional_entry(document, SOURCE)
+        .map_err(|e| format!("无法读取 {SOURCE}：{e}"))?
+    else {
+        return Ok("[]".into());
+    };
+    matia_kernel::anim::Timeline::from_json(&source)
+        .and_then(|timeline| timeline.interactions_json())
+        .map_err(|e| format!("{SOURCE}：{e}"))
+}
+
+/// 交互定义（H-11 的交互产物）。`items` 来自同一 `.mta` 的已校验动画时间轴。
+fn interactions_json(title: &str, page_count: usize, block_count: usize, items: &str) -> String {
     format!(
-        "{{\n  \"format\": \"matia.interactions/1\",\n  \"title\": \"{}\",\n  \"page_count\": {},\n  \"block_count\": {},\n  \"interactions\": []\n}}\n",
+        "{{\n  \"format\": \"matia.interactions/1\",\n  \"title\": \"{}\",\n  \"page_count\": {},\n  \"block_count\": {},\n  \"interactions\": {}\n}}\n",
         json_escape(title),
         page_count,
-        block_count
+        block_count,
+        items
     )
 }
 

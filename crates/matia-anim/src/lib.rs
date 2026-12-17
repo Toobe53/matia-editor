@@ -150,6 +150,11 @@ impl Timeline {
         self.animation.duration
     }
 
+    /// 返回已经校验的文档交互数组 JSON，供独立交互导出复用。
+    pub fn interactions_json(&self) -> Result<String, AnimError> {
+        serde_json::to_string(&self.animation.interactions).map_err(|_| AnimError::Deck)
+    }
+
     /// 按布局绘制顺序采样，不使用任何点击历史。越界时间保持终态。
     pub fn sample(&self, t: u32) -> Vec<Sample<'_>> {
         self.sample_with(t, |_, item| item.hidden)

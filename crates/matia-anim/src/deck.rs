@@ -59,10 +59,7 @@ impl Timeline {
         let mut entries = BTreeMap::from([
             ("anim.json", anim),
             ("fonts/", Vec::new()),
-            (
-                "interactions.json",
-                json_bytes(&self.animation.interactions)?,
-            ),
+            ("interactions.json", self.interactions_json()?.into_bytes()),
             ("layout.bin", layout),
             ("player.html", html),
             ("source.json", json_bytes(&source)?),

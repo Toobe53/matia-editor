@@ -49,8 +49,7 @@ flutter run -d macos -- --document=bench/beta-demo/demo.mta
 
 - `demo.pdf` / `demo.svg` / `demo.html`：同一份排版结果的三态导出（文档形态）；
 - `demo.player.html`：断网可开的单文件演示播放页（上一页/下一页 + 进度）；
-- `demo.interactions.json`：文档级交互定义（当前为 `matia.interactions/1` 最小结构，
-  `interactions: []`；条目接入见 H-15 后续）；
+- `demo.interactions.json`：`matia.interactions/1` 文档级交互定义，含文档标题、页数、块数和与 `.mdeck` 一致的点击动作；
 - `demo.mdeck` 含从文档导出的时间轴和交互。解压后打开 `player.html`，播放结束后点击最右侧带白边的橙色柱形可将它隐藏。
 
 ## 五域在 demo 里的位置（如实口径：已决定 ≠ 已支持）
@@ -60,7 +59,7 @@ flutter run -d macos -- --document=bench/beta-demo/demo.mta
 | 图像 | **已支持**：`resources/**` 位图解码 + `Figure` 排版（`figure` 特性） |
 | 图形 | 第二张图引用 `figs/demo-vector.mvec`。桌面 ABI 页帧光栅化该路径，PDF、SVG、HTML 导出保留原生矢量。 |
 | 动画 | `.mta` 内的时间轴通过 `matia_export_mdeck` 发布，成功事件由 `matia_poll_event` 返回 |
-| 交互 | `demo.mdeck` 自带点击交互，文档级 `demo.interactions.json` 仍输出空数组 |
+| 交互 | `demo.interactions.json` 与 `.mdeck` 来自同一份已校验的时间轴。点击最右侧橙色柱形会隐藏该柱形。 |
 | 插件 | Flutter 插件工作区可为当前文档启用内置 `com.matia.example.heading`。示例在 Tier A CPython 子进程中通过宿主 API 给首标题加 `§ `，并可独立撤销。 |
 
 从项目根运行同一份 demo 的插件验收。ABI 从应用继承的 `PATH` 的绝对目录查找 `python3`（Windows 上为 `python.exe`）。

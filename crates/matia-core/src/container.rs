@@ -350,8 +350,7 @@ fn decode(bytes: &[u8], e: &DirEntry) -> Result<Vec<u8>> {
 
 /// 解析中央目录并逐条解码，`keep` 决定保留哪些条目（**目录只解析一次**）。
 ///
-/// 这是 [`read_entry`] 与 [`read_entries`] 共用的唯一解析路径：不存在"批量读取
-/// 另写一套容器语义"的第二份实现。返回 `None` 的条件与 [`read_entry`] 逐条解码
+/// 与 [`read_entry`] 共用目录解析和条目解码。返回 `None` 的条件与 [`read_entry`] 逐条解码
 /// 失败时一致：目录坏 / 条目数据坏 / 解压失败。**条目名不是 UTF-8 的条目跳过**
 /// （与 [`MtaArchive::open`] 的 `entries()` 同口径：`.mta` 的条目名全是 ASCII，
 /// 陌生条目不该让整份容器读不了）。
@@ -426,12 +425,17 @@ fn decoded_entries(
 /// assert!(matia_core::container::read_entry(&bytes, "no-such-entry").is_none());
 /// ```
 pub fn read_entry(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
-    // 走与 read_entries 同一条"目录只解析一次"的内部路径；目录里同名条目已被
-    // `directory` 拒绝重复，因此最多命中一条，`pop` 即该条目的解码结果。
-    // 聚合上限传 `None`：单条目语义不变（只受单条 256 MiB 上限约束）。
-    decoded_entries(bytes, |n| n == name, None)?
-        .pop()
-        .map(|(_, data)| data)
+    read_optional_entry(bytes, name).ok().flatten()
+}
+
+/// 读取可选条目。目录完整且条目缺席时返回 `Ok(None)`，目录或目标条目损坏时返回诊断。
+/// 与 [`read_entries`] 共用目录解析和单条目解码上限，不读取其他条目的数据。
+pub fn read_optional_entry(bytes: &[u8], name: &str) -> Result<Option<Vec<u8>>> {
+    directory(bytes)?
+        .iter()
+        .find(|entry| entry.name(bytes) == Some(name))
+        .map(|entry| decode(bytes, entry))
+        .transpose()
 }
 
 /// Read one entry with an uncompressed size limit checked before decoding.
