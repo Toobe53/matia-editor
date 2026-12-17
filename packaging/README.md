@@ -93,6 +93,9 @@ Windows 机 **C 盘是 NVMe SSD**（约 35GB 可用）；**D 盘是 USB 外置�
    & "C:\Program Files\7-Zip\7z.exe" x "D:\matia-toolchains\flutter_windows_3.38.5-stable.zip" "-o$root" -y
    $env:RUSTUP_HOME = "$root\rustup"; $env:CARGO_HOME = "$root\cargo"
    & "D:\matia-toolchains\rustup-init.exe" -y --default-toolchain 1.92.0 --profile minimal --no-modify-path
+   # rust-toolchain.toml 要求 rustfmt/clippy，minimal 不包含：
+   $env:HTTPS_PROXY="http://127.0.0.1:7890"   # 若 TLS 报错再开（本机 FlClash）
+   & "C:\matia-toolchains\cargo\bin\rustup.exe" component add rustfmt clippy
    ```
 
 4. Mac 端 `~/.ssh/config` 配 `Host matia-win`（密钥登录，密码不进仓库）：
@@ -112,6 +115,7 @@ Windows 机 **C 盘是 NVMe SSD**（约 35GB 可用）；**D 盘是 USB 外置�
 
 - 产物：`dist/Matia-Windows-<stamp>-<sha>.zip` + `.zip.sha256`（回传后在 Mac `dist/`）。
 - 冒烟由 `package-windows.sh`/真机 5 步完成；记录写 `.autopilot/windows-smoke.md`。
+- 2026-12-17 10:44 实测：`Matia-Windows-20261217-5871f70.zip`（44,476,731 B，sha256 `568264d2e60becd64fe84713ac13e02b1be82f00750ef60928dbaf474d101968`）；SSH 解压后启动 `matia.exe --document=bench\a10-minimal\book.mta` 存活 8s 且加载 `flutter_windows.dll`（SSH 非交互桌面，GUI 5 步/导出 PDF 留待交互桌面或 RDP 复验）。
 - 失败排查：先看 `powershell` 输出里的 `[FAIL]`；Flutter 首次构建会向
   `C:\matia-toolchains\flutter` 拉 Windows 引擎产物（需网络/代理）；`flutter pub get` 需访问 pub.dev。
 

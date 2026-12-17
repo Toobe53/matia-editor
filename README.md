@@ -25,10 +25,10 @@ cargo test --workspace                    # 测试数随代码增长，以当日
 
 ```bash
 make app        # macOS：scripts/package-macos.sh → dist/Matia.app（未签名 ad-hoc）
-make app-win    # Windows：ssh matia-win 在真机 D 盘构建 → dist/Matia-Windows-<stamp>-<sha>.zip
+make app-win    # Windows：ssh matia-win 在真机本地构建（C 盘工具链/缓存）→ dist/Matia-Windows-<stamp>-<sha>.zip
 ```
 
-Windows 工具链/缓存放 D 盘、仓库与产物都在 D 盘；一次性和排障说明见
+Windows 工具链/缓存/仓库/产物放 C 盘 NVMe SSD，D 盘只放 Flutter/Rust 安装包冷归档（实测 D 是 USB 机械盘，解压/编译慢）；一次性和排障说明见
 [`packaging/README.md`](packaging/README.md#windows)。Windows 真机本地构建脚本：
 `scripts/build-windows-local.ps1`（Windows 侧）/ `scripts/remote-windows-build.sh`（Mac 侧）。
 
