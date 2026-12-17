@@ -48,6 +48,7 @@ target/debug/matia-cli build bench/a10-minimal/book.mta -o out/beta \
 发行构建默认走 **Windows 真机本地构建**（H-23，2026-12-17 起不再依赖 GitHub Actions；
 私有仓 Actions 因账务失败时仍能出包）。打包本体仍是 `scripts/package-windows.sh`（H-22）：
 产出 `dist/Matia-Windows-<stamp>-<sha>/` 与 `.zip`。
+打开 `matia.exe` 后可从应用内选择包中的 `bench/beta-demo/demo.mta`，同目录的 `anim.json` 是对应时间轴。
 
 ### 一键命令
 

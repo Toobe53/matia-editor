@@ -42,8 +42,9 @@ flutter run -d macos -- --document=bench/beta-demo/demo.mta
 # 或 flutter run -d macos --dart-define=MATIA_DOCUMENT=bench/beta-demo/demo.mta
 ```
 
-打包后可直接运行 `dist/Matia.app/Contents/MacOS/matia
---document=bench/beta-demo/demo.mta`。包内同时带 `demo.mta` 与 `anim.json`。
+macOS 打包后可直接运行 `dist/Matia.app/Contents/MacOS/matia --document=bench/beta-demo/demo.mta`。
+在解压后的 Windows 包目录中，可运行 `./matia.exe --document=bench/beta-demo/demo.mta`。
+两端都可从应用内打开随包分发的 `bench/beta-demo/demo.mta`，同目录也带有 `anim.json`。
 
 产物语义：
 

@@ -10,7 +10,7 @@
 #      matia.exe / flutter_windows.dll / data/ …）；
 #   2. `matia_abi.dll`（Rust cdylib；放到 matia.exe 同目录，Dart FFI 直接按文件名加载）；
 #   3. `assets/fonts/*.otf`（思源黑/Sans + 思源宋/Serif，随包分发，OFL 许可见 FONTS.md）；
-#   4. 示例 `bench/a10-minimal/book.mta`（启动后默认打开的第一页样张）。
+#   4. 默认样张 `bench/a10-minimal/book.mta` 与五域演示 `bench/beta-demo/`。
 #
 # 为什么字体/样张要按 `assets/fonts/`、`bench/a10-minimal/` 的**原相对布局**放进包里：
 # `flutter/lib/main.dart::findRepoRoot()`（H-13 阅读器入口）从可执行文件所在目录向上找
@@ -63,6 +63,8 @@ CHECK_ONLY=0
 FONT_DIR="$ROOT/assets/fonts"
 REQUIRED_FONTS=("SourceHanSansSC-Regular.otf" "SourceHanSerifSC-Regular.otf")
 SAMPLE_DOC="$ROOT/bench/a10-minimal/book.mta"
+DEMO_DIR="$ROOT/bench/beta-demo"
+DEMO_FILES=("demo.mta" "anim.json")
 DOCS_DIR="$ROOT/docs/beta"
 
 C_HEAD=$'\033[1m'
@@ -179,6 +181,11 @@ preflight() {
   [ -f "$SAMPLE_DOC" ] || die "缺示例文档 $SAMPLE_DOC"
   ok "示例文档 bench/a10-minimal/book.mta：$(wc -c <"$SAMPLE_DOC") B"
 
+  for f in "${DEMO_FILES[@]}"; do
+    [ -f "$DEMO_DIR/$f" ] || die "缺内测演示：bench/beta-demo/$f"
+  done
+  ok "内测演示 bench/beta-demo/demo.mta + anim.json"
+
   local d
   for d in "先读我.md" "版本说明.md" "知情同意-v1.md"; do
     [ -f "$DOCS_DIR/$d" ] || die "缺外测物料 docs/beta/${d}（H-23）"
@@ -219,10 +226,13 @@ stage() {
   done
   ok "assets/fonts/：$copied 个 .otf + FONTS.md（OFL 许可）+ SHA256SUMS"
 
-  # 4) 示例文档：保留 bench/a10-minimal/book.mta 相对布局（默认打开的第一页样张）
-  mkdir -p "$stage/bench/a10-minimal"
+  # 4) 示例文档：保留默认样张与五域演示的原相对路径。
+  mkdir -p "$stage/bench/a10-minimal" "$stage/bench/beta-demo"
   cp -p "$SAMPLE_DOC" "$stage/bench/a10-minimal/book.mta"
-  ok "bench/a10-minimal/book.mta → 示例文档"
+  for f in "${DEMO_FILES[@]}"; do
+    cp -p "$DEMO_DIR/$f" "$stage/bench/beta-demo/"
+  done
+  ok "默认样张和五域演示 → bench/"
 
   # 5) 包内说明（给 Windows 测试者：怎么启动、DLL/字体在哪、怎么排障）
   {
@@ -230,7 +240,8 @@ stage() {
     printf '================\n\n'
     printf '版本段：%s / %s\n' "$STAMP" "$SHA"
     printf '\n启动：双击包根的 matia.exe（默认打开 bench/a10-minimal/book.mta 第一页）。\n'
-    printf 'matia_abi.dll 与 matia.exe 同目录；字体在 assets/fonts/；示例文档在 bench/a10-minimal/。\n'
+    printf '打开五域演示：在应用内打开 bench/beta-demo/demo.mta，或从包根运行 matia.exe --document=bench/beta-demo/demo.mta。\n'
+    printf 'matia_abi.dll 与 matia.exe 同目录；字体在 assets/fonts/。\n'
     printf '\n排障：\n'
     printf '  - 若提示找不到 ABI 动态库：确认 matia_abi.dll 与 matia.exe 同目录，\n'
     printf '    或设环境变量 MATIA_ABI_DYLIB=<matia_abi.dll 绝对路径>。\n'
