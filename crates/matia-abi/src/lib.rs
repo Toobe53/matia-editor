@@ -19,7 +19,8 @@
 //! `matia_command_list` / `matia_command_invoke` / `matia_command_state`。
 //! H-15 接入 PNG 资源查询、beta-1 动画时间轴/采样和插件安装/列表。显式启用后可调用内置首标题示例。
 //! 导出和桌面首标题插件在后台执行，完成结果经 [`matia_poll_event`] 读取。
-//! `matia_save` 输出当前编辑态的 `.mta` 快照。
+//! `matia_save` 输出当前编辑态的 `.mta` 快照，`matia_selection_set` 选择段落内文本，
+//! `matia_outline` 读取当前排版的标题和首页。
 //!
 //! 其余函数返回统一错误码 [`MATIA_ERR_NOT_IMPLEMENTED`]（i32 函数）或 `0`
 //! （返回 u64 / 指针的函数）并把 MT-8002 写进 [`matia_last_error`]——
@@ -35,7 +36,7 @@ mod export;
 mod heading_plugin;
 mod task;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -962,13 +963,36 @@ pub unsafe extern "C" fn matia_page_geom(
     not_implemented(kernel)
 }
 
-/// 大纲（尚未实现：MT-8002）。
+/// 读取已排版文档的大纲（UTF-8 JSON 数组）。每项包含 `title` 和 0 起的 `page`。
+/// 跨页标题取首次出现的页。文档变更后重新排版可更新大纲。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// `kernel` 在调用期间有效，输出缓冲遵循 [`write_out`] 约定。
 #[no_mangle]
-pub unsafe extern "C" fn matia_outline(kernel: u64, _out_ptr: *mut u8, _out_len: *mut u64) -> i32 {
-    not_implemented(kernel)
+pub unsafe extern "C" fn matia_outline(kernel: u64, out_ptr: *mut u8, out_len: *mut u64) -> i32 {
+    unsafe {
+        domain_call(kernel, |st| {
+            let layout = st.layout.as_ref().ok_or(MT_INVALID)?;
+            let mut seen = HashSet::new();
+            let mut entries = Vec::new();
+            for (page, layout_page) in layout.pages.iter().enumerate() {
+                for block in &layout_page.blocks {
+                    if block.kind.heading_level().is_some()
+                        && !block.text.is_empty()
+                        && seen.insert(block.id.0)
+                    {
+                        entries.push(serde_json::json!({"title": block.text, "page": page}));
+                    }
+                }
+            }
+            let bytes = serde_json::to_vec(&entries).map_err(|_| MT_INTERNAL)?;
+            let rc = write_out(st, &bytes, out_ptr, out_len);
+            if rc == MATIA_OK {
+                st.last_error = 0;
+            }
+            Ok(rc)
+        })
+    }
 }
 
 /// 设置缩放（尚未实现：MT-8002）。
@@ -2125,6 +2149,57 @@ mod tests {
             assert_eq!(query(|p, n| matia_save(reopened, p, n)), both_edits);
             assert_eq!(matia_kernel_close(reopened), MATIA_OK);
             assert_eq!(matia_kernel_close(kernel), MATIA_OK);
+        }
+    }
+
+    #[test]
+    fn outline_reads_real_heading_pages_after_relayout_and_reopen() {
+        let _serial = serial();
+        let body = "正文换行用来验证重新排版。".repeat(240);
+        let doc = "format_version\t4\ndoc-0001\tDocument\t-\t0\t\n\
+                   h-0001\tHeading\t0\t0\t第 一章 fi\n\
+                   par-0001\tParagraph\t0\t0\t第一段\n\
+                   h-0002\tHeading\t0\t0\t第 二章\n";
+        let font = font_bytes();
+        unsafe {
+            let h = matia_open_font(doc.as_ptr(), doc.len(), font.as_ptr(), font.len());
+            assert!(!h.is_null());
+            let kernel = h as u64;
+            let outline = |h| {
+                let bytes = query(|p, n| matia_outline(h as u64, p, n));
+                serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).unwrap()
+            };
+            let mut len = 0;
+            assert_eq!(
+                matia_outline(kernel, std::ptr::null_mut(), &mut len),
+                MATIA_ERR_INVALID
+            );
+            assert_eq!(matia_layout(h), MATIA_OK);
+            assert_eq!(
+                outline(h),
+                [
+                    serde_json::json!({"title": "1　第 一章 fi", "page": 0}),
+                    serde_json::json!({"title": "2　第 二章", "page": 0}),
+                ]
+            );
+            assert_eq!(matia_apply_txn(kernel, body.as_ptr(), body.len()), MATIA_OK);
+            assert_eq!(matia_layout(h), MATIA_OK);
+            let relaid = outline(h);
+            assert_eq!(relaid.len(), 2);
+            assert_eq!(
+                relaid[0],
+                serde_json::json!({"title": "1　第 一章 fi", "page": 0})
+            );
+            assert_eq!(relaid[1]["title"], "2　第 二章");
+            let page = relaid[1]["page"].as_u64().unwrap();
+            assert!(page > 0 && page < u64::from(matia_page_count(h)));
+            let saved = query(|p, n| matia_save(kernel, p, n));
+            assert_eq!(matia_kernel_close(kernel), MATIA_OK);
+            let reopened = matia_open_font(saved.as_ptr(), saved.len(), font.as_ptr(), font.len());
+            assert!(!reopened.is_null());
+            assert_eq!(matia_layout(reopened), MATIA_OK);
+            assert_eq!(outline(reopened), relaid);
+            assert_eq!(matia_kernel_close(reopened as u64), MATIA_OK);
         }
     }
 

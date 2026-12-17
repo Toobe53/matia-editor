@@ -3,6 +3,30 @@
 // 数据来自 `matia_command_state` 的 JSON；这里只做字段解码与展示，不计算任何文档状态（H5）。
 import 'dart:convert';
 
+/// 可编辑段落及 Rust 提供的文档级 UTF-8 字节范围。
+class EditorParagraphView {
+  const EditorParagraphView({
+    required this.id,
+    required this.start,
+    required this.end,
+    required this.preview,
+  });
+
+  final String id;
+  final int start;
+  final int end;
+  final String preview;
+
+  factory EditorParagraphView.fromJson(Map<String, dynamic> map) {
+    return EditorParagraphView(
+      id: map['id'] as String,
+      start: map['start'] as int,
+      end: map['end'] as int,
+      preview: map['preview'] as String,
+    );
+  }
+}
+
 /// 编辑态快照（由 presenter 生成、经 ABI 返回）。
 class EditorStateView {
   const EditorStateView({
@@ -15,6 +39,8 @@ class EditorStateView {
     required this.zoomPercent,
     required this.undoDepth,
     required this.redoDepth,
+    this.paragraphId,
+    this.paragraphs = const [],
   });
 
   final String text;
@@ -31,6 +57,8 @@ class EditorStateView {
   final int zoomPercent;
   final int undoDepth;
   final int redoDepth;
+  final String? paragraphId;
+  final List<EditorParagraphView> paragraphs;
 
   static const EditorStateView empty = EditorStateView(
     text: '',
@@ -64,6 +92,12 @@ class EditorStateView {
       zoomPercent: (map['zoom_percent'] as int?) ?? 100,
       undoDepth: (map['undo_depth'] as int?) ?? 0,
       redoDepth: (map['redo_depth'] as int?) ?? 0,
+      paragraphId: map['paragraph_id'] as String?,
+      paragraphs: List.unmodifiable(
+        (map['paragraphs'] as List? ?? const []).map(
+          (p) => EditorParagraphView.fromJson(p as Map<String, dynamic>),
+        ),
+      ),
     );
   }
 

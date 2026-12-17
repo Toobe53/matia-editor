@@ -12,7 +12,11 @@ import 'package:matia/editor/editor_workspace.dart';
 
 /// 测试用编辑会话：按 presenter `EditorState` 语义实现 8 条命令 + 文本插入。
 class FakeEditorSession implements MatiaEditorSession {
-  FakeEditorSession({String text = '', int pageCount = 1}) {
+  FakeEditorSession({
+    String text = '',
+    int pageCount = 1,
+    this.paragraphs = const [],
+  }) {
     _text = text;
     _cursor = utf8.encode(text).length;
     _pageCount = pageCount;
@@ -27,6 +31,9 @@ class FakeEditorSession implements MatiaEditorSession {
   final List<String> _undo = <String>[];
   final List<String> _redo = <String>[];
   final List<String> invoked = <String>[];
+  final List<EditorParagraphView> paragraphs;
+  final List<(int, int)> selectedRanges = [];
+  String? _paragraphId;
   bool rejectNext = false;
 
   @override
@@ -126,6 +133,16 @@ class FakeEditorSession implements MatiaEditorSession {
   }
 
   @override
+  Future<bool> selectParagraph(EditorParagraphView paragraph) async {
+    selectedRanges.add((paragraph.end, paragraph.end));
+    _paragraphId = paragraph.id;
+    _text = paragraph.preview;
+    _cursor = paragraph.end - paragraph.start;
+    _selection = null;
+    return true;
+  }
+
+  @override
   Future<EditorStateView> fetchState() async {
     return EditorStateView(
       text: _text,
@@ -137,6 +154,8 @@ class FakeEditorSession implements MatiaEditorSession {
       zoomPercent: _zoom,
       undoDepth: _undo.length,
       redoDepth: _redo.length,
+      paragraphId: _paragraphId,
+      paragraphs: paragraphs,
     );
   }
 
@@ -144,16 +163,70 @@ class FakeEditorSession implements MatiaEditorSession {
   void dispose() {}
 }
 
-Future<void> _pump(WidgetTester tester, FakeEditorSession session) async {
+Future<void> _pump(
+  WidgetTester tester,
+  FakeEditorSession session, {
+  TextEditingController? draft,
+}) async {
   await tester.pumpWidget(
     MaterialApp(
-      home: Scaffold(body: MatiaEditorWorkspace(session: session)),
+      home: Scaffold(
+        body: MatiaEditorWorkspace(session: session, draft: draft),
+      ),
     ),
   );
   await tester.pumpAndSettle();
 }
 
 void main() {
+  testWidgets('选段使用快照偏移，草稿与 IME 阻止切段', (tester) async {
+    final snapshot = EditorStateView.fromJson('''
+      {"paragraph_id":"first", "paragraphs":[
+        {"id":"first", "start":0, "end":6, "preview":"甲乙"},
+        {"id":"second", "start":7, "end":13, "preview":"丙丁"}
+      ]}
+    ''');
+    expect(snapshot.paragraphId, 'first');
+    final session = FakeEditorSession(paragraphs: snapshot.paragraphs);
+    final draft = TextEditingController();
+    addTearDown(draft.dispose);
+    await _pump(tester, session, draft: draft);
+    final second = find.byKey(const Key('editor-paragraph-second'));
+    ListTile tile() => tester.widget<ListTile>(second);
+    final oldTap = tile().onTap!;
+
+    draft.text = '未提交';
+    oldTap();
+    await tester.pumpAndSettle();
+    expect(tile().enabled, isFalse);
+    expect(session.selectedRanges, isEmpty);
+
+    draft.value = const TextEditingValue(
+      text: 'zhong',
+      selection: TextSelection.collapsed(offset: 5),
+      composing: TextRange(start: 0, end: 5),
+    );
+    oldTap();
+    await tester.pumpAndSettle();
+    expect(tile().enabled, isFalse);
+    expect(session.selectedRanges, isEmpty);
+    expect(draft.value.composing, const TextRange(start: 0, end: 5));
+
+    draft.clear();
+    await tester.pumpAndSettle();
+    await tester.tap(second);
+    await tester.pumpAndSettle();
+    expect(session.selectedRanges, [(13, 13)]);
+    expect(tile().selected, isTrue);
+    expect(tile().onTap, isNull);
+    expect(find.textContaining('光标 6 · 无选区'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('editor-input')), '增补');
+    await tester.tap(find.byKey(const Key('editor-commit')));
+    await tester.pumpAndSettle();
+    expect(find.text('丙丁增补'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('初始空文档渲染与状态栏', (WidgetTester tester) async {
     final session = FakeEditorSession();
     await _pump(tester, session);

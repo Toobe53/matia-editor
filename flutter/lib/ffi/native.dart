@@ -63,6 +63,18 @@ abstract class MatiaDocument {
   void dispose();
 }
 
+/// 当前排版中的标题和首次出现的页（0 起）。
+class ReaderOutlineEntry {
+  const ReaderOutlineEntry({required this.title, required this.page});
+
+  final String title;
+  final int page;
+}
+
+abstract interface class MatiaOutlinedDocument implements MatiaDocument {
+  List<ReaderOutlineEntry> readOutline();
+}
+
 /// Desktop document actions share the same session as the rendered pages.
 abstract interface class MatiaDesktopDocument implements MatiaDocument {
   MatiaEditorSession get editor;
@@ -153,7 +165,8 @@ List<Directory> _ancestors(Directory start) {
 }
 
 /// 经 `MatiaAbiV3`（60 函数生成物）打开真实 `.mta` 并逐页取帧。
-class MatiaNativeDocument implements MatiaHeadingPluginDocument {
+class MatiaNativeDocument
+    implements MatiaHeadingPluginDocument, MatiaOutlinedDocument {
   MatiaNativeDocument._(this._abi, this._handle, this._pageCount) {
     editor = AbiEditorSession.shared(_abi, _handle.address);
   }
@@ -232,6 +245,24 @@ class MatiaNativeDocument implements MatiaHeadingPluginDocument {
 
   @override
   int get pageCount => _pageCount;
+
+  @override
+  List<ReaderOutlineEntry> readOutline() {
+    _ensureOpen();
+    final bytes = _readOutput(
+      (out, size) => _abi.matia_outline(_handle.address, out, size),
+      '读取目录失败',
+    );
+    final entries = jsonDecode(utf8.decode(bytes)) as List;
+    return List.unmodifiable(
+      entries.map(
+        (entry) => ReaderOutlineEntry(
+          title: entry['title'] as String,
+          page: entry['page'] as int,
+        ),
+      ),
+    );
+  }
 
   @override
   void refreshLayout() {

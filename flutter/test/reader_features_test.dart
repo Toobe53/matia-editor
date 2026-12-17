@@ -7,13 +7,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:matia/ffi/native.dart';
 import 'package:matia/reader/page_view.dart';
 
-class _FakeDocument implements MatiaDocument {
+class _FakeDocument implements MatiaOutlinedDocument {
   _FakeDocument({this.pageCount = 3});
 
   @override
   final int pageCount;
 
   final List<int> requested = <int>[];
+  List<ReaderOutlineEntry> outline = const [];
+
+  @override
+  List<ReaderOutlineEntry> readOutline() => outline;
 
   @override
   MatiaPageFrame renderPage(int page, {int dpi = 96}) {
@@ -42,14 +46,10 @@ ui.Image _makeImage(int width, int height) {
 Future<ui.Image> _syncImage(MatiaPageFrame frame) async =>
     _makeImage(frame.width, frame.height);
 
-Widget _app(
-  MatiaDocument document, {
-  FrameDecoder decoder = _syncImage,
-  List<ReaderOutlineEntry> outline = const <ReaderOutlineEntry>[],
-}) {
+Widget _app(MatiaDocument document, {FrameDecoder decoder = _syncImage}) {
   return MaterialApp(
     home: Scaffold(
-      body: MatiaReader(document: document, decoder: decoder, outline: outline),
+      body: MatiaReader(document: document, decoder: decoder),
     ),
   );
 }
@@ -141,17 +141,13 @@ void main() {
     expect(doc.requested, <int>[0]);
   });
 
-  testWidgets('目录跳转：点击 fixture 大纲跳到对应页', (tester) async {
-    final doc = _FakeDocument(pageCount: 4);
-    await tester.pumpWidget(
-      _app(
-        doc,
-        outline: const <ReaderOutlineEntry>[
-          ReaderOutlineEntry(title: '第一章', page: 2),
-          ReaderOutlineEntry(title: '第二章', page: 1),
-        ],
-      ),
-    );
+  testWidgets('目录从当前文档读取，跨页跳转且重新打开后刷新', (tester) async {
+    final doc = _FakeDocument(pageCount: 4)
+      ..outline = const [
+        ReaderOutlineEntry(title: '第一章', page: 0),
+        ReaderOutlineEntry(title: '第二章', page: 2),
+      ];
+    await tester.pumpWidget(_app(doc));
     await tester.pumpAndSettle();
 
     await tester.tap(find.byKey(const Key('matia-outline-button')));
@@ -160,18 +156,34 @@ void main() {
     expect(find.text('第一章'), findsOneWidget);
     expect(find.text('第二章'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('matia-outline-entry-0')));
+    await tester.tap(find.byKey(const Key('matia-outline-entry-1')));
     await tester.pumpAndSettle();
     expect(find.text('第 3 / 4 页'), findsOneWidget);
     expect(doc.requested.last, 2);
     expect(find.text('第一章'), findsNothing);
 
+    doc.outline = const [ReaderOutlineEntry(title: '重排后的标题', page: 1)];
     await tester.tap(find.byKey(const Key('matia-outline-button')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('matia-outline-entry-1')));
+    expect(find.text('第二章'), findsNothing);
+    expect(find.text('重排后的标题'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('matia-outline-entry-0')));
     await tester.pumpAndSettle();
     expect(find.text('第 2 / 4 页'), findsOneWidget);
     expect(doc.requested.last, 1);
+
+    final reopened = _FakeDocument(pageCount: 3)
+      ..outline = const [ReaderOutlineEntry(title: '另一文档的标题', page: 2)];
+    await tester.pumpWidget(_app(reopened));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('matia-outline-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('重排后的标题'), findsNothing);
+    expect(find.text('另一文档的标题'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('matia-outline-entry-0')));
+    await tester.pumpAndSettle();
+    expect(find.text('第 3 / 3 页'), findsOneWidget);
+    expect(reopened.requested.last, 2);
   });
 
   testWidgets('目录空态：无 outline 时显示空提示', (tester) async {

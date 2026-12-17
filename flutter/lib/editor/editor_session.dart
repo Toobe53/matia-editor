@@ -28,6 +28,9 @@ abstract class MatiaEditorSession {
   /// 调用一条已注册命令；成功返回 true。
   Future<bool> invoke(String commandId);
 
+  /// 切换到快照中的段落，在段末放置光标。
+  Future<bool> selectParagraph(EditorParagraphView paragraph);
+
   /// 读取最新编辑态快照。
   Future<EditorStateView> fetchState();
 
@@ -112,6 +115,12 @@ class AbiEditorSession implements MatiaEditorSession {
     } finally {
       malloc.free(idBuf);
     }
+  }
+
+  @override
+  Future<bool> selectParagraph(EditorParagraphView paragraph) async {
+    _ensureOpen();
+    return _abi.matia_selection_set(_kernel, paragraph.end, paragraph.end) == 0;
   }
 
   @override

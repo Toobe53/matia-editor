@@ -25,16 +25,6 @@ Future<ui.Image> decodeFrameToImage(MatiaPageFrame frame) {
   return completer.future;
 }
 
-/// 目录项：由调用方从文档大纲或 fixture 注入，壳层不解析文档内容。
-class ReaderOutlineEntry {
-  const ReaderOutlineEntry({required this.title, required this.page});
-
-  final String title;
-
-  /// 0 起的页号。
-  final int page;
-}
-
 /// 显示层缩放档位：适配（BoxFit.contain）、100%、200%。
 enum ReaderZoom { fit, percent100, percent200 }
 
@@ -48,14 +38,10 @@ class MatiaReader extends StatefulWidget {
     super.key,
     required this.document,
     this.decoder = decodeFrameToImage,
-    this.outline = const <ReaderOutlineEntry>[],
   });
 
   final MatiaDocument document;
   final FrameDecoder decoder;
-
-  /// 可选目录（默认空，目录面板显示空态）。
-  final List<ReaderOutlineEntry> outline;
 
   @override
   State<MatiaReader> createState() => _MatiaReaderState();
@@ -260,22 +246,29 @@ class _MatiaReaderState extends State<MatiaReader> {
     return KeyEventResult.ignored;
   }
 
-  void _showOutline() {
-    showDialog<void>(
+  Future<void> _showOutline() async {
+    final document = widget.document;
+    var entries = const <ReaderOutlineEntry>[];
+    String? error;
+    try {
+      if (document is MatiaOutlinedDocument) entries = document.readOutline();
+    } catch (e) {
+      error = '读取目录失败：$e';
+    }
+    final total = document.pageCount;
+    final page = await showDialog<int>(
       context: context,
       builder: (dialogContext) {
-        final entries = widget.outline;
-        final total = widget.document.pageCount;
         return AlertDialog(
           title: const Text('目录'),
           content: SizedBox(
             width: 320,
-            child: entries.isEmpty
-                ? const Center(
-                    child: Text('目录为空', key: Key('matia-outline-empty')),
-                  )
+            height: entries.isEmpty ? null : 360,
+            child: error != null
+                ? Text(error, key: const Key('matia-outline-error'))
+                : entries.isEmpty
+                ? const Text('目录为空', key: Key('matia-outline-empty'))
                 : ListView.separated(
-                    shrinkWrap: true,
                     itemCount: entries.length,
                     separatorBuilder: (context, index) =>
                         const Divider(height: 1),
@@ -289,10 +282,7 @@ class _MatiaReaderState extends State<MatiaReader> {
                         title: Text(entry.title),
                         subtitle: Text('第 ${entry.page + 1} 页'),
                         onTap: valid
-                            ? () {
-                                Navigator.of(dialogContext).pop();
-                                _goToPage(entry.page);
-                              }
+                            ? () => Navigator.of(dialogContext).pop(entry.page)
                             : null,
                       );
                     },
@@ -307,6 +297,9 @@ class _MatiaReaderState extends State<MatiaReader> {
         );
       },
     );
+    if (mounted && page != null && identical(document, widget.document)) {
+      _goToPage(page);
+    }
   }
 
   @override
@@ -361,7 +354,7 @@ class _MatiaReaderState extends State<MatiaReader> {
                   key: const Key('matia-outline-button'),
                   icon: const Icon(Icons.list_alt),
                   tooltip: '目录',
-                  onPressed: _showOutline,
+                  onPressed: pageLoading ? null : _showOutline,
                 ),
                 _modeButton(
                   ReaderViewMode.paged,

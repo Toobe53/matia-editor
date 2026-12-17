@@ -41,18 +41,39 @@ class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
   String? _hint;
   bool _busy = false;
 
+  bool get _composing {
+    final value = _input.value;
+    return value.isComposingRangeValid && !value.composing.isCollapsed;
+  }
+
+  bool get _canChangeParagraph =>
+      !_busy && !widget.locked && _input.text.isEmpty && !_composing;
+
   @override
   void initState() {
     super.initState();
+    _input.addListener(_draftChanged);
     _refresh();
   }
 
   @override
+  void didUpdateWidget(covariant MatiaEditorWorkspace oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.draft != widget.draft) {
+      (oldWidget.draft ?? _localInput).removeListener(_draftChanged);
+      _input.addListener(_draftChanged);
+    }
+  }
+
+  @override
   void dispose() {
+    _input.removeListener(_draftChanged);
     _localInput.dispose();
     _workspaceFocus.dispose();
     super.dispose();
   }
+
+  void _draftChanged() => setState(() {});
 
   Future<void> _refresh() async {
     try {
@@ -73,8 +94,7 @@ class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
     final input = _input;
     final text = input.text;
     if (text.isEmpty) return;
-    if (input.value.isComposingRangeValid &&
-        !input.value.composing.isCollapsed) {
+    if (_composing) {
       setState(() => _hint = '请先在输入法中确认文字');
       return;
     }
@@ -101,26 +121,58 @@ class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
     }
   }
 
+  static bool _changesDocument(String commandId) =>
+      commandId == EditorCommands.undo || commandId == EditorCommands.redo;
+
+  bool _canRunCommand(String commandId) =>
+      !_busy &&
+      !widget.locked &&
+      (!_changesDocument(commandId) || _canChangeParagraph);
+
   Future<void> _runCommand(String commandId) async {
+    if (!_canRunCommand(commandId)) return;
+    await _runAction(
+      () => widget.session.invoke(commandId),
+      rejected: '命令未接通：$commandId',
+      failed: '命令失败',
+      editsDocument: _changesDocument(commandId),
+    );
+  }
+
+  Future<void> _selectParagraph(EditorParagraphView paragraph) async {
+    if (!_canChangeParagraph ||
+        _state.paragraphId == paragraph.id ||
+        !_state.paragraphs.contains(paragraph)) {
+      return;
+    }
+    await _runAction(
+      () => widget.session.selectParagraph(paragraph),
+      rejected: '无法选择段落',
+      failed: '无法选择段落',
+    );
+  }
+
+  Future<void> _runAction(
+    Future<bool> Function() action, {
+    required String rejected,
+    required String failed,
+    bool editsDocument = false,
+  }) async {
     if (_busy || widget.locked) return;
     final parentBusy = widget.onBusyChanged;
     final changed = widget.onDocumentChanged;
     setState(() => _busy = true);
     parentBusy?.call(true);
     try {
-      final ok = await widget.session.invoke(commandId);
-      if (ok &&
-          (commandId == EditorCommands.undo ||
-              commandId == EditorCommands.redo)) {
-        changed?.call();
-      }
+      final ok = await action();
+      if (ok && editsDocument) changed?.call();
       if (!mounted) return;
       await _refresh();
       if (!ok && mounted) {
-        setState(() => _hint = '命令未接通：$commandId');
+        setState(() => _hint = rejected);
       }
     } catch (e) {
-      if (mounted) setState(() => _hint = '命令失败：$e');
+      if (mounted) setState(() => _hint = '$failed：$e');
     } finally {
       parentBusy?.call(false);
       if (mounted) setState(() => _busy = false);
@@ -238,14 +290,7 @@ class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
                       border: Border.all(color: const Color(0xFFD6D3D1)),
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: SingleChildScrollView(
-                      child: Text(
-                        _state.text.isEmpty ? '（空文档）' : _state.text,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          height: 1.6,
-                        ),
-                      ),
-                    ),
+                    child: _paragraphs(theme),
                   ),
                 ),
               ],
@@ -253,6 +298,32 @@ class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _paragraphs(ThemeData theme) {
+    final style = theme.textTheme.titleMedium?.copyWith(height: 1.6);
+    if (_state.paragraphs.isEmpty) {
+      return SingleChildScrollView(
+        child: Text(_state.text.isEmpty ? '（空文档）' : _state.text, style: style),
+      );
+    }
+    return ListView.builder(
+      itemCount: _state.paragraphs.length,
+      itemBuilder: (context, index) {
+        final paragraph = _state.paragraphs[index];
+        final active = paragraph.id == _state.paragraphId;
+        final text = active ? _state.text : paragraph.preview;
+        return ListTile(
+          key: ValueKey('editor-paragraph-${paragraph.id}'),
+          selected: active,
+          enabled: active || _canChangeParagraph,
+          onTap: !active && _canChangeParagraph
+              ? () => _selectParagraph(paragraph)
+              : null,
+          title: Text(text.isEmpty ? '（空段落）' : text, style: style),
+        );
+      },
     );
   }
 
@@ -268,7 +339,9 @@ class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
   Widget _toolButton(String label, String commandId) {
     return OutlinedButton(
       key: Key('cmd-$commandId'),
-      onPressed: _busy || widget.locked ? null : () => _runCommand(commandId),
+      onPressed: _canRunCommand(commandId)
+          ? () => _runCommand(commandId)
+          : null,
       child: Text(label),
     );
   }
