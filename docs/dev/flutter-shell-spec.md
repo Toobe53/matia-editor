@@ -126,6 +126,8 @@ Rust 内核（同进程，单实例）
 
 H-15 的四种导出返回非零任务句柄。`matia_poll_event` 每次返回一条 UTF-8 JSON 完成事件 `{"task_id":1,"error":0}`（`error` 为 MT 编号，0 为成功）。轮询返回零字节表示当前无事件，长度探测和缓冲不足均保留事件。每个内核最多有 16 个尚未取出完成事件的任务，提交失败时返 0 并经 `matia_last_error` 取错误。导出使用已打开的文档和提交时的字体，`.mdeck` 从 `anim/source.json` 构建。目标路径的父目录应已存在。关闭内核时等待已提交的导出任务完成，需读取结果的调用方应先轮询。
 
+标题示例通过 `matia_plugin_enable` 授权后，壳层以 `kind=1` 调用 `matia_task_submit`，参数为 `plugin.com.matia.example.heading.prefix_heading` 或 `plugin.com.matia.example.heading.undo_prefix_heading` 的 UTF-8 字节。两条命令和导出共享队列，每个文档同时接受一个标题任务。插件事件增加 `changed` 布尔字段，应用必须归还借出的页帧才能取出带改动的事件。读出完整事件时内核提交标题改动，壳层随后刷新排版。关闭文档会丢弃未取出的插件改动。
+
 ### 4.3 帧与纹理通道
 
 | 平台 | 首选（零拷贝） | 回退 |

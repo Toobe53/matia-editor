@@ -24,14 +24,19 @@
 # 的陈旧项、且下次 --gen-api-surface 会删掉）；常量取值由
 # tests/read_entries_limits.rs 的边界断言（恰好 512 MiB → Ok，+1 → None）钉住。
 # matia-abi（MIG-0-c，ABI v3 骨架 60 个导出，append-only 手工登记）
-matia-abi/export.rs	consume	非契约
 matia-abi/export.rs	layout_document	非契约
-matia-abi/export.rs	peek	非契约
 matia-abi/export.rs	submit	非契约
+matia-abi/heading_plugin.rs	apply_prefix	非契约
+matia-abi/heading_plugin.rs	authorized	非契约
 matia-abi/heading_plugin.rs	has_edit	非契约
 matia-abi/heading_plugin.rs	invoke	非契约
+matia-abi/heading_plugin.rs	run_prefix	非契约
 matia-abi/heading_plugin.rs	set_enabled	非契约
 matia-abi/heading_plugin.rs	tree	非契约
+matia-abi/heading_plugin.rs	undo	非契约
+matia-abi/task.rs	consume	非契约
+matia-abi/task.rs	peek	非契约
+matia-abi/task.rs	submit	非契约
 matia-abi/lib.rs	matia_abi_version	非契约
 matia-abi/lib.rs	matia_acquire_frame	非契约
 matia-abi/lib.rs	matia_anim_keyframe_set	非契约

@@ -5,9 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
-use std::thread::{Builder, JoinHandle};
 
 use matia_core::error::Code;
 use matia_kernel::doc::{
@@ -19,6 +17,7 @@ use matia_kernel::layout::{
 };
 use matia_kernel::render::registry::{Capabilities, ExportOpts, ExporterId, Registry};
 
+use crate::task::Effect;
 use crate::{
     load_animation, lookup_handle, record_error, record_error_locked, MT_INTERNAL, MT_INVALID,
     MT_NO_FONT,
@@ -75,7 +74,6 @@ pub(super) fn layout_document(
 }
 
 struct Task {
-    id: u64,
     path: PathBuf,
     input: Input,
 }
@@ -157,100 +155,6 @@ fn write_output(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-struct Worker {
-    submit: Sender<Task>,
-    complete: Receiver<String>,
-    thread: JoinHandle<()>,
-}
-
-impl Worker {
-    fn start() -> io::Result<Self> {
-        let (submit, jobs) = mpsc::channel::<Task>();
-        let (events, complete) = mpsc::channel();
-        let thread = Builder::new().name("matia-export".into()).spawn(move || {
-            for task in jobs {
-                let id = task.id;
-                let error = match std::panic::catch_unwind(|| task.run()) {
-                    Ok(Ok(())) => 0,
-                    Ok(Err(mt)) => mt,
-                    Err(_) => MT_INTERNAL,
-                };
-                if events
-                    .send(format!(r#"{{"task_id":{id},"error":{error}}}"#))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })?;
-        Ok(Self {
-            submit,
-            complete,
-            thread,
-        })
-    }
-}
-
-// Bound both queued work and completed events that the caller has not consumed.
-const MAX_OUTSTANDING: usize = 16;
-
-#[derive(Default)]
-pub(super) struct ExportQueue {
-    worker: Option<Worker>,
-    last_id: u64,
-    outstanding: usize,
-    front: Option<Arc<str>>,
-}
-
-impl Drop for ExportQueue {
-    fn drop(&mut self) {
-        if let Some(worker) = self.worker.take() {
-            // Drain accepted work before returning to the host, which may unload the library.
-            drop(worker.submit);
-            let _ = worker.thread.join();
-        }
-    }
-}
-
-impl ExportQueue {
-    fn submit(&mut self, path: PathBuf, input: Input) -> Result<u64, i32> {
-        if self.outstanding == MAX_OUTSTANDING {
-            return Err(MT_INVALID);
-        }
-        let id = self.last_id.checked_add(1).ok_or(MT_INTERNAL)?;
-        if self.worker.is_none() {
-            self.worker = Some(Worker::start().map_err(|_| MT_INTERNAL)?);
-        }
-        self.worker
-            .as_ref()
-            .ok_or(MT_INTERNAL)?
-            .submit
-            .send(Task { id, path, input })
-            .map_err(|_| MT_INTERNAL)?;
-        self.last_id = id;
-        self.outstanding += 1;
-        Ok(id)
-    }
-
-    pub(super) fn peek(&mut self) -> Result<Option<Arc<str>>, i32> {
-        if self.front.is_none() {
-            if let Some(worker) = &self.worker {
-                match worker.complete.try_recv() {
-                    Ok(event) => self.front = Some(event.into()),
-                    Err(mpsc::TryRecvError::Empty) => {}
-                    Err(mpsc::TryRecvError::Disconnected) => return Err(MT_INTERNAL),
-                }
-            }
-        }
-        Ok(self.front.clone())
-    }
-
-    pub(super) fn consume(&mut self) {
-        self.front = None;
-        self.outstanding -= 1;
-    }
-}
-
 pub(super) unsafe fn submit(kernel: u64, path: *const u8, len: usize, format: ExportFormat) -> u64 {
     let Some(ptr) = lookup_handle(kernel) else {
         record_error(0, MT_INVALID);
@@ -288,7 +192,8 @@ pub(super) unsafe fn submit(kernel: u64, path: *const u8, len: usize, format: Ex
             }
             None => Input::Deck(Arc::clone(&st.doc)),
         };
-        st.exports.submit(path, input)
+        st.tasks
+            .submit(move || Task { path, input }.run().map(|()| Effect::Export))
     })();
     match result {
         Ok(id) => id,

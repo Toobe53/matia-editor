@@ -76,6 +76,13 @@ abstract interface class MatiaDesktopDocument implements MatiaDocument {
   Future<void> exportMdeck(String path);
 }
 
+abstract interface class MatiaHeadingPluginDocument
+    implements MatiaDesktopDocument {
+  void setHeadingPluginEnabled(bool enabled);
+
+  Future<bool> runHeadingPlugin({bool undo = false});
+}
+
 /// ABI 调用失败（[code] 是 `matia_last_error` 的 MT 编号，或 ABI 返回的负码）。
 class MatiaAbiException implements Exception {
   const MatiaAbiException(this.message, {this.code = 0});
@@ -146,7 +153,7 @@ List<Directory> _ancestors(Directory start) {
 }
 
 /// 经 `MatiaAbiV3`（60 函数生成物）打开真实 `.mta` 并逐页取帧。
-class MatiaNativeDocument implements MatiaDesktopDocument {
+class MatiaNativeDocument implements MatiaHeadingPluginDocument {
   MatiaNativeDocument._(this._abi, this._handle, this._pageCount) {
     editor = AbiEditorSession.shared(_abi, _handle.address);
   }
@@ -158,7 +165,7 @@ class MatiaNativeDocument implements MatiaDesktopDocument {
   int _pageCount;
   int _lastPage = -1;
   bool _disposed = false;
-  bool _exporting = false;
+  bool _taskRunning = false;
 
   /// 打开 `.mta` 字节 + 字体字节并完成排版。
   static MatiaNativeDocument open({
@@ -229,10 +236,57 @@ class MatiaNativeDocument implements MatiaDesktopDocument {
   @override
   void refreshLayout() {
     _ensureOpen();
-    _check(_abi.matia_set_page(_handle, 0), '定位首页失败');
+    if (_abi.matia_page_count(_handle) > 0 && _lastPage != 0) {
+      _check(_abi.matia_set_page(_handle, 0), '定位首页失败');
+    }
     _check(_abi.matia_layout(_handle), '更新排版失败');
     _pageCount = _abi.matia_page_count(_handle);
     _lastPage = 0;
+  }
+
+  static const _headingPluginId = 'com.matia.example.heading';
+  static const _headingTask = 1;
+
+  @override
+  void setHeadingPluginEnabled(bool enabled) {
+    _ensureOpen();
+    final id = utf8.encode(_headingPluginId);
+    final ptr = _copyToNative(id);
+    try {
+      _check(
+        _abi.matia_plugin_enable(
+          _handle.address,
+          ptr,
+          id.length,
+          enabled ? 1 : 0,
+        ),
+        enabled ? '授权插件失败' : '停用插件失败',
+      );
+    } finally {
+      pkg_ffi.malloc.free(ptr);
+    }
+  }
+
+  @override
+  Future<bool> runHeadingPlugin({bool undo = false}) async {
+    final command = undo ? 'undo_prefix_heading' : 'prefix_heading';
+    final event = await _runTask(
+      '标题插件',
+      'plugin.$_headingPluginId.$command',
+      (kernel, ptr, length) =>
+          _abi.matia_task_submit(kernel, _headingTask, ptr, length),
+    );
+    final error = event.error;
+    if (error != 0) {
+      final message = switch (error) {
+        7003 => '请先授权并启用插件',
+        7004 => '插件执行超时，可以重试',
+        7005 => 'Python 插件运行失败，请检查 Python 安装后重试',
+        _ => '标题插件任务失败，可以重试',
+      };
+      throw MatiaAbiException(message, code: error);
+    }
+    return event.changed;
   }
 
   @override
@@ -271,11 +325,33 @@ class MatiaNativeDocument implements MatiaDesktopDocument {
     int Function(int, ffi.Pointer<ffi.Uint8>, int) submit, {
     String? invalidContent,
   }) async {
+    final event = await _runTask(
+      '导出 $format',
+      File(path).absolute.path,
+      submit,
+    );
+    final error = event.error;
+    if (error != 0) {
+      final reason = switch (error) {
+        4002 => '无法写入所选位置，请检查权限和剩余空间',
+        4001 => '文档含有当前无法导出的内容',
+        8001 when invalidContent != null => invalidContent,
+        _ => '排版或导出失败',
+      };
+      throw MatiaAbiException(reason, code: error);
+    }
+  }
+
+  Future<({int error, bool changed})> _runTask(
+    String label,
+    String argument,
+    int Function(int, ffi.Pointer<ffi.Uint8>, int) submit,
+  ) async {
     _ensureOpen();
-    if (_exporting) throw const MatiaAbiException('已有文件正在导出');
-    _exporting = true;
+    if (_taskRunning) throw const MatiaAbiException('已有任务正在执行');
+    _taskRunning = true;
     try {
-      final bytes = utf8.encode(File(path).absolute.path);
+      final bytes = utf8.encode(argument);
       final ptr = _copyToNative(bytes);
       final int taskId;
       try {
@@ -284,12 +360,12 @@ class MatiaNativeDocument implements MatiaDesktopDocument {
         pkg_ffi.malloc.free(ptr);
       }
       if (taskId == 0) {
-        _check(-1, '无法开始导出 $format');
+        _check(-1, '无法开始$label');
       }
       while (true) {
         final output = _readOutput(
           (out, size) => _abi.matia_poll_event(_handle.address, out, size),
-          '读取导出结果失败',
+          '读取任务结果失败',
         );
         if (output.isEmpty) {
           await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -300,22 +376,15 @@ class MatiaNativeDocument implements MatiaDesktopDocument {
         if (event is! Map ||
             event['task_id'] != taskId ||
             event['error'] is! int) {
-          throw MatiaAbiException('无法识别 $format 导出结果');
+          throw MatiaAbiException('无法识别$label结果');
         }
-        final error = event['error'] as int;
-        if (error != 0) {
-          final reason = switch (error) {
-            4002 => '无法写入所选位置，请检查权限和剩余空间',
-            4001 => '文档含有当前无法导出的内容',
-            8001 when invalidContent != null => invalidContent,
-            _ => '排版或导出失败',
-          };
-          throw MatiaAbiException(reason, code: error);
-        }
-        return;
+        return (
+          error: event['error'] as int,
+          changed: event['changed'] == true,
+        );
       }
     } finally {
-      _exporting = false;
+      _taskRunning = false;
     }
   }
 

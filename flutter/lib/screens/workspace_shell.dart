@@ -24,6 +24,7 @@ class MatiaWorkspaceShell extends StatefulWidget {
     super.key,
     required this.editorBuilder,
     this.publishBuilder,
+    this.pluginControlsBuilder,
     this.commandRegistry,
     this.pluginWorkspace,
   });
@@ -31,6 +32,7 @@ class MatiaWorkspaceShell extends StatefulWidget {
   /// 写作工作区的画布（真实应用传入 `MatiaReader(document: …)`；测试注入占位）。
   final WidgetBuilder editorBuilder;
   final WidgetBuilder? publishBuilder;
+  final WidgetBuilder? pluginControlsBuilder;
 
   /// 测试可注入的 registry；为空时从资产加载。
   final CommandRegistry? commandRegistry;
@@ -199,10 +201,18 @@ class _MatiaWorkspaceShellState extends State<MatiaWorkspaceShell> {
         return widget.editorBuilder(context);
       case MatiaWorkspaceArea.plugin:
         final WorkspaceParseResult? result = _pluginWorkspace;
-        if (result == null) {
-          return const PluginAssetPlaceholder(message: '插件工作区描述符加载中…');
-        }
-        return PluginWorkspaceView(result: result);
+        final workspace = result == null
+            ? const PluginAssetPlaceholder(message: '插件工作区描述符加载中…')
+            : PluginWorkspaceView(result: result);
+        final controls = widget.pluginControlsBuilder?.call(context);
+        return controls == null
+            ? workspace
+            : Column(
+                children: [
+                  controls,
+                  Expanded(child: workspace),
+                ],
+              );
       case MatiaWorkspaceArea.image:
       case MatiaWorkspaceArea.motion:
       case MatiaWorkspaceArea.interactive:

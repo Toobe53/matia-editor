@@ -61,18 +61,17 @@ flutter run -d macos -- --document=bench/beta-demo/demo.mta
 | 图形 | 第二张图引用 `figs/demo-vector.mvec`。桌面 ABI 页帧光栅化该路径，PDF、SVG、HTML 导出保留原生矢量。 |
 | 动画 | `.mta` 内的时间轴通过 `matia_export_mdeck` 发布，成功事件由 `matia_poll_event` 返回 |
 | 交互 | `demo.mdeck` 自带点击交互，文档级 `demo.interactions.json` 仍输出空数组 |
-| 插件 | 桌面 ABI 显式启用内置 `com.matia.example.heading` 后，可在 Tier A CPython 子进程中通过宿主 API 给当前文档的首标题加 `§ `。测试覆盖页帧、已有正文编辑、重复调用、保存重开、独立撤销与异常回滚。Flutter 操作入口待接线。 |
+| 插件 | Flutter 插件工作区可为当前文档启用内置 `com.matia.example.heading`。示例在 Tier A CPython 子进程中通过宿主 API 给首标题加 `§ `，并可独立撤销。 |
 
 从项目根运行同一份 demo 的插件验收。ABI 从应用继承的 `PATH` 的绝对目录查找 `python3`（Windows 上为 `python.exe`）。
 
 ```bash
 cargo test --locked -p matia-abi --lib bundled_heading_plugin_updates_the_live_demo_atomically
+cargo test --locked -p matia-abi --lib heading_task_commits_on_read_and_keeps_later_body_edits
 cargo test --locked -p matia-abi --lib worker_failure_preserves_live_document_and_snapshot
 ```
 
-通过 `matia_plugin_enable` 为当前文档句柄启用示例后，用 `matia_plugin_command_invoke` 调用
-`plugin.com.matia.example.heading.prefix_heading`。`plugin.com.matia.example.heading.undo_prefix_heading`
-撤销当前句柄上的示例改动，保留正文编辑历史。两条命令均无参数。改动后重新排版可获取新页帧。
+打开 demo 后，进入「插件」，点击「启用标题插件」并确认授权，再点击「添加标题前缀」。切回「写作」查看新页帧，「发布」可保存文档副本。「撤销标题修改」仅撤销当前会话的示例改动，保留正文编辑。
 
 ## 注意
 

@@ -17,14 +17,14 @@ use crate::MT_INVALID;
 
 pub(super) const ID: &str = "com.matia.example.heading";
 pub(super) const PERMISSION_DENIED: i32 = PluginErrorCode::PermissionDenied as i32;
-const PREFIX: &[u8] = b"plugin.com.matia.example.heading.prefix_heading";
-const UNDO: &[u8] = b"plugin.com.matia.example.heading.undo_prefix_heading";
+pub(super) const PREFIX: &[u8] = b"plugin.com.matia.example.heading.prefix_heading";
+pub(super) const UNDO: &[u8] = b"plugin.com.matia.example.heading.undo_prefix_heading";
 const MANIFEST: &str = include_str!("../../../examples/plugins/heading-prefix/plugin.toml");
 const SOURCE: &str = include_str!("../../../examples/plugins/heading-prefix/main.py");
 
 #[derive(Default)]
 pub(super) struct HeadingPlugin {
-    enabled: Option<TierAPlugin>,
+    enabled: Option<Arc<TierAPlugin>>,
     // The sample has one reversible step. Keep its result separate from the
     // original tree and the independent plain-paragraph editor and undo stack.
     edited_tree: Option<Arc<Tree>>,
@@ -35,7 +35,7 @@ impl HeadingPlugin {
         match enabled {
             0 => self.enabled = None,
             1 if self.enabled.is_none() => {
-                self.enabled = Some(load(SOURCE)?);
+                self.enabled = Some(Arc::new(load(SOURCE)?));
             }
             1 => {}
             _ => return Err(MT_INVALID),
@@ -51,29 +51,49 @@ impl HeadingPlugin {
         self.edited_tree.is_some()
     }
 
+    pub(super) fn authorized(&self) -> Result<Arc<TierAPlugin>, i32> {
+        self.enabled.as_ref().cloned().ok_or(PERMISSION_DENIED)
+    }
+
+    pub(super) fn apply_prefix(&mut self, edited: Arc<Tree>) {
+        self.edited_tree = Some(edited);
+    }
+
+    pub(super) fn undo(&mut self) -> bool {
+        self.edited_tree.take().is_some()
+    }
+
     pub(super) fn invoke(
         &mut self,
         command: &[u8],
         current: &Tree,
         original: &Tree,
     ) -> Result<bool, i32> {
-        let plugin = self.enabled.as_ref().ok_or(PERMISSION_DENIED)?;
+        let plugin = self.authorized()?;
         match command {
             PREFIX => {
-                let runtime = TierARuntime::new(
-                    python_on_path().ok_or(PluginErrorCode::WorkerFailed as i32)?,
-                    Duration::from_millis(HookBudget::TIER_A.deadline_ms.into()),
-                );
-                let Some(edited) = prefix_heading(&runtime, plugin, current, original)? else {
+                let Some(edited) = run_prefix(&plugin, current, original)? else {
                     return Ok(false);
                 };
-                self.edited_tree = Some(Arc::new(edited));
+                self.apply_prefix(edited);
                 Ok(true)
             }
-            UNDO => Ok(self.edited_tree.take().is_some()),
+            UNDO => Ok(self.undo()),
             _ => Err(MT_INVALID),
         }
     }
+}
+
+pub(super) fn run_prefix(
+    plugin: &TierAPlugin,
+    current: &Tree,
+    original: &Tree,
+) -> Result<Option<Arc<Tree>>, i32> {
+    let runtime = TierARuntime::new(
+        python_on_path().ok_or(PluginErrorCode::WorkerFailed as i32)?,
+        Duration::from_millis(HookBudget::TIER_A.deadline_ms.into()),
+    );
+    prefix_heading(&runtime, plugin, current, original).map(|edit| edit.map(Arc::new))
 }
 
 fn load(source: &'static str) -> Result<TierAPlugin, i32> {
@@ -158,12 +178,12 @@ mod tests {
         );
         state.editor.insert("保留编辑");
         let before = state.snapshot().unwrap();
-        state.heading_plugin.enabled = Some(
+        state.heading_plugin.enabled = Some(Arc::new(
             load(
                 "def prefix_heading(doc):\n    heading = doc.select(kind='Heading', limit=1)[0]\n    doc.update(heading['id'], 'temporary')\n    raise ValueError()\n",
             )
             .unwrap(),
-        );
+        ));
 
         assert_eq!(
             state.invoke_heading_plugin(PREFIX),
@@ -173,7 +193,7 @@ mod tests {
         assert!(Arc::ptr_eq(&before, &state.snapshot().unwrap()));
         assert_eq!(state.encode_document().unwrap(), before);
 
-        state.heading_plugin.enabled = Some(load(SOURCE).unwrap());
+        state.heading_plugin.enabled = Some(Arc::new(load(SOURCE).unwrap()));
         assert_eq!(state.invoke_heading_plugin(PREFIX), Ok(()));
         assert_ne!(state.snapshot().unwrap(), before);
     }

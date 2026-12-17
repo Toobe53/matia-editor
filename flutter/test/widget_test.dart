@@ -69,6 +69,27 @@ class _DesktopDocument extends _FakeDocument implements MatiaDesktopDocument {
   void dispose() => disposed = true;
 }
 
+class _HeadingDocument extends _DesktopDocument
+    implements MatiaHeadingPluginDocument {
+  final List<bool> grants = [];
+  final List<bool> commands = [];
+  late Completer<bool> result;
+  int refreshes = 0;
+
+  @override
+  void setHeadingPluginEnabled(bool enabled) => grants.add(enabled);
+
+  @override
+  Future<bool> runHeadingPlugin({bool undo = false}) {
+    commands.add(undo);
+    result = Completer<bool>();
+    return result.future;
+  }
+
+  @override
+  void refreshLayout() => refreshes++;
+}
+
 Future<ui.Image> _syncImage(MatiaPageFrame frame) async {
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
@@ -224,6 +245,65 @@ void main() {
       app.MatiaFileAction.exportMdeck,
       app.MatiaFileAction.exportMdeck,
     ]);
+  });
+
+  testWidgets('标题插件需授权，失败后可重试，成功与撤销刷新页面', (tester) async {
+    final document = _HeadingDocument();
+    await tester.pumpWidget(
+      app.MatiaShellApp(documentOpener: (_) async => document),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final plugin = find.byKey(const Key('matia-ws-plugin'));
+    final writing = find.byKey(const Key('matia-ws-editor'));
+    await tester.tap(plugin);
+    await tester.pumpAndSettle();
+    final enable = find.widgetWithText(OutlinedButton, '启用标题插件');
+    final prefix = find.widgetWithText(FilledButton, '添加标题前缀');
+    final undo = find.widgetWithText(OutlinedButton, '撤销标题修改');
+    expect(tester.widget<FilledButton>(prefix).onPressed, isNull);
+    expect(document.grants, isEmpty);
+
+    await tester.tap(enable);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(document.grants, isEmpty);
+    await tester.tap(enable);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('继续'));
+    await tester.pumpAndSettle();
+    expect(document.grants, [true]);
+
+    await tester.tap(prefix);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(prefix).onPressed, isNull);
+    expect(find.text('正在运行标题插件…'), findsOneWidget);
+    document.result.completeError(const MatiaAbiException('运行失败', code: 7005));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('MT-7005'), findsOneWidget);
+    expect(document.refreshes, 0);
+    expect(tester.widget<OutlinedButton>(undo).onPressed, isNull);
+
+    await tester.tap(prefix);
+    await tester.pumpAndSettle();
+    await tester.tap(writing);
+    await tester.pump();
+    final requests = document.requested.length;
+    document.result.complete(true);
+    await tester.pump();
+    expect(document.refreshes, 1);
+    expect(document.requested.length, greaterThan(requests));
+    await tester.tap(plugin);
+    await tester.pumpAndSettle();
+    await tester.tap(undo);
+    await tester.pumpAndSettle();
+    document.result.complete(true);
+    await tester.pumpAndSettle();
+    expect(document.commands, [false, false, true]);
+    expect(document.refreshes, 2);
+    expect(find.text('已撤销标题修改'), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(undo).onPressed, isNull);
   });
 
   testWidgets('reader 显示第一页并可翻页', (tester) async {

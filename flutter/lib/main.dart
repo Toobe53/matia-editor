@@ -175,8 +175,14 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
   bool _editing = false;
   bool _layoutDirty = false;
   bool _fileAction = false;
+  bool _pluginBusy = false;
+  bool _pluginEnabled = false;
+  bool _pluginCanUndo = false;
   int _editRevision = 0;
   int _savedRevision = 0;
+  int _layoutRevision = 0;
+  String? _pluginMessage;
+  bool _pluginError = false;
   String? _publishMessage;
   bool _publishError = false;
   late String _documentPath = widget.documentPath;
@@ -213,6 +219,10 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
         _layoutDirty = false;
         _editRevision = 0;
         _savedRevision = 0;
+        _layoutRevision = 0;
+        _pluginEnabled = false;
+        _pluginCanUndo = false;
+        _pluginMessage = null;
         _publishMessage = null;
       });
       previous?.dispose();
@@ -270,7 +280,7 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
   }
 
   Future<void> _openCopy() async {
-    if (_fileAction) return;
+    if (_fileAction || _pluginBusy) return;
     setState(() => _fileAction = true);
     try {
       final path = await widget.pathPicker(MatiaFileAction.open);
@@ -291,7 +301,7 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
     MatiaDesktopDocument document,
     MatiaFileAction action,
   ) async {
-    if (_fileAction) return;
+    if (_fileAction || _pluginBusy) return;
     final label = action.label;
     final extension = '.${action.extension}';
     setState(() => _fileAction = true);
@@ -338,6 +348,117 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
     }
   }
 
+  Future<void> _toggleHeadingPlugin(MatiaHeadingPluginDocument document) async {
+    if (_fileAction || _pluginBusy) return;
+    final enabled = !_pluginEnabled;
+    setState(() => _pluginBusy = true);
+    try {
+      if (enabled &&
+          !await _confirm(
+            '启用标题示例插件',
+            '允许内置 Python 插件读取当前文档并修改首个标题？授权仅用于本次打开。',
+          )) {
+        return;
+      }
+      if (!mounted) return;
+      document.setHeadingPluginEnabled(enabled);
+      setState(() {
+        _pluginEnabled = enabled;
+        _pluginMessage = enabled ? '标题插件已启用' : '标题插件已停用';
+        _pluginError = false;
+      });
+    } catch (error) {
+      if (mounted) _setPluginError(error);
+    } finally {
+      if (mounted) setState(() => _pluginBusy = false);
+    }
+  }
+
+  Future<void> _runHeadingPlugin(
+    MatiaHeadingPluginDocument document, {
+    bool undo = false,
+  }) async {
+    if (_fileAction || _pluginBusy) return;
+    setState(() {
+      _pluginBusy = true;
+      _pluginMessage = undo ? '正在撤销标题修改…' : '正在运行标题插件…';
+      _pluginError = false;
+    });
+    try {
+      final changed = await document.runHeadingPlugin(undo: undo);
+      if (!mounted) return;
+      if (changed) {
+        setState(() {
+          _pluginCanUndo = !undo;
+          _editRevision++;
+          _layoutDirty = true;
+        });
+      }
+      if (_layoutDirty) {
+        document.refreshLayout();
+        setState(() {
+          _layoutDirty = false;
+          _layoutRevision++;
+        });
+      }
+      setState(() {
+        _pluginMessage = changed ? (undo ? '已撤销标题修改' : '已给首个标题添加前缀') : '标题未改动';
+      });
+    } catch (error) {
+      if (mounted) _setPluginError(error);
+    } finally {
+      if (mounted) setState(() => _pluginBusy = false);
+    }
+  }
+
+  void _setPluginError(Object error) => setState(() {
+    _pluginMessage = _errorDetail(error);
+    _pluginError = true;
+  });
+
+  Widget _buildPluginControls(MatiaHeadingPluginDocument document) {
+    final busy = _fileAction || _pluginBusy;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            children: [
+              OutlinedButton(
+                onPressed: busy ? null : () => _toggleHeadingPlugin(document),
+                child: Text(_pluginEnabled ? '停用标题插件' : '启用标题插件'),
+              ),
+              FilledButton.tonal(
+                onPressed: busy || !_pluginEnabled
+                    ? null
+                    : () => _runHeadingPlugin(document),
+                child: const Text('添加标题前缀'),
+              ),
+              OutlinedButton(
+                onPressed: busy || !_pluginEnabled || !_pluginCanUndo
+                    ? null
+                    : () => _runHeadingPlugin(document, undo: true),
+                child: const Text('撤销标题修改'),
+              ),
+            ],
+          ),
+          if (_pluginMessage case final message?)
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                message,
+                style: _pluginError
+                    ? TextStyle(color: Theme.of(context).colorScheme.error)
+                    : null,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildPublish(MatiaDesktopDocument document) {
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -348,19 +469,19 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
             spacing: 12,
             children: [
               FilledButton(
-                onPressed: _fileAction
+                onPressed: _fileAction || _pluginBusy
                     ? null
                     : () => _publish(document, MatiaFileAction.exportPdf),
                 child: const Text('导出 PDF'),
               ),
               FilledButton.tonal(
-                onPressed: _fileAction
+                onPressed: _fileAction || _pluginBusy
                     ? null
                     : () => _publish(document, MatiaFileAction.exportMdeck),
                 child: const Text('导出演示包'),
               ),
               OutlinedButton(
-                onPressed: _fileAction
+                onPressed: _fileAction || _pluginBusy
                     ? null
                     : () => _publish(document, MatiaFileAction.saveCopy),
                 child: const Text('保存文档副本'),
@@ -398,7 +519,7 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
           child: TextButton(
             onPressed: () {
               try {
-                if (_editing && _layoutDirty) document.refreshLayout();
+                if (_layoutDirty) document.refreshLayout();
                 setState(() {
                   _editing = !_editing;
                   _layoutDirty = false;
@@ -420,7 +541,7 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
                     _layoutDirty = true;
                   },
                 )
-              : MatiaReader(document: document),
+              : MatiaReader(key: ValueKey(_layoutRevision), document: document),
         ),
       ],
     );
@@ -442,7 +563,9 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
         actions: [
           if (desktop != null)
             TextButton(
-              onPressed: _fileAction || _opening ? null : _openCopy,
+              onPressed: _fileAction || _pluginBusy || _opening
+                  ? null
+                  : _openCopy,
               child: const Text('打开 .mta'),
             ),
         ],
@@ -473,6 +596,9 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
               publishBuilder: desktop == null
                   ? null
                   : (_) => _buildPublish(desktop),
+              pluginControlsBuilder: document is MatiaHeadingPluginDocument
+                  ? (_) => _buildPluginControls(document)
+                  : null,
             ),
     );
   }

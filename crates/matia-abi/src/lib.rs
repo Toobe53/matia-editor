@@ -18,7 +18,7 @@
 //! H-14 起另外接通编辑命令面/事务面四个函数：`matia_apply_txn`（UTF-8 文本插入）/
 //! `matia_command_list` / `matia_command_invoke` / `matia_command_state`。
 //! H-15 接入 PNG 资源查询、beta-1 动画时间轴/采样和插件安装/列表。显式启用后可调用内置首标题示例。
-//! 导出 PDF/SVG/HTML 和 beta-1 mdeck 在后台执行，完成结果经 [`matia_poll_event`] 读取。
+//! 导出和桌面首标题插件在后台执行，完成结果经 [`matia_poll_event`] 读取。
 //! `matia_save` 输出当前编辑态的 `.mta` 快照。
 //!
 //! 其余函数返回统一错误码 [`MATIA_ERR_NOT_IMPLEMENTED`]（i32 函数）或 `0`
@@ -33,12 +33,13 @@
 
 mod export;
 mod heading_plugin;
+mod task;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use export::{ExportFormat, ExportQueue};
+use export::ExportFormat;
 use heading_plugin::HeadingPlugin;
 use matia_core::error::Code;
 use matia_core::raster::Renderer;
@@ -46,6 +47,7 @@ use matia_kernel::container::{self, MtaArchive, CANONICAL_ENTRY, MANIFEST_ENTRY}
 use matia_kernel::doc::{check_features, Node, Tree, SUPPORTED_FORMAT};
 use matia_kernel::layout::{LayoutResult, PageSetup};
 use matia_presenter::commands_exec::{self, CommandOutcome, EditorState};
+use task::{Effect, TaskQueue};
 
 /// ABI v3 主版本号。
 pub const MATIA_ABI_MAJOR: u32 = 3;
@@ -193,7 +195,8 @@ struct State {
     animation: OnceLock<Result<AnimationSnapshot, i32>>,
     plugin_store: Option<matia_kernel::plugin::PluginStore>,
     heading_plugin: HeadingPlugin,
-    exports: ExportQueue,
+    heading_task: Option<u64>,
+    tasks: TaskQueue,
     borrowed: Option<Box<FrameView>>,
     /// 与 borrowed 生命周期绑定的像素缓冲（FrameView.data 指向它）
     pixels: Vec<u8>,
@@ -241,7 +244,8 @@ impl State {
                     )
                 }),
             heading_plugin: HeadingPlugin::default(),
-            exports: ExportQueue::default(),
+            heading_task: None,
+            tasks: TaskQueue::default(),
             borrowed: None,
             pixels: Vec::new(),
             seq: 0,
@@ -365,16 +369,47 @@ impl State {
         self.pixels.clear();
     }
 
-    fn invoke_heading_plugin(&mut self, command: &[u8]) -> Result<(), i32> {
+    fn ensure_heading_available(&self) -> Result<(), i32> {
         if self.borrowed.is_some() {
             return Err(MT_FRAME_BORROWED);
         }
-        let current = self.current_tree();
-        if self.heading_plugin.invoke(command, &current, &self.tree)? {
-            self.save_snapshot = None;
-            self.invalidate();
+        if self.heading_task.is_some() {
+            return Err(MT_INVALID);
         }
         Ok(())
+    }
+
+    fn heading_changed(&mut self) {
+        self.save_snapshot = None;
+        self.page = 0;
+        self.invalidate();
+    }
+
+    fn invoke_heading_plugin(&mut self, command: &[u8]) -> Result<(), i32> {
+        self.ensure_heading_available()?;
+        let current = self.current_tree();
+        if self.heading_plugin.invoke(command, &current, &self.tree)? {
+            self.heading_changed();
+        }
+        Ok(())
+    }
+
+    fn submit_heading_plugin(&mut self, command: &[u8]) -> Result<u64, i32> {
+        self.ensure_heading_available()?;
+        let plugin = self.heading_plugin.authorized()?;
+        let id = match command {
+            heading_plugin::PREFIX => {
+                let current = self.current_tree();
+                let original = Arc::clone(&self.tree);
+                self.tasks.submit(move || {
+                    heading_plugin::run_prefix(&plugin, &current, &original).map(Effect::Heading)
+                })?
+            }
+            heading_plugin::UNDO => self.tasks.submit(|| Ok(Effect::UndoHeading))?,
+            _ => return Err(MT_INVALID),
+        };
+        self.heading_task = Some(id);
+        Ok(id)
     }
 }
 
@@ -1210,9 +1245,10 @@ pub unsafe extern "C" fn matia_keymap(kernel: u64, _out_ptr: *mut u8, _out_len: 
     not_implemented(kernel)
 }
 
-/// 轮询最早完成的导出任务，输出 UTF-8 JSON `{"task_id":1,"error":0}`。
+/// 轮询最早完成的任务，输出 UTF-8 JSON `{"task_id":1,"error":0}`。
 /// `error` 为 MT 编号（0 代表成功）。队列为空时成功返回零字节。
-/// 长度探测和容量不足时不移除事件。
+/// 插件事件另带 `changed` 布尔字段。只有成功取出事件才提交改动。
+/// 长度探测和容量不足时保留事件。有文档改动的事件须在归还借出的页帧后取出。
 ///
 /// # Safety
 /// 句柄在调用期间有效；输出遵循两段式缓冲约定。
@@ -1220,11 +1256,43 @@ pub unsafe extern "C" fn matia_keymap(kernel: u64, _out_ptr: *mut u8, _out_len: 
 pub unsafe extern "C" fn matia_poll_event(kernel: u64, out_ptr: *mut u8, out_len: *mut u64) -> i32 {
     unsafe {
         domain_call(kernel, |st| {
-            let event = st.exports.peek()?;
-            let data = event.as_ref().map_or(&[][..], |event| event.as_bytes());
-            let rc = write_out(st, data, out_ptr, out_len);
-            if rc == MATIA_OK && !out_ptr.is_null() && event.is_some() {
-                st.exports.consume();
+            let borrowed = st.borrowed.is_some();
+            let has_heading_edit = st.heading_plugin.has_edit();
+            let Some(event) = st.tasks.peek()? else {
+                return Ok(write_out(st, &[], out_ptr, out_len));
+            };
+            let id = event.id;
+            let changed = match &event.result {
+                Ok(Effect::Heading(edit)) => edit.is_some(),
+                Ok(Effect::UndoHeading) => has_heading_edit,
+                _ => false,
+            };
+            if changed && borrowed && !out_ptr.is_null() {
+                return Err(MT_FRAME_BORROWED);
+            }
+            let error = event.result.as_ref().err().copied().unwrap_or(0);
+            let plugin = st.heading_task == Some(id);
+            let json = if plugin {
+                format!(r#"{{"task_id":{id},"error":{error},"changed":{changed}}}"#)
+            } else {
+                format!(r#"{{"task_id":{id},"error":{error}}}"#)
+            };
+            let rc = write_out(st, json.as_bytes(), out_ptr, out_len);
+            if rc == MATIA_OK && !out_ptr.is_null() {
+                let completion = st.tasks.consume().ok_or(MT_INTERNAL)?;
+                if plugin {
+                    st.heading_task = None;
+                }
+                if changed {
+                    match completion.result {
+                        Ok(Effect::Heading(Some(tree))) => st.heading_plugin.apply_prefix(tree),
+                        Ok(Effect::UndoHeading) => {
+                            st.heading_plugin.undo();
+                        }
+                        _ => return Err(MT_INTERNAL),
+                    }
+                    st.heading_changed();
+                }
             }
             Ok(rc)
         })
@@ -1253,18 +1321,33 @@ pub unsafe extern "C" fn matia_diagnostics(
     not_implemented(kernel)
 }
 
-/// 提交异步任务（尚未实现：MT-8002）。
+/// 提交异步任务。`kind=1` 接收内置首标题插件的 UTF-8 命令 ID（添加或撤销）。
+/// 同一文档一次只接受一个插件任务，完成结果经 [`matia_poll_event`] 取得。
+/// 提交失败返回 0，具体错误由 [`matia_last_error`] 读取。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// 句柄在调用期间有效，`args` 描述本次调用可读的 `args_len` 字节。
 #[no_mangle]
 pub unsafe extern "C" fn matia_task_submit(
     kernel: u64,
-    _kind: u32,
-    _args: *const u8,
-    _args_len: usize,
+    kind: u32,
+    args: *const u8,
+    args_len: usize,
 ) -> u64 {
-    not_implemented_u64(kernel)
+    let mut task = 0;
+    unsafe {
+        domain_call(kernel, |st| {
+            if kind != 1 {
+                return Err(MT_NOT_IMPLEMENTED);
+            }
+            if args.is_null() || args_len == 0 || args_len > isize::MAX as usize {
+                return Err(MT_INVALID);
+            }
+            task = st.submit_heading_plugin(std::slice::from_raw_parts(args, args_len))?;
+            Ok(MATIA_OK)
+        });
+    }
+    task
 }
 
 /// 提交 PDF 导出任务。提交失败返回 0，完成结果经 [`matia_poll_event`] 取得。
@@ -1639,6 +1722,9 @@ pub unsafe extern "C" fn matia_plugin_enable(
     unsafe {
         domain_call(kernel, |st| {
             check_heading_plugin_id(plugin_id, plugin_id_len)?;
+            if st.heading_task.is_some() {
+                return Err(MT_INVALID);
+            }
             st.heading_plugin.set_enabled(enabled)?;
             record_error_locked(st, 0);
             Ok(MATIA_OK)
@@ -1942,7 +2028,7 @@ mod tests {
         root
     }
 
-    unsafe fn assert_export_event(kernel: u64, task_id: u64, error: i32) {
+    unsafe fn wait_for_event(kernel: u64, task_id: u64) -> u64 {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let mut size = 0;
         while size == 0 {
@@ -1958,6 +2044,11 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
+        size
+    }
+
+    unsafe fn assert_export_event(kernel: u64, task_id: u64, error: i32) {
+        let size = unsafe { wait_for_event(kernel, task_id) };
         let mut too_small = [0xa5];
         let mut cap = 1;
         assert_eq!(
@@ -2539,6 +2630,92 @@ mod tests {
                 MATIA_OK
             );
             assert_eq!(save(), demo);
+            assert_eq!(matia_kernel_close(kernel), MATIA_OK);
+        }
+    }
+
+    #[test]
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos")),
+        windows
+    ))]
+    fn heading_task_commits_on_read_and_keeps_later_body_edits() {
+        let _serial = serial();
+        let demo = include_bytes!("../../../bench/beta-demo/demo.mta");
+        let font = font_bytes();
+        let id = heading_plugin::ID.as_bytes();
+        let body = "异步期间的正文";
+        unsafe {
+            let handle = matia_open_font(demo.as_ptr(), demo.len(), font.as_ptr(), font.len());
+            assert!(!handle.is_null());
+            let kernel = handle as u64;
+            let submit =
+                |command: &[u8]| matia_task_submit(kernel, 1, command.as_ptr(), command.len());
+            let enable = |value| matia_plugin_enable(kernel, id.as_ptr(), id.len(), value);
+            let save = || query(|p, n| matia_save(kernel, p, n));
+            let event = || {
+                serde_json::from_slice::<serde_json::Value>(&query(|p, n| {
+                    matia_poll_event(kernel, p, n)
+                }))
+                .unwrap()
+            };
+            assert_eq!(submit(heading_plugin::PREFIX), 0);
+            assert_eq!(matia_last_error(kernel), 7003);
+            assert_eq!(enable(1), MATIA_OK);
+            assert_eq!(matia_layout(handle), MATIA_OK);
+            let prefix = submit(heading_plugin::PREFIX);
+            assert_ne!(prefix, 0);
+            assert_eq!(submit(heading_plugin::UNDO), 0);
+            assert_eq!(enable(0), MATIA_ERR_INVALID);
+            assert_eq!(matia_apply_txn(kernel, body.as_ptr(), body.len()), MATIA_OK);
+            let before = save();
+            let size = wait_for_event(kernel, prefix);
+            let mut out = vec![0; size as usize];
+            let mut short = size - 1;
+            assert_eq!(
+                matia_poll_event(kernel, out.as_mut_ptr(), &mut short),
+                MATIA_ERR_INVALID
+            );
+            assert_eq!(short, size);
+            let view = matia_acquire_frame(handle, 320, 452);
+            assert!(!view.is_null());
+            let mut cap = size;
+            assert_eq!(
+                matia_poll_event(kernel, out.as_mut_ptr(), &mut cap),
+                MATIA_ERR_INVALID
+            );
+            assert_eq!(matia_last_error(kernel), MT_FRAME_BORROWED);
+            assert_eq!(save(), before);
+            assert_eq!(matia_release_frame(handle, view), MATIA_OK);
+            assert_eq!(
+                event(),
+                serde_json::json!({"task_id":prefix,"error":0,"changed":true})
+            );
+            assert_eq!(matia_page_count(handle), 0);
+            assert_eq!(matia_layout(handle), MATIA_OK);
+            let saved = save();
+            let archive = MtaArchive::open(&saved).unwrap();
+            let canonical = std::str::from_utf8(archive.canonical().unwrap()).unwrap();
+            assert!(canonical.contains("§ Matia 内测演示：五域走通"));
+            assert!(canonical.contains(body));
+
+            let repeated = submit(heading_plugin::PREFIX);
+            assert!(repeated > prefix);
+            wait_for_event(kernel, repeated);
+            assert_eq!(
+                event(),
+                serde_json::json!({"task_id":repeated,"error":0,"changed":false})
+            );
+            assert_ne!(matia_page_count(handle), 0);
+            let undo = submit(heading_plugin::UNDO);
+            assert!(undo > repeated);
+            wait_for_event(kernel, undo);
+            assert_eq!(
+                event(),
+                serde_json::json!({"task_id":undo,"error":0,"changed":true})
+            );
+            assert_eq!(save(), before);
             assert_eq!(matia_kernel_close(kernel), MATIA_OK);
         }
     }
