@@ -17,7 +17,7 @@
 //! `matia_version` / `matia_abi_version` / `matia_last_error`；
 //! H-14 起另外接通编辑命令面/事务面四个函数：`matia_apply_txn`（UTF-8 文本插入）/
 //! `matia_command_list` / `matia_command_invoke` / `matia_command_state`。
-//! H-15 接入 PNG 资源查询、beta-1 动画时间轴/采样与插件安装/列表；不启动插件代码。
+//! H-15 接入 PNG 资源查询、beta-1 动画时间轴/采样和插件安装/列表。显式启用后可调用内置首标题示例。
 //! 导出 PDF/SVG/HTML 和 beta-1 mdeck 在后台执行，完成结果经 [`matia_poll_event`] 读取。
 //! `matia_save` 输出当前编辑态的 `.mta` 快照。
 //!
@@ -32,12 +32,14 @@
 #![deny(missing_docs)]
 
 mod export;
+mod heading_plugin;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use export::{ExportFormat, ExportQueue};
+use heading_plugin::HeadingPlugin;
 use matia_core::error::Code;
 use matia_core::raster::Renderer;
 use matia_kernel::container::{self, MtaArchive, CANONICAL_ENTRY, MANIFEST_ENTRY};
@@ -190,6 +192,7 @@ struct State {
     // sampling at display cadence never reopens the archive or reparses JSON.
     animation: OnceLock<Result<AnimationSnapshot, i32>>,
     plugin_store: Option<matia_kernel::plugin::PluginStore>,
+    heading_plugin: HeadingPlugin,
     exports: ExportQueue,
     borrowed: Option<Box<FrameView>>,
     /// 与 borrowed 生命周期绑定的像素缓冲（FrameView.data 指向它）
@@ -237,6 +240,7 @@ impl State {
                         std::path::PathBuf::from(home).join(".local/share/matia/plugins"),
                     )
                 }),
+            heading_plugin: HeadingPlugin::default(),
             exports: ExportQueue::default(),
             borrowed: None,
             pixels: Vec::new(),
@@ -264,24 +268,26 @@ impl State {
     }
 
     fn current_tree(&self) -> Arc<Tree> {
+        let tree = self.heading_plugin.tree(&self.tree);
         if !self.edited() {
-            return Arc::clone(&self.tree);
+            return tree;
         }
-        let mut tree = (*self.tree).clone();
-        tree.format_version = tree.format_version.max(3);
+        let mut tree = tree;
+        let current = Arc::make_mut(&mut tree);
+        current.format_version = current.format_version.max(3);
         if let Some(i) = self.edit_paragraph {
-            tree.nodes[i].text = self.editor.text().to_owned();
+            current.nodes[i].text = self.editor.text().to_owned();
         } else {
-            let ids: HashSet<_> = tree.nodes.iter().map(|node| node.id.as_str()).collect();
+            let ids: HashSet<_> = current.nodes.iter().map(|node| node.id.as_str()).collect();
             let id = (1..)
                 .map(|seq| format!("par-{seq:04}"))
                 .find(|id| !ids.contains(id.as_str()))
                 .unwrap_or_default();
-            let parent = tree
+            let parent = current
                 .nodes
                 .iter()
                 .position(|node| node.kind == "Document" && !node.unknown);
-            tree.nodes.push(Node {
+            current.nodes.push(Node {
                 id,
                 kind: "Paragraph".into(),
                 parent,
@@ -290,7 +296,7 @@ impl State {
                 props: Default::default(),
             });
         }
-        Arc::new(tree)
+        tree
     }
 
     fn snapshot(&mut self) -> Result<Arc<[u8]>, i32> {
@@ -304,11 +310,12 @@ impl State {
 
     fn encode_document(&self) -> Result<Arc<[u8]>, i32> {
         let container = self.doc.starts_with(b"PK\x03\x04");
-        if container && !self.edited() {
+        let changed = self.edited() || self.heading_plugin.has_edit();
+        if container && !changed {
             return Ok(Arc::clone(&self.doc));
         }
         let tree = self.current_tree();
-        let canonical = if !self.edited() && !self.doc.is_empty() {
+        let canonical = if !changed && !self.doc.is_empty() {
             self.doc.to_vec()
         } else {
             tree.to_canonical().into_bytes()
@@ -356,6 +363,18 @@ impl State {
         self.layout = None;
         self.raster_size = (0, 0);
         self.pixels.clear();
+    }
+
+    fn invoke_heading_plugin(&mut self, command: &[u8]) -> Result<(), i32> {
+        if self.borrowed.is_some() {
+            return Err(MT_FRAME_BORROWED);
+        }
+        let current = self.current_tree();
+        if self.heading_plugin.invoke(command, &current, &self.tree)? {
+            self.save_snapshot = None;
+            self.invalidate();
+        }
+        Ok(())
     }
 }
 
@@ -1605,35 +1624,70 @@ pub unsafe extern "C" fn matia_plugin_install(
     }
 }
 
-/// 启用/禁用插件（尚未实现：MT-8002）。
+/// `enabled=1` 为当前句柄授予内置首标题示例读写权限，`0` 撤销执行权限。
+/// 启用只加载随应用编译的清单和源码，调用前仍不会启动 Python。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// 句柄在调用期间有效；`plugin_id` 描述有效的 UTF-8 字节。
 #[no_mangle]
 pub unsafe extern "C" fn matia_plugin_enable(
     kernel: u64,
-    _plugin_id: *const u8,
-    _plugin_id_len: usize,
-    _enabled: u32,
+    plugin_id: *const u8,
+    plugin_id_len: usize,
+    enabled: u32,
 ) -> i32 {
-    not_implemented(kernel)
+    unsafe {
+        domain_call(kernel, |st| {
+            check_heading_plugin_id(plugin_id, plugin_id_len)?;
+            st.heading_plugin.set_enabled(enabled)?;
+            record_error_locked(st, 0);
+            Ok(MATIA_OK)
+        })
+    }
 }
 
-/// 调用插件命令（尚未实现：MT-8002）。
+/// 调用内置示例的 `plugin.com.matia.example.heading.prefix_heading`，或用
+/// `plugin.com.matia.example.heading.undo_prefix_heading` 撤销本句柄上的该次修改。
+/// 两条命令均无参数，修改文档后重新排版方可取新帧。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// 句柄在调用期间有效；`plugin_id` 和 `command` 描述有效的 UTF-8 字节。
 #[no_mangle]
 pub unsafe extern "C" fn matia_plugin_command_invoke(
     kernel: u64,
-    _plugin_id: *const u8,
-    _plugin_id_len: usize,
-    _command: *const u8,
-    _command_len: usize,
+    plugin_id: *const u8,
+    plugin_id_len: usize,
+    command: *const u8,
+    command_len: usize,
     _args: *const u8,
-    _args_len: usize,
+    args_len: usize,
 ) -> i32 {
-    not_implemented(kernel)
+    unsafe {
+        domain_call(kernel, |st| {
+            check_heading_plugin_id(plugin_id, plugin_id_len)?;
+            if command.is_null()
+                || command_len == 0
+                || command_len > isize::MAX as usize
+                || args_len != 0
+            {
+                return Err(MT_INVALID);
+            }
+            st.invoke_heading_plugin(std::slice::from_raw_parts(command, command_len))?;
+            record_error_locked(st, 0);
+            Ok(MATIA_OK)
+        })
+    }
+}
+
+unsafe fn check_heading_plugin_id(id: *const u8, len: usize) -> Result<(), i32> {
+    if id.is_null() || len == 0 || len > isize::MAX as usize {
+        return Err(MT_INVALID);
+    }
+    let id = unsafe { std::slice::from_raw_parts(id, len) };
+    if id != heading_plugin::ID.as_bytes() {
+        return Err(heading_plugin::PERMISSION_DENIED);
+    }
+    Ok(())
 }
 
 /// 插件工作区描述符（尚未实现：MT-8002）。
@@ -2367,6 +2421,126 @@ mod tests {
             assert_eq!(matia_kernel_close(k), MATIA_OK);
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos")),
+        windows
+    ))]
+    fn bundled_heading_plugin_updates_the_live_demo_atomically() {
+        let _serial = serial();
+        let demo = include_bytes!("../../../bench/beta-demo/demo.mta");
+        let font = font_bytes();
+        let id = b"com.matia.example.heading";
+        let prefix = b"plugin.com.matia.example.heading.prefix_heading";
+        let undo = b"plugin.com.matia.example.heading.undo_prefix_heading";
+        let insert = "测试中的正文";
+        unsafe {
+            let handle = matia_open_font(demo.as_ptr(), demo.len(), font.as_ptr(), font.len());
+            assert!(!handle.is_null());
+            let kernel = handle as u64;
+            let enable =
+                |id: &[u8], value| matia_plugin_enable(kernel, id.as_ptr(), id.len(), value);
+            let invoke = |command: &[u8]| {
+                matia_plugin_command_invoke(
+                    kernel,
+                    id.as_ptr(),
+                    id.len(),
+                    command.as_ptr(),
+                    command.len(),
+                    std::ptr::null(),
+                    0,
+                )
+            };
+            let save = || query(|p, n| matia_save(kernel, p, n));
+            let frame = || {
+                let view = matia_acquire_frame(handle, 320, 452);
+                assert!(!view.is_null());
+                let bytes = std::slice::from_raw_parts((*view).data, (*view).len as usize).to_vec();
+                assert_eq!(matia_release_frame(handle, view), MATIA_OK);
+                bytes
+            };
+
+            assert_eq!(invoke(prefix), MATIA_ERR_INVALID);
+            assert_eq!(matia_last_error(kernel), 7003);
+            assert_eq!(enable(b"com.matia.example.numbering", 1), MATIA_ERR_INVALID);
+            assert_eq!(matia_last_error(kernel), 7003);
+            assert_eq!(enable(id, 2), MATIA_ERR_INVALID);
+            assert_eq!(save(), demo);
+            assert_eq!(
+                matia_apply_txn(kernel, insert.as_ptr(), insert.len()),
+                MATIA_OK
+            );
+            assert_eq!(matia_layout(handle), MATIA_OK);
+            let before_frame = frame();
+            let before = save();
+            assert_eq!(enable(id, 1), MATIA_OK);
+            assert_eq!(save(), before);
+            assert_eq!(invoke(b"not_a_command"), MATIA_ERR_INVALID);
+
+            let held = matia_acquire_frame(handle, 320, 452);
+            assert!(!held.is_null());
+            assert_eq!(invoke(prefix), MATIA_ERR_INVALID);
+            assert_eq!(matia_last_error(kernel), MT_FRAME_BORROWED);
+            assert_eq!(matia_release_frame(handle, held), MATIA_OK);
+            assert_eq!(save(), before);
+
+            assert_eq!(invoke(prefix), MATIA_OK, "MT-{}", matia_last_error(kernel));
+            assert_eq!(
+                matia_page_count(handle),
+                0,
+                "the old layout must be dropped"
+            );
+            assert_eq!(matia_layout(handle), MATIA_OK);
+            assert_ne!(frame(), before_frame);
+            let after = save();
+            let before_archive = MtaArchive::open(&before).unwrap();
+            let after_archive = MtaArchive::open(&after).unwrap();
+            let expected = std::str::from_utf8(before_archive.canonical().unwrap())
+                .unwrap()
+                .replace(
+                    "\tMatia 内测演示：五域走通\t",
+                    "\t§ Matia 内测演示：五域走通\t",
+                );
+            assert!(expected.contains(insert));
+            assert_eq!(after_archive.canonical(), Some(expected.as_bytes()));
+            assert_eq!(after_archive.manifest(), before_archive.manifest());
+            assert_eq!(
+                matia_kernel::mtafile::passthrough_entries(&after).unwrap(),
+                matia_kernel::mtafile::passthrough_entries(&before).unwrap(),
+            );
+            let reopened = matia_open(after.as_ptr(), after.len()) as u64;
+            assert_ne!(reopened, 0);
+            assert_eq!(query(|p, n| matia_save(reopened, p, n)), after);
+            assert_eq!(matia_kernel_close(reopened), MATIA_OK);
+
+            assert_eq!(invoke(prefix), MATIA_OK);
+            assert_ne!(matia_page_count(handle), 0, "a no-op keeps the layout");
+            assert_eq!(save(), after);
+            assert_eq!(enable(id, 0), MATIA_OK);
+            assert_eq!(invoke(prefix), MATIA_ERR_INVALID);
+            assert_eq!(save(), after);
+            assert_eq!(enable(id, 1), MATIA_OK);
+            assert_eq!(invoke(undo), MATIA_OK);
+            assert_eq!(save(), before);
+            assert_eq!(invoke(undo), MATIA_OK);
+            assert_eq!(save(), before);
+            let edit_undo = b"edit.cmd00";
+            assert_eq!(
+                matia_command_invoke(
+                    kernel,
+                    edit_undo.as_ptr(),
+                    edit_undo.len(),
+                    std::ptr::null(),
+                    0,
+                ),
+                MATIA_OK
+            );
+            assert_eq!(save(), demo);
+            assert_eq!(matia_kernel_close(kernel), MATIA_OK);
+        }
     }
 
     #[test]

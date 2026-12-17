@@ -57,6 +57,29 @@ impl TierARuntime {
         grants: &HostGrants,
     ) -> Result<TierAPlugin, PluginError> {
         let manifest = PluginBundle::load(root)?.manifest;
+        Self::load_with_source(manifest, grants, |entry| {
+            crate::loader::read_python_source(root, entry)
+        })
+    }
+
+    /// Load the manifest and Python source embedded by a trusted application's build.
+    /// The caller vouches for both strings and must never pass user-installed code.
+    pub fn load_embedded(
+        &self,
+        manifest: &str,
+        source: &'static str,
+        grants: &HostGrants,
+    ) -> Result<TierAPlugin, PluginError> {
+        Self::load_with_source(PluginManifest::parse(manifest)?, grants, |_| {
+            Ok(source.to_owned())
+        })
+    }
+
+    fn load_with_source(
+        manifest: PluginManifest,
+        grants: &HostGrants,
+        read_source: impl FnOnce(&str) -> Result<String, PluginError>,
+    ) -> Result<TierAPlugin, PluginError> {
         crate::runtime::validate_grants(&manifest, grants)?;
         let platform = match std::env::consts::OS {
             "macos" => Platform::MacOs,
@@ -91,7 +114,7 @@ impl TierARuntime {
                 "hook must name the Python entry module",
             ));
         }
-        let source = crate::loader::read_python_source(root, &manifest.entry)?;
+        let source = read_source(&manifest.entry)?;
         let permissions: Vec<_> = [
             (Permission::DocRead, PluginPermission::DocRead),
             (Permission::DocWrite, PluginPermission::DocWrite),

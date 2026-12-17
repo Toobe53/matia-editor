@@ -15,8 +15,8 @@
 # 注意：从本表消失（降级 pub(crate)/删除）不算红，只打提示——因为 §32 R1 的收窄
 #       工作（docs/dev/api-narrowing-plan.md S2–S8）正在把 pub fn 一批批降级。
 #
-# 条目数：800（其中契约 54，非契约 746）
-# 按 crate：matia-abi 64 / matia-anim 8 / matia-cli 3 / matia-core 325 / matia-desktop 135 / matia-ffi 14 / matia-graphics 46 / matia-i18n 2 / matia-image 17 / matia-plugin 54 / matia-presenter 132
+# 条目数：805（其中契约 54，非契约 751）
+# 按 crate：matia-abi 68 / matia-anim 8 / matia-cli 3 / matia-core 325 / matia-desktop 135 / matia-ffi 14 / matia-graphics 46 / matia-i18n 2 / matia-image 17 / matia-plugin 55 / matia-presenter 132
 # 手工变更留痕（2026-12-13，R-38 残留 / worker=treadlimit）：matia-core/container.rs
 # 新增 pub const MAX_TOTAL_DECODED_BYTES = 512 MiB（read_entries 的聚合解码上限）。
 # R8 只扫描 pub fn（tools/check-code-rules.py 的 PUB_FN_RE），pub const 不是本表的
@@ -28,6 +28,10 @@ matia-abi/export.rs	consume	非契约
 matia-abi/export.rs	layout_document	非契约
 matia-abi/export.rs	peek	非契约
 matia-abi/export.rs	submit	非契约
+matia-abi/heading_plugin.rs	has_edit	非契约
+matia-abi/heading_plugin.rs	invoke	非契约
+matia-abi/heading_plugin.rs	set_enabled	非契约
+matia-abi/heading_plugin.rs	tree	非契约
 matia-abi/lib.rs	matia_abi_version	非契约
 matia-abi/lib.rs	matia_acquire_frame	非契约
 matia-abi/lib.rs	matia_anim_keyframe_set	非契约
@@ -688,6 +692,7 @@ matia-plugin/store.rs	list	非契约
 matia-plugin/store.rs	new	非契约
 matia-plugin/store.rs	remove	非契约
 matia-plugin/tier_a.rs	call	非契约
+matia-plugin/tier_a.rs	load_embedded	非契约
 matia-plugin/tier_a.rs	load_trusted	非契约
 matia-plugin/tier_a.rs	new	非契约
 matia-plugin/tier_a/rpc.rs	dispatch	非契约

@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- **H-15 桌面 ABI 首标题插件（2026-12-17）**：显式启用后，桌面 ABI 运行随应用嵌入的 CPython 示例。首标题更新进入当前页帧与保存结果，示例撤销与正文撤销各自保留。Tier A 增加 `load_embedded` 入口供可信宿主加载构建时嵌入的源码与清单。
 - **H-15 内测文档插件写回（2026-12-17）**：Tier A CPython worker 支持按节点类型和数量上限查询文档。示例插件通过宿主 API 选择首个标题，同一份内测文档通过写回、重复调用、保存重开和撤销的集成测试。
 - **H-15 内测文档矢量图（2026-12-17）**：`Figure` 可引用定点 `.mvec` 资源，与 PNG 共用分页和图注布局。CLI 与桌面 ABI 导出保留 PDF、SVG、HTML 原生路径，桌面 ABI 页帧绘出矢量。新增 `decode_vectors` 和 `layout_with_vectors`，现有 PNG 排版接口继续可用。
 - **H-7 K3-a 动画域 `matia-anim` 最小闭环（2026-12-17）**：新增 `crates/matia-anim`——`matia.anim/1` beta-1 时间轴/关键帧/缓动采样（整数毫秒，`Timeline::{from_json,duration,sample,playback,to_mdeck,open_mdeck}`、`Playback::{click,sample}`）；`.mdeck` 只读打包（anim/timeline/interactions/layout.bin/player.html + sha256 清单，复用内核 ZIP 容器逐字节校验）；`spec/mta-anim-1.schema.json`；`docs/dev/mta-animation-spec.md` §1.1/§1.2 冻结内测范围；`web/player/player.html` 断网可播（10 对象时间轴 + 点击显隐 + 重播）；新增 20 测（16 时间轴 + 4 打包）；`tools/api-surface.txt` 登记 H-7/H-24 新增公开面。
