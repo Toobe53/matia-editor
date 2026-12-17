@@ -2885,6 +2885,159 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos")),
+        windows
+    ))]
+    fn beta_demo_edit_plugin_undo_reopen_and_exports_share_one_snapshot() {
+        type ExportFn = unsafe extern "C" fn(u64, *const u8, usize) -> u64;
+        let _serial = serial();
+        let root = test_dir("beta-demo-snapshot");
+        let demo = include_bytes!("../../../bench/beta-demo/demo.mta");
+        let font = font_bytes();
+        let plugin_id = heading_plugin::ID.as_bytes();
+        let body = "同源回归正文";
+        let heading = "§ Matia 内测演示：五域走通";
+
+        unsafe {
+            let open = |bytes: &[u8]| {
+                let handle =
+                    matia_open_font(bytes.as_ptr(), bytes.len(), font.as_ptr(), font.len());
+                assert!(!handle.is_null());
+                handle
+            };
+            let export = |kernel: u64, name: &str, submit: ExportFn| {
+                // The same file stem gives the same title for each export.
+                let path = root.join(name);
+                let text = path.to_str().unwrap();
+                let task = submit(kernel, text.as_ptr(), text.len());
+                assert_ne!(task, 0);
+                assert_export_event(kernel, task, 0);
+                let bytes = std::fs::read(&path).unwrap();
+                std::fs::remove_file(path).unwrap();
+                bytes
+            };
+            let layout_exports = |kernel| {
+                (
+                    export(kernel, "demo.pdf", matia_export_pdf),
+                    export(kernel, "demo.html", matia_export_html),
+                )
+            };
+            let handle = open(demo);
+            let kernel = handle as u64;
+            let save = || query(|p, n| matia_save(kernel, p, n));
+            let canonical = || {
+                String::from_utf8(container::read_entry(&save(), CANONICAL_ENTRY).unwrap()).unwrap()
+            };
+            let invoke_plugin = |command: &[u8]| {
+                matia_plugin_command_invoke(
+                    kernel,
+                    plugin_id.as_ptr(),
+                    plugin_id.len(),
+                    command.as_ptr(),
+                    command.len(),
+                    std::ptr::null(),
+                    0,
+                )
+            };
+
+            let original = layout_exports(kernel);
+            assert_eq!(matia_apply_txn(kernel, body.as_ptr(), body.len()), MATIA_OK);
+            assert_eq!(
+                matia_plugin_enable(kernel, plugin_id.as_ptr(), plugin_id.len(), 1),
+                MATIA_OK
+            );
+            assert_eq!(invoke_plugin(heading_plugin::PREFIX), MATIA_OK);
+            let prefixed = canonical();
+            assert!(prefixed.contains(body));
+            assert!(prefixed.contains(heading));
+
+            assert_eq!(invoke_plugin(heading_plugin::UNDO), MATIA_OK);
+            let after_undo = canonical();
+            assert!(after_undo.contains(body));
+            assert!(!after_undo.contains(heading));
+            let body_only = layout_exports(kernel);
+            assert!(
+                body_only.0 != original.0,
+                "PDF did not pick up the body edit"
+            );
+            // HTML encodes text as glyph outlines rather than literal text.
+            assert!(
+                body_only.1 != original.1,
+                "HTML did not pick up the body edit"
+            );
+
+            assert_eq!(invoke_plugin(heading_plugin::PREFIX), MATIA_OK);
+            assert_eq!(matia_layout(handle), MATIA_OK);
+            let pages = matia_page_count(handle);
+            assert_ne!(pages, 0);
+            let current = layout_exports(kernel);
+            assert!(
+                current.0 != body_only.0,
+                "PDF did not pick up the heading edit"
+            );
+            assert!(
+                current.1 != body_only.1,
+                "HTML did not pick up the heading edit"
+            );
+            let mdeck = export(kernel, "demo.mdeck", matia_export_mdeck);
+            let timeline = query(|p, n| matia_anim_timeline(kernel, p, n));
+            let sample = query(|p, n| matia_anim_sample(kernel, 500, p, n));
+            assert_eq!(
+                timeline,
+                container::read_entry(demo, "anim/source.json").unwrap()
+            );
+
+            let saved = save();
+            assert_checksums(&saved, true);
+            for name in [
+                "anim/source.json",
+                "resources/figs/demo-figure.png",
+                "resources/figs/demo-vector.mvec",
+            ] {
+                assert_eq!(
+                    container::read_entry(&saved, name).unwrap(),
+                    container::read_entry(demo, name).unwrap(),
+                    "{name}"
+                );
+            }
+            assert_eq!(matia_kernel_close(kernel), MATIA_OK);
+            let reopened = open(&saved);
+            let reopened_kernel = reopened as u64;
+            assert_eq!(matia_layout(reopened), MATIA_OK);
+            assert_eq!(matia_page_count(reopened), pages);
+            let reopened_exports = layout_exports(reopened_kernel);
+            assert!(reopened_exports.0 == current.0, "PDF changed after reopen");
+            assert!(reopened_exports.1 == current.1, "HTML changed after reopen");
+            let reopened_mdeck = export(reopened_kernel, "demo.mdeck", matia_export_mdeck);
+            assert!(reopened_mdeck == mdeck, "mdeck changed after reopen");
+            assert_eq!(
+                query(|p, n| matia_anim_timeline(reopened_kernel, p, n)),
+                timeline
+            );
+            assert_eq!(
+                query(|p, n| matia_anim_sample(reopened_kernel, 500, p, n)),
+                sample
+            );
+            let deck = matia_kernel::anim::Timeline::open_mdeck(&reopened_mdeck).unwrap();
+            let mut playback = deck.playback();
+            assert_eq!(playback.click("J"), 1);
+            assert_eq!(
+                playback
+                    .sample(deck.duration())
+                    .into_iter()
+                    .find(|frame| frame.target == "J")
+                    .unwrap()
+                    .opacity,
+                0
+            );
+            assert_eq!(matia_kernel_close(reopened_kernel), MATIA_OK);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn test_abi_version_and_engine_version() {
         let _serial = serial();
         let mut major = 0u32;
