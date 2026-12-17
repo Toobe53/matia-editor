@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -6,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:matia/ffi/native.dart';
 import 'package:matia/main.dart' as app;
 import 'package:matia/reader/page_view.dart';
+
+import 'editor_workspace_test.dart' show FakeEditorSession;
 
 class _FakeDocument implements MatiaDocument {
   final List<int> requested = <int>[];
@@ -25,6 +29,36 @@ class _FakeDocument implements MatiaDocument {
 
   @override
   void dispose() {}
+}
+
+class _DesktopDocument extends _FakeDocument implements MatiaDesktopDocument {
+  _DesktopDocument({String text = ''}) : editor = FakeEditorSession(text: text);
+
+  @override
+  final FakeEditorSession editor;
+  final List<String> exported = [];
+  Completer<void>? pendingExport;
+  String? savedPath;
+  String? savedText;
+  bool disposed = false;
+
+  @override
+  void refreshLayout() {}
+
+  @override
+  Future<void> saveCopy(String path) async {
+    savedPath = path;
+    savedText = (await editor.fetchState()).text;
+  }
+
+  @override
+  Future<void> exportPdf(String path) async {
+    exported.add(path);
+    await pendingExport?.future;
+  }
+
+  @override
+  void dispose() => disposed = true;
 }
 
 Future<ui.Image> _syncImage(MatiaPageFrame frame) async {
@@ -85,6 +119,80 @@ void main() {
     expect(openedPath, demo);
     expect(doc.requested, <int>[0]);
     expect(find.byType(MatiaReader), findsOneWidget);
+  });
+
+  testWidgets('同一会话编辑、保存并重开副本，PDF 失败后可以重试', (tester) async {
+    final document = _DesktopDocument();
+    final copy = File('中文副本.mta').absolute.path;
+    final pdf = File('中文稿.pdf').absolute.path;
+    final actions = <app.MatiaFileAction>[];
+    _DesktopDocument? reopened;
+    await tester.pumpWidget(
+      app.MatiaShellApp(
+        documentOpener: (path) async {
+          if (path == app.defaultDocumentPath) return document;
+          expect(path, document.savedPath);
+          return reopened = _DesktopDocument(text: document.savedText!);
+        },
+        pathPicker: (action) async {
+          actions.add(action);
+          return switch (action) {
+            app.MatiaFileAction.open || app.MatiaFileAction.saveCopy => copy,
+            app.MatiaFileAction.exportPdf => pdf,
+          };
+        },
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('编辑正文段落'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('editor-input')), '你好，Matia');
+    await tester.tap(find.byKey(const Key('editor-commit')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('matia-ws-publish')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存文档副本'));
+    await tester.pumpAndSettle();
+    expect(document.savedText, '你好，Matia');
+    expect(find.textContaining('保存文档副本成功'), findsOneWidget);
+
+    await tester.tap(find.text('打开 .mta'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(document.disposed, isTrue);
+    final current = reopened!;
+    await tester.tap(find.byKey(const Key('matia-ws-editor')));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('编辑正文段落'));
+    await tester.pumpAndSettle();
+    expect(find.text('你好，Matia'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('matia-ws-publish')));
+    await tester.pumpAndSettle();
+
+    current.pendingExport = Completer<void>();
+    final export = find.widgetWithText(FilledButton, '导出 PDF');
+    await tester.tap(export);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(export).onPressed, isNull);
+    expect(find.textContaining('导出 PDF中'), findsOneWidget);
+    current.pendingExport!.completeError(
+      const MatiaAbiException('写入失败', code: 4002),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('MT-4002'), findsOneWidget);
+    expect(tester.widget<FilledButton>(export).onPressed, isNotNull);
+    current.pendingExport = null;
+    await tester.tap(export);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('导出 PDF成功'), findsOneWidget);
+    expect(current.exported, [pdf, pdf]);
+    expect(actions, [
+      app.MatiaFileAction.saveCopy,
+      app.MatiaFileAction.open,
+      app.MatiaFileAction.exportPdf,
+      app.MatiaFileAction.exportPdf,
+    ]);
   });
 
   testWidgets('reader 显示第一页并可翻页', (tester) async {

@@ -23,12 +23,14 @@ class MatiaWorkspaceShell extends StatefulWidget {
   const MatiaWorkspaceShell({
     super.key,
     required this.editorBuilder,
+    this.publishBuilder,
     this.commandRegistry,
     this.pluginWorkspace,
   });
 
   /// 写作工作区的画布（真实应用传入 `MatiaReader(document: …)`；测试注入占位）。
   final WidgetBuilder editorBuilder;
+  final WidgetBuilder? publishBuilder;
 
   /// 测试可注入的 registry；为空时从资产加载。
   final CommandRegistry? commandRegistry;
@@ -204,9 +206,11 @@ class _MatiaWorkspaceShellState extends State<MatiaWorkspaceShell> {
       case MatiaWorkspaceArea.image:
       case MatiaWorkspaceArea.motion:
       case MatiaWorkspaceArea.interactive:
-      case MatiaWorkspaceArea.publish:
       case MatiaWorkspaceArea.settings:
         return FixtureWorkspaceView(area: _area);
+      case MatiaWorkspaceArea.publish:
+        return widget.publishBuilder?.call(context) ??
+            FixtureWorkspaceView(area: _area);
     }
   }
 }

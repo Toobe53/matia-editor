@@ -32,10 +32,10 @@ fast:
 	cargo test --workspace --lib
 
 fast-flutter:
-	cd flutter && flutter analyze && flutter test
+	cd flutter && export FLUTTER_SWIFT_PACKAGE_MANAGER=true && flutter analyze && flutter test
 
 run-macos:
-	cd flutter && flutter run -d macos
+	cd flutter && FLUTTER_SWIFT_PACKAGE_MANAGER=true flutter run -d macos
 
 # H-11：unsigned .app（Flutter 壳 + Rust ABI + 字体/样张 + 启动器；ad-hoc 签名，不公证）
 app:

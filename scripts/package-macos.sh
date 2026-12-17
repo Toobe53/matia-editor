@@ -187,7 +187,7 @@ else
     ok "dylib：$ABI_DYLIB"
   fi
   note "flutter build macos --$PROFILE"
-  (cd "$ROOT/flutter" && flutter build macos --"$PROFILE") || die "flutter build macos --$PROFILE 失败"
+  (cd "$ROOT/flutter" && FLUTTER_SWIFT_PACKAGE_MANAGER=true flutter build macos --"$PROFILE") || die "flutter build macos --$PROFILE 失败"
   [ -d "$FLUTTER_APP" ] || die "flutter 构建后仍未找到 $FLUTTER_APP"
   ok "Flutter 产物：$FLUTTER_APP"
 fi

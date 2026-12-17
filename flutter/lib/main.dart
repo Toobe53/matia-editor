@@ -4,8 +4,10 @@
 // 所有文档/排版业务都在 Rust ABI 内（H5/H6）。
 import 'dart:io';
 
+import 'package:file_selector/file_selector.dart' as file_selector;
 import 'package:flutter/material.dart';
 
+import 'editor/editor_workspace.dart';
 import 'ffi/native.dart';
 import 'reader/page_view.dart';
 import 'screens/workspace_shell.dart';
@@ -18,11 +20,29 @@ const String _compiledDocumentPath = String.fromEnvironment(
 
 typedef DocumentOpener = Future<MatiaDocument> Function(String documentPath);
 
+enum MatiaFileAction { open, saveCopy, exportPdf }
+
+typedef DocumentPathPicker = Future<String?> Function(MatiaFileAction action);
+
+Future<String?> pickDocumentPath(MatiaFileAction action) async {
+  const matia = file_selector.XTypeGroup(label: 'Matia', extensions: ['mta']);
+  if (action == MatiaFileAction.open) {
+    return (await file_selector.openFile(acceptedTypeGroups: [matia]))?.path;
+  }
+  final pdf = action == MatiaFileAction.exportPdf;
+  return (await file_selector.getSaveLocation(
+    acceptedTypeGroups: [
+      pdf
+          ? const file_selector.XTypeGroup(label: 'PDF', extensions: ['pdf'])
+          : matia,
+    ],
+    suggestedName: pdf ? 'Matia.pdf' : 'Matia.mta',
+  ))?.path;
+}
+
 void main(List<String> arguments) {
   runApp(
-    MatiaShellApp(
-      documentPath: configuredDocumentPath(arguments: arguments),
-    ),
+    MatiaShellApp(documentPath: configuredDocumentPath(arguments: arguments)),
   );
 }
 
@@ -51,8 +71,10 @@ Directory findRepoRoot(String documentPath) {
     Directory.current,
     ..._ancestors(File(Platform.resolvedExecutable).parent),
   ];
+  final selected = File(documentPath);
+  final absolute = selected.path == selected.absolute.path;
   for (final dir in candidates) {
-    final doc = File('${dir.path}/$documentPath');
+    final doc = absolute ? selected : File('${dir.path}/$documentPath');
     final font = File('${dir.path}/assets/fonts/SourceHanSansSC-Regular.otf');
     if (doc.existsSync() && font.existsSync()) {
       return dir;
@@ -81,7 +103,12 @@ List<Directory> _ancestors(Directory start) {
 /// 打开所选文档（真实 FFI 调用，壳层不碰排版）。
 Future<MatiaDocument> openDocument(String documentPath) async {
   final root = findRepoRoot(documentPath);
-  final docBytes = await File('${root.path}/$documentPath').readAsBytes();
+  final selected = File(documentPath);
+  final docBytes =
+      await (selected.path == selected.absolute.path
+              ? selected
+              : File('${root.path}/$documentPath'))
+          .readAsBytes();
   final fontBytes = await File(
     '${root.path}/assets/fonts/SourceHanSansSC-Regular.otf',
   ).readAsBytes();
@@ -93,10 +120,12 @@ class MatiaShellApp extends StatelessWidget {
     super.key,
     this.documentPath = defaultDocumentPath,
     this.documentOpener = openDocument,
+    this.pathPicker = pickDocumentPath,
   });
 
   final String documentPath;
   final DocumentOpener documentOpener;
+  final DocumentPathPicker pathPicker;
 
   @override
   Widget build(BuildContext context) {
@@ -106,6 +135,7 @@ class MatiaShellApp extends StatelessWidget {
       home: MatiaHomePage(
         documentPath: documentPath,
         documentOpener: documentOpener,
+        pathPicker: pathPicker,
       ),
     );
   }
@@ -116,10 +146,12 @@ class MatiaHomePage extends StatefulWidget {
     super.key,
     required this.documentPath,
     required this.documentOpener,
+    required this.pathPicker,
   });
 
   final String documentPath;
   final DocumentOpener documentOpener;
+  final DocumentPathPicker pathPicker;
 
   @override
   State<MatiaHomePage> createState() => _MatiaHomePageState();
@@ -129,6 +161,14 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
   MatiaDocument? _document;
   Object? _error;
   bool _opening = true;
+  bool _editing = false;
+  bool _layoutDirty = false;
+  bool _fileAction = false;
+  int _editRevision = 0;
+  int _savedRevision = 0;
+  String? _publishMessage;
+  bool _publishError = false;
+  late String _documentPath = widget.documentPath;
 
   @override
   void initState() {
@@ -136,7 +176,7 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
     _open(initial: true);
   }
 
-  Future<void> _open({bool initial = false}) async {
+  Future<void> _open({bool initial = false, String? path}) async {
     if (initial) {
       _opening = true;
       _error = null;
@@ -147,24 +187,223 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
       });
     }
     try {
-      final document = await widget.documentOpener(widget.documentPath);
+      final target = path ?? _documentPath;
+      final document = await widget.documentOpener(target);
       if (!mounted) {
         document.dispose();
         return;
       }
+      final previous = _document;
       setState(() {
         _document = document;
+        _documentPath = target;
         _opening = false;
+        _editing = false;
+        _layoutDirty = false;
+        _editRevision = 0;
+        _savedRevision = 0;
+        _publishMessage = null;
       });
+      previous?.dispose();
     } catch (e) {
       if (!mounted) {
         return;
       }
       setState(() {
-        _error = e;
+        if (_document == null) _error = e;
         _opening = false;
       });
+      if (_document != null) {
+        _showError('打开失败', e);
+      }
     }
+  }
+
+  void _showError(String action, Object error) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('$action：${_errorDetail(error)}')));
+  }
+
+  String _errorDetail(Object error) {
+    if (error is MatiaAbiException) {
+      return error.code == 0
+          ? error.message
+          : '${error.message}（MT-${error.code.abs()}）';
+    }
+    if (error is FileSystemException) {
+      return error.osError?.message ?? error.message;
+    }
+    return '$error';
+  }
+
+  Future<bool> _confirm(String title, String detail) async {
+    return await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: Text(title),
+            content: Text(detail),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('继续'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
+  Future<void> _openCopy() async {
+    if (_fileAction) return;
+    setState(() => _fileAction = true);
+    try {
+      final path = await widget.pathPicker(MatiaFileAction.open);
+      if (!mounted || path == null) return;
+      if (_editRevision != _savedRevision &&
+          !await _confirm('打开其他文档', '当前文档有未保存的改动。继续打开？')) {
+        return;
+      }
+      if (mounted) await _open(path: File(path).absolute.path);
+    } catch (error) {
+      if (mounted) _showError('打开失败', error);
+    } finally {
+      if (mounted) setState(() => _fileAction = false);
+    }
+  }
+
+  Future<void> _publish(
+    MatiaDesktopDocument document, {
+    required bool pdf,
+  }) async {
+    if (_fileAction) return;
+    final action = pdf ? '导出 PDF' : '保存文档副本';
+    final extension = pdf ? '.pdf' : '.mta';
+    setState(() => _fileAction = true);
+    try {
+      final picked = await widget.pathPicker(
+        pdf ? MatiaFileAction.exportPdf : MatiaFileAction.saveCopy,
+      );
+      if (!mounted || picked == null) return;
+      // The dialog confirms replacement for the exact path it returns.
+      // Some platform implementations leave the extension off.
+      var path = File(picked).absolute.path;
+      if (!path.toLowerCase().endsWith(extension)) {
+        path += extension;
+        final exists = await FileSystemEntity.type(path, followLinks: false);
+        if (!mounted) return;
+        if (exists != FileSystemEntityType.notFound &&
+            !await _confirm('替换已有文件', path)) {
+          return;
+        }
+      }
+      if (!mounted) return;
+      final revision = _editRevision;
+      setState(() {
+        _publishMessage = '$action中…';
+        _publishError = false;
+      });
+      if (pdf) {
+        await document.exportPdf(path);
+      } else {
+        await document.saveCopy(path);
+      }
+      if (!mounted) return;
+      setState(() {
+        if (!pdf) _savedRevision = revision;
+        _publishMessage = '$action成功\n$path';
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _publishMessage = '$action失败：${_errorDetail(error)}';
+        _publishError = true;
+      });
+    } finally {
+      if (mounted) setState(() => _fileAction = false);
+    }
+  }
+
+  Widget _buildPublish(MatiaDesktopDocument document) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Wrap(
+            spacing: 12,
+            children: [
+              FilledButton(
+                onPressed: _fileAction
+                    ? null
+                    : () => _publish(document, pdf: true),
+                child: const Text('导出 PDF'),
+              ),
+              OutlinedButton(
+                onPressed: _fileAction
+                    ? null
+                    : () => _publish(document, pdf: false),
+                child: const Text('保存文档副本'),
+              ),
+            ],
+          ),
+        ),
+        if (_publishMessage case final message?)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Semantics(
+              liveRegion: true,
+              child: SelectableText(
+                message,
+                style: _publishError
+                    ? TextStyle(color: Theme.of(context).colorScheme.error)
+                    : null,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildWriting(MatiaDesktopDocument document) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            onPressed: () {
+              try {
+                if (_editing && _layoutDirty) document.refreshLayout();
+                setState(() {
+                  _editing = !_editing;
+                  _layoutDirty = false;
+                });
+              } catch (error) {
+                _showError('更新排版失败', error);
+              }
+            },
+            child: Text(_editing ? '查看排版' : '编辑正文段落'),
+          ),
+        ),
+        Expanded(
+          child: _editing
+              ? MatiaEditorWorkspace(
+                  session: document.editor,
+                  title: '正文段落',
+                  onDocumentChanged: () {
+                    _editRevision++;
+                    _layoutDirty = true;
+                  },
+                )
+              : MatiaReader(document: document),
+        ),
+      ],
+    );
   }
 
   @override
@@ -176,31 +415,45 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
   @override
   Widget build(BuildContext context) {
     final document = _document;
+    final desktop = document is MatiaDesktopDocument ? document : null;
     return Scaffold(
-      appBar: AppBar(title: const Text('Matia')),
+      appBar: AppBar(
+        title: const Text('Matia'),
+        actions: [
+          if (desktop != null)
+            TextButton(
+              onPressed: _fileAction || _opening ? null : _openCopy,
+              child: const Text('打开 .mta'),
+            ),
+        ],
+      ),
       body: _opening
           ? const Center(child: CircularProgressIndicator())
           : _error != null
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text('打开失败：$_error', textAlign: TextAlign.center),
-                        const SizedBox(height: 12),
-                        FilledButton(
-                          onPressed: () => _open(),
-                          child: const Text('重试'),
-                        ),
-                      ],
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('打开失败：$_error', textAlign: TextAlign.center),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                      onPressed: () => _open(),
+                      child: const Text('重试'),
                     ),
-                  ),
-                )
-              : MatiaWorkspaceShell(
-                  editorBuilder: (BuildContext context) =>
-                      MatiaReader(document: document!),
+                  ],
                 ),
+              ),
+            )
+          : MatiaWorkspaceShell(
+              editorBuilder: (BuildContext context) => desktop == null
+                  ? MatiaReader(document: document!)
+                  : _buildWriting(desktop),
+              publishBuilder: desktop == null
+                  ? null
+                  : (_) => _buildPublish(desktop),
+            ),
     );
   }
 }

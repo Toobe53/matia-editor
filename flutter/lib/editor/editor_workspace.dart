@@ -13,10 +13,12 @@ class MatiaEditorWorkspace extends StatefulWidget {
     super.key,
     required this.session,
     this.title = '编辑',
+    this.onDocumentChanged,
   });
 
   final MatiaEditorSession session;
   final String title;
+  final VoidCallback? onDocumentChanged;
 
   @override
   State<MatiaEditorWorkspace> createState() => _MatiaEditorWorkspaceState();
@@ -63,6 +65,8 @@ class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
     setState(() => _busy = true);
     try {
       await widget.session.insertText(text);
+      if (!mounted) return;
+      widget.onDocumentChanged?.call();
       _input.clear();
       await _refresh();
     } catch (e) {
@@ -77,6 +81,12 @@ class _MatiaEditorWorkspaceState extends State<MatiaEditorWorkspace> {
     setState(() => _busy = true);
     try {
       final ok = await widget.session.invoke(commandId);
+      if (!mounted) return;
+      if (ok &&
+          (commandId == EditorCommands.undo ||
+              commandId == EditorCommands.redo)) {
+        widget.onDocumentChanged?.call();
+      }
       await _refresh();
       if (!ok && mounted) {
         setState(() => _hint = '命令未接通：$commandId');

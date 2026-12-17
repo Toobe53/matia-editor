@@ -257,7 +257,7 @@ pub(super) unsafe fn submit(kernel: u64, path: *const u8, len: usize, format: Ex
                 Input::Layout {
                     id,
                     doc: Arc::clone(&st.doc),
-                    tree: Arc::clone(&st.tree),
+                    tree: st.current_tree(),
                     font: Arc::clone(&st.font),
                     setup: st.setup,
                 }

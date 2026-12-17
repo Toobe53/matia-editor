@@ -38,10 +38,16 @@ abstract class MatiaEditorSession {
 /// ABI 实现：`matia_apply_txn`（UTF-8 文本插入）+ `matia_command_invoke` +
 /// `matia_command_state`。
 class AbiEditorSession implements MatiaEditorSession {
-  AbiEditorSession._(this._abi, this._kernel);
+  AbiEditorSession._(this._abi, this._kernel, {required bool ownsKernel})
+    : _ownsKernel = ownsKernel;
+
+  /// The document owns the shared kernel and disposes this session before closing it.
+  AbiEditorSession.shared(MatiaAbiV3 abi, int kernel)
+    : this._(abi, kernel, ownsKernel: false);
 
   final MatiaAbiV3 _abi;
   final int _kernel;
+  final bool _ownsKernel;
   bool _closed = false;
 
   /// 打开一个 ABI 内核句柄（空文档、无字体）。
@@ -62,7 +68,7 @@ class AbiEditorSession implements MatiaEditorSession {
         code: abi.matia_last_error(0),
       );
     }
-    return AbiEditorSession._(abi, kernel);
+    return AbiEditorSession._(abi, kernel, ownsKernel: true);
   }
 
   @override
@@ -172,6 +178,6 @@ class AbiEditorSession implements MatiaEditorSession {
   void dispose() {
     if (_closed) return;
     _closed = true;
-    _abi.matia_kernel_close(_kernel);
+    if (_ownsKernel) _abi.matia_kernel_close(_kernel);
   }
 }

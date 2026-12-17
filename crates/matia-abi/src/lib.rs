@@ -19,6 +19,7 @@
 //! `matia_command_list` / `matia_command_invoke` / `matia_command_state`。
 //! H-15 接入 PNG 资源查询、beta-1 动画时间轴/采样与插件安装/列表；不启动插件代码。
 //! 导出 PDF/SVG/HTML 和 beta-1 mdeck 在后台执行，完成结果经 [`matia_poll_event`] 读取。
+//! `matia_save` 输出当前编辑态的 `.mta` 快照。
 //!
 //! 其余函数返回统一错误码 [`MATIA_ERR_NOT_IMPLEMENTED`]（i32 函数）或 `0`
 //! （返回 u64 / 指针的函数）并把 MT-8002 写进 [`matia_last_error`]——
@@ -32,15 +33,15 @@
 
 mod export;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use export::{ExportFormat, ExportQueue};
 use matia_core::error::Code;
 use matia_core::raster::Renderer;
-use matia_kernel::container::MtaArchive;
-use matia_kernel::doc::{check_features, Tree, SUPPORTED_FORMAT};
+use matia_kernel::container::{self, MtaArchive, CANONICAL_ENTRY, MANIFEST_ENTRY};
+use matia_kernel::doc::{check_features, Node, Tree, SUPPORTED_FORMAT};
 use matia_kernel::layout::{LayoutResult, PageSetup};
 use matia_presenter::commands_exec::{self, CommandOutcome, EditorState};
 
@@ -214,10 +215,18 @@ struct State {
     last_error: i32,
     /// 编辑态（H-14：命令面与事务面共用的最小编辑模型）
     editor: EditorState,
+    /// 当前编辑的独立正文段落，或由首次输入在文档末尾新建。
+    edit_paragraph: Option<usize>,
+    /// 保存的两段式缓冲读取共用同一份快照。编辑和撤销/重做时清除。
+    save_snapshot: Option<Arc<[u8]>>,
 }
 
 impl State {
     fn new(doc: Arc<[u8]>, tree: Tree, font: Arc<[u8]>) -> Self {
+        let edit_paragraph = editable_paragraph(&tree);
+        let editor = edit_paragraph.map_or_else(EditorState::new, |i| {
+            EditorState::with_document(tree.nodes[i].text.clone(), 1)
+        });
         Self {
             images: Vec::new(),
             animation: OnceLock::new(),
@@ -241,8 +250,105 @@ impl State {
             raster_size: (0, 0),
             raster_page: 0,
             last_error: 0,
-            editor: EditorState::new(),
+            editor,
+            edit_paragraph,
+            save_snapshot: None,
         }
+    }
+
+    fn edited(&self) -> bool {
+        let original = self
+            .edit_paragraph
+            .map_or("", |i| self.tree.nodes[i].text.as_str());
+        self.editor.text() != original
+    }
+
+    fn current_tree(&self) -> Arc<Tree> {
+        if !self.edited() {
+            return Arc::clone(&self.tree);
+        }
+        let mut tree = (*self.tree).clone();
+        tree.format_version = tree.format_version.max(3);
+        if let Some(i) = self.edit_paragraph {
+            tree.nodes[i].text = self.editor.text().to_owned();
+        } else {
+            let ids: HashSet<_> = tree.nodes.iter().map(|node| node.id.as_str()).collect();
+            let id = (1..)
+                .map(|seq| format!("par-{seq:04}"))
+                .find(|id| !ids.contains(id.as_str()))
+                .unwrap_or_default();
+            let parent = tree
+                .nodes
+                .iter()
+                .position(|node| node.kind == "Document" && !node.unknown);
+            tree.nodes.push(Node {
+                id,
+                kind: "Paragraph".into(),
+                parent,
+                unknown: false,
+                text: self.editor.text().to_owned(),
+                props: Default::default(),
+            });
+        }
+        Arc::new(tree)
+    }
+
+    fn snapshot(&mut self) -> Result<Arc<[u8]>, i32> {
+        if let Some(bytes) = &self.save_snapshot {
+            return Ok(Arc::clone(bytes));
+        }
+        let bytes = self.encode_document()?;
+        self.save_snapshot = Some(Arc::clone(&bytes));
+        Ok(bytes)
+    }
+
+    fn encode_document(&self) -> Result<Arc<[u8]>, i32> {
+        let container = self.doc.starts_with(b"PK\x03\x04");
+        if container && !self.edited() {
+            return Ok(Arc::clone(&self.doc));
+        }
+        let tree = self.current_tree();
+        let canonical = if !self.edited() && !self.doc.is_empty() {
+            self.doc.to_vec()
+        } else {
+            tree.to_canonical().into_bytes()
+        };
+        if Tree::from_canonical_bytes(&canonical).map_err(|e| e.code as i32)? != *tree {
+            return Err(Code::DocMalformed as i32);
+        }
+
+        let mut extras = Vec::new();
+        let manifest = if container {
+            let archive = MtaArchive::open(&self.doc).map_err(|e| e.code as i32)?;
+            extras =
+                matia_kernel::mtafile::passthrough_entries(&self.doc).map_err(|e| e.code as i32)?;
+            // content.json describes the source tree, which has changed.
+            extras.retain(|(name, _)| name != "content.json");
+            let original = archive.manifest().ok_or(MT_CONTAINER)?;
+            if tree.format_version != self.tree.format_version {
+                let mut manifest: serde_json::Value =
+                    serde_json::from_slice(original).map_err(|_| MT_CONTAINER)?;
+                let fields = manifest.as_object_mut().ok_or(MT_CONTAINER)?;
+                fields.insert("format_version".into(), tree.format_version.into());
+                serde_json::to_vec(&manifest).map_err(|_| MT_CONTAINER)?
+            } else {
+                original.to_vec()
+            }
+        } else {
+            format!(r#"{{"format_version":{}}}"#, tree.format_version).into_bytes()
+        };
+        let mut entries = vec![
+            (MANIFEST_ENTRY, manifest.as_slice()),
+            (CANONICAL_ENTRY, canonical.as_slice()),
+        ];
+        entries.extend(
+            extras
+                .iter()
+                .map(|(name, data)| (name.as_str(), data.as_slice())),
+        );
+        container::encode(&entries)
+            .map(Arc::from)
+            .map_err(|e| e.code as i32)
     }
 
     /// 换成新字体/新排版后，缓存的帧就不再可信了。
@@ -251,6 +357,20 @@ impl State {
         self.raster_size = (0, 0);
         self.pixels.clear();
     }
+}
+
+/// The minimal editor can modify one plain block without rewriting inline children.
+fn editable_paragraph(tree: &Tree) -> Option<usize> {
+    let parents: HashSet<_> = tree.nodes.iter().filter_map(|node| node.parent).collect();
+    tree.nodes.iter().enumerate().rposition(|(i, node)| {
+        node.kind == "Paragraph"
+            && !node.unknown
+            && !parents.contains(&i)
+            && node.parent.is_none_or(|parent| {
+                let parent = &tree.nodes[parent];
+                !parent.unknown && matches!(parent.kind.as_str(), "Document" | "Section")
+            })
+    })
 }
 
 /// 一个引擎实例（每个窗口一个）。
@@ -735,15 +855,26 @@ pub unsafe extern "C" fn matia_release_frame(h: *mut MatiaHandle, view: *const F
     }
 }
 
-// ---------------------------------------------------------------- 尚未实现（统一错误码）
-
-/// 保存文档到绝对路径（尚未实现：MT-8002）。
+/// 将当前文档序列化为 `.mta` 容器字节，遵循两段式缓冲约定。
 ///
 /// # Safety
-/// 参数见清单；当前实现不读写任何指针。
+/// `kernel` 必须有效。`out_len` 指向可写容量/长度槽，非空 `out_ptr` 指向
+/// 至少 `*out_len` 字节可写且与长度槽不重叠的内存。探测容量时传空指针和零长度。
 #[no_mangle]
-pub unsafe extern "C" fn matia_save(kernel: u64, _out_ptr: *mut u8, _out_len: *mut u64) -> i32 {
-    not_implemented(kernel)
+pub unsafe extern "C" fn matia_save(kernel: u64, out_ptr: *mut u8, out_len: *mut u64) -> i32 {
+    unsafe {
+        domain_call(kernel, |st| {
+            if out_len.is_null() {
+                return Err(MT_INVALID);
+            }
+            let bytes = st.snapshot()?;
+            let rc = write_out(st, &bytes, out_ptr, out_len);
+            if rc == MATIA_OK {
+                st.last_error = 0;
+            }
+            Ok(rc)
+        })
+    }
 }
 
 /// 提交一个事务（H-14 最小事务集：UTF-8 文本插入）。
@@ -781,6 +912,9 @@ pub unsafe extern "C" fn matia_apply_txn(kernel: u64, txn: *const u8, txn_len: u
         return MATIA_ERR_INVALID;
     };
     st.editor.insert(text);
+    if !text.is_empty() {
+        st.save_snapshot = None;
+    }
     MATIA_OK
 }
 
@@ -950,7 +1084,12 @@ pub unsafe extern "C" fn matia_command_invoke(
     };
     let _ = (args, args_len); // 保留位：8 条命令均无参数
     match commands_exec::execute(cmd_id, &mut st.editor) {
-        CommandOutcome::Done => MATIA_OK,
+        CommandOutcome::Done => {
+            if matches!(cmd_id, "edit.cmd00" | "edit.cmd01") {
+                st.save_snapshot = None;
+            }
+            MATIA_OK
+        }
         CommandOutcome::Unimplemented { .. } => {
             record_error_locked(&mut st, MT_NOT_IMPLEMENTED);
             MATIA_ERR_NOT_IMPLEMENTED
@@ -1620,7 +1759,7 @@ fn page_size_px(setup: &PageSetup, dpi: u32) -> (u32, u32) {
 fn render_state(st: &State, width: u32, height: u32) -> Result<(LayoutResult, Vec<u8>), i32> {
     let renderer = Renderer::new(&st.font).map_err(|e| e.code.number() as i32)?;
     let res = renderer
-        .layout(&st.tree, &st.setup)
+        .layout(&st.current_tree(), &st.setup)
         .map_err(|e| e.code.number() as i32)?;
     let img = renderer
         .rasterize(&res, st.page, width, height)
@@ -1770,6 +1909,108 @@ mod tests {
             payload,
             serde_json::json!({"task_id":task_id,"error":error})
         );
+    }
+
+    #[test]
+    fn open_edit_save_and_reopen_legacy_container() {
+        let _serial = serial();
+        let manifest = br#"{"format_version":2,"title":"Example","other":{"keep":true}}"#;
+        let canonical = b"format_version\t2\ndoc-0001\tDocument\t-\t0\npar-0001\tParagraph\t0\t0\n";
+        let doc = container::encode(&[
+            (MANIFEST_ENTRY, manifest),
+            (CANONICAL_ENTRY, canonical),
+            ("content.json", b"{}"),
+            ("resources/data.bin", b"\x00\xff"),
+            ("meta/custom.json", b"{\"retain\":true}"),
+        ])
+        .unwrap();
+        let text = "中文\t输入\n反斜杠\\";
+        unsafe {
+            let kernel = matia_open(doc.as_ptr(), doc.len()) as u64;
+            assert_ne!(kernel, 0);
+            assert_eq!(query(|p, n| matia_save(kernel, p, n)), doc);
+            assert_eq!(matia_apply_txn(kernel, text.as_ptr(), text.len()), MATIA_OK);
+
+            let mut short = [0xa5];
+            let mut needed = 1;
+            assert_eq!(
+                matia_save(kernel, short.as_mut_ptr(), &mut needed),
+                MATIA_ERR_INVALID
+            );
+            assert_eq!(short, [0xa5]);
+            assert_eq!(matia_last_error(kernel), MT_INVALID);
+            let saved = query(|p, n| matia_save(kernel, p, n));
+            assert_eq!(saved.len() as u64, needed);
+            assert_eq!(matia_last_error(kernel), 0);
+            let entries = container::read_entries(&saved).unwrap();
+            assert_eq!(entries.len(), 4);
+            assert_eq!(entries[2], ("resources/data.bin".into(), vec![0, 255]));
+            assert_eq!(
+                entries[3],
+                ("meta/custom.json".into(), b"{\"retain\":true}".to_vec())
+            );
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&entries[0].1).unwrap(),
+                serde_json::json!({"format_version": 3, "title": "Example", "other": {"keep": true}})
+            );
+            let reopened = matia_open(saved.as_ptr(), saved.len()) as u64;
+            assert_ne!(reopened, 0);
+            let state =
+                query(|p, n| matia_command_state(reopened, b"edit.cmd00".as_ptr(), 10, p, n));
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&state).unwrap()["text"],
+                text
+            );
+            assert_eq!(matia_kernel_close(reopened), MATIA_OK);
+
+            let invoke = |id: &[u8]| {
+                matia_command_invoke(kernel, id.as_ptr(), id.len(), std::ptr::null(), 0)
+            };
+            assert_eq!(invoke(b"edit.cmd00"), MATIA_OK);
+            assert_eq!(query(|p, n| matia_save(kernel, p, n)), doc);
+            assert_eq!(invoke(b"edit.cmd01"), MATIA_OK);
+            assert_eq!(query(|p, n| matia_save(kernel, p, n)), saved);
+            assert_eq!(matia_kernel_close(kernel), MATIA_OK);
+        }
+    }
+
+    #[test]
+    fn pdf_export_uses_the_same_edited_snapshot_as_save() {
+        let _serial = serial();
+        let root = test_dir("edited-pdf");
+        let font = font_bytes();
+        let doc = b"format_version\t4\ndoc-0001\tDocument\t-\t0\t\nh-0001\tHeading\t0\t0\tHeading\tfs=18000\n";
+        let pdf = root.join("output.pdf");
+        let path = pdf.to_str().unwrap();
+        unsafe {
+            let kernel = matia_kernel_open(doc.as_ptr(), doc.len(), font.as_ptr(), font.len());
+            assert_ne!(kernel, 0);
+            let export = |kernel| {
+                let id = matia_export_pdf(kernel, path.as_ptr(), path.len());
+                assert_ne!(id, 0);
+                assert_export_event(kernel, id, 0);
+                std::fs::read(&pdf).unwrap()
+            };
+            let before = export(kernel);
+            let text = "保存后也能看到的中文";
+            assert_eq!(matia_apply_txn(kernel, text.as_ptr(), text.len()), MATIA_OK);
+            let edited = export(kernel);
+            assert!(edited.starts_with(b"%PDF-"));
+            assert_ne!(edited, before);
+            let saved = query(|p, n| matia_save(kernel, p, n));
+            assert_eq!(matia_kernel_close(kernel), MATIA_OK);
+            let tree = parse_document(&saved).unwrap();
+            let original = Tree::from_canonical_bytes(doc).unwrap();
+            assert_eq!(&tree.nodes[..2], original.nodes);
+            assert_eq!(tree.nodes[2].parent, Some(0));
+            assert_eq!(tree.nodes[2].text, text);
+            let reopened =
+                matia_kernel_open(saved.as_ptr(), saved.len(), font.as_ptr(), font.len());
+            assert_ne!(reopened, 0);
+            assert_eq!(export(reopened), edited);
+            assert_eq!(matia_kernel_close(reopened), MATIA_OK);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

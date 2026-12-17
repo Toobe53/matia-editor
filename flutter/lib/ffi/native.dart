@@ -1,13 +1,14 @@
 // MIG-1-a：matia-abi v3 的 dart:ffi 薄封装。
 //
-// 只做三件事：加载 dylib、调用生成的 `MatiaAbiV3`、把 FrameView 的像素拷贝成
-// RGBA8 字节。文档判断/排版/分页/光栅化全部在 Rust ABI 内完成（H5/H6）。
+// 生成的 ABI 绑定负责文档、排版、帧和发布。此处处理内存、文件和异步事件。
+import 'dart:convert';
 import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart' as pkg_ffi;
 
+import '../editor/editor_session.dart';
 import '../matia_ffi.dart';
 
 /// `FrameView` 的 C 布局镜像（真源：`crates/matia-abi/src/lib.rs::FrameView`）。
@@ -60,6 +61,17 @@ abstract class MatiaDocument {
   MatiaPageFrame renderPage(int page, {int dpi = 96});
 
   void dispose();
+}
+
+/// Desktop document actions share the same session as the rendered pages.
+abstract interface class MatiaDesktopDocument implements MatiaDocument {
+  MatiaEditorSession get editor;
+
+  void refreshLayout();
+
+  Future<void> saveCopy(String path);
+
+  Future<void> exportPdf(String path);
 }
 
 /// ABI 调用失败（[code] 是 `matia_last_error` 的 MT 编号，或 ABI 返回的负码）。
@@ -132,14 +144,19 @@ List<Directory> _ancestors(Directory start) {
 }
 
 /// 经 `MatiaAbiV3`（60 函数生成物）打开真实 `.mta` 并逐页取帧。
-class MatiaNativeDocument implements MatiaDocument {
-  MatiaNativeDocument._(this._abi, this._handle, this._pageCount);
+class MatiaNativeDocument implements MatiaDesktopDocument {
+  MatiaNativeDocument._(this._abi, this._handle, this._pageCount) {
+    editor = AbiEditorSession.shared(_abi, _handle.address);
+  }
 
   final MatiaAbiV3 _abi;
   final ffi.Pointer<MatiaHandle> _handle;
-  final int _pageCount;
+  @override
+  late final MatiaEditorSession editor;
+  int _pageCount;
   int _lastPage = -1;
   bool _disposed = false;
+  bool _exporting = false;
 
   /// 打开 `.mta` 字节 + 字体字节并完成排版。
   static MatiaNativeDocument open({
@@ -208,10 +225,119 @@ class MatiaNativeDocument implements MatiaDocument {
   int get pageCount => _pageCount;
 
   @override
-  MatiaPageFrame renderPage(int page, {int dpi = 96}) {
+  void refreshLayout() {
+    _ensureOpen();
+    _check(_abi.matia_set_page(_handle, 0), '定位首页失败');
+    _check(_abi.matia_layout(_handle), '更新排版失败');
+    _pageCount = _abi.matia_page_count(_handle);
+    _lastPage = 0;
+  }
+
+  @override
+  Future<void> saveCopy(String path) async {
+    _ensureOpen();
+    final bytes = _readOutput(
+      (out, size) => _abi.matia_save(_handle.address, out, size),
+      '生成文档副本失败',
+    );
+    final destination = File(path).absolute;
+    final staging = await destination.parent.createTemp('.matia-save-');
+    try {
+      final file = File.fromUri(staging.uri.resolve('document.mta'));
+      await file.writeAsBytes(bytes, flush: true);
+      await file.rename(destination.path);
+    } finally {
+      await staging.delete(recursive: true);
+    }
+  }
+
+  @override
+  Future<void> exportPdf(String path) async {
+    _ensureOpen();
+    if (_exporting) throw const MatiaAbiException('已有 PDF 正在导出');
+    _exporting = true;
+    try {
+      final bytes = utf8.encode(File(path).absolute.path);
+      final ptr = _copyToNative(bytes);
+      final int taskId;
+      try {
+        taskId = _abi.matia_export_pdf(_handle.address, ptr, bytes.length);
+      } finally {
+        pkg_ffi.malloc.free(ptr);
+      }
+      if (taskId == 0) {
+        _check(-1, '无法开始导出 PDF');
+      }
+      while (true) {
+        final output = _readOutput(
+          (out, size) => _abi.matia_poll_event(_handle.address, out, size),
+          '读取导出结果失败',
+        );
+        if (output.isEmpty) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          _ensureOpen();
+          continue;
+        }
+        final event = jsonDecode(utf8.decode(output));
+        if (event is! Map ||
+            event['task_id'] != taskId ||
+            event['error'] is! int) {
+          throw const MatiaAbiException('无法识别 PDF 导出结果');
+        }
+        final error = event['error'] as int;
+        if (error != 0) {
+          final reason = switch (error) {
+            4002 => '无法写入所选位置，请检查权限和剩余空间',
+            4001 => '文档含有当前无法导出的内容',
+            _ => '排版或导出失败',
+          };
+          throw MatiaAbiException(reason, code: error);
+        }
+        return;
+      }
+    } finally {
+      _exporting = false;
+    }
+  }
+
+  Uint8List _readOutput(
+    int Function(ffi.Pointer<ffi.Uint8>, ffi.Pointer<ffi.Uint64>) read,
+    String errorMessage,
+  ) {
+    final size = pkg_ffi.calloc<ffi.Uint64>();
+    try {
+      _check(read(ffi.nullptr, size), errorMessage);
+      if (size.value == 0) return Uint8List(0);
+      final ptr = pkg_ffi.malloc<ffi.Uint8>(size.value);
+      try {
+        _check(read(ptr, size), errorMessage);
+        return Uint8List.fromList(ptr.asTypedList(size.value));
+      } finally {
+        pkg_ffi.malloc.free(ptr);
+      }
+    } finally {
+      pkg_ffi.calloc.free(size);
+    }
+  }
+
+  void _ensureOpen() {
     if (_disposed) {
       throw const MatiaAbiException('文档已释放');
     }
+  }
+
+  void _check(int rc, String message) {
+    if (rc != 0) {
+      throw MatiaAbiException(
+        message,
+        code: _abi.matia_last_error(_handle.address),
+      );
+    }
+  }
+
+  @override
+  MatiaPageFrame renderPage(int page, {int dpi = 96}) {
+    _ensureOpen();
     if (page < 0 || page >= _pageCount) {
       throw MatiaAbiException('页号越界: $page（共 $_pageCount 页）');
     }
@@ -264,7 +390,11 @@ class MatiaNativeDocument implements MatiaDocument {
         } else if (view.format != 0) {
           throw MatiaAbiException('未知像素格式: ${view.format}');
         }
-        return MatiaPageFrame(width: view.width, height: view.height, rgba: rgba);
+        return MatiaPageFrame(
+          width: view.width,
+          height: view.height,
+          rgba: rgba,
+        );
       } finally {
         _abi.matia_release_frame(_handle, viewPtr);
       }
@@ -280,6 +410,7 @@ class MatiaNativeDocument implements MatiaDocument {
       return;
     }
     _disposed = true;
+    editor.dispose();
     _abi.matia_free(_handle);
   }
 }
