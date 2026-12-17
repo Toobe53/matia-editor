@@ -9,8 +9,8 @@ PDF / SVG / HTML / player / interactions 五种产物，同时把五域演示串
 |---|---|
 | 图像 | `Figure` 节点 + `resources/figs/demo-figure.png`（纯标准库现画，可复现） |
 | 图形 | 示意图本身画成柱形/卡片/路径的形状（图形域 ABI 见 `matia_graphics_*`） |
-| 动画 | `anim.json`（`matia.anim/1`，由 `web/player/player.html` 内嵌样例提取） |
-| 交互 | `matia build --format interactions` 产出的交互定义 + player 按钮 |
+| 动画 | `.mta` 内的 `anim/source.json`（`matia.anim/1`，由 `web/player/player.html` 提取） |
+| 交互 | 时间轴中的点击动作，随 `.mdeck` 的 `interactions.json` 发布 |
 | 插件 | `examples/plugins/heading-prefix` 示例插件（单独演示，见 README） |
 
 `manifest.json` 的 `features_required` 只声明引擎**真的能排**的特性（当前 = 8 项
@@ -206,45 +206,37 @@ def extract_anim():
 
 def main(argv):
     canonical, node_count, kinds = build()
-    mf = manifest(node_count)
+    canonical = canonical.encode("utf-8")
     png = fig_bars()
-    checks = []
-    for name, data in (
-        ("manifest.json", mf),
-        ("content.canonical", canonical),
-    ):
-        raw = data.encode("utf-8")
-        checks.append("%s  %8d  %s" % (hashlib.sha256(raw).hexdigest(), len(raw), name))
-    checks.append(
-        "%s  %8d  %s"
-        % (hashlib.sha256(png).hexdigest(), len(png), "resources/figs/demo-figure.png")
-    )
-    checksums = "\n".join(checks) + "\n"
-
+    anim = extract_anim().encode("utf-8")
     entries = [
-        ("manifest.json", mf.encode("utf-8")),
-        ("content.canonical", canonical.encode("utf-8")),
-        ("meta/checksums.txt", checksums.encode("utf-8")),
+        ("manifest.json", manifest(node_count).encode("utf-8")),
+        ("content.canonical", canonical),
         ("resources/figs/demo-figure.png", png),
+        ("anim/source.json", anim),
     ]
+    checksums = "".join(
+        f"{hashlib.sha256(data).hexdigest()}  {len(data):8d}  {name}\n"
+        for name, data in entries
+    )
+    entries.insert(2, ("meta/checksums.txt", checksums.encode("utf-8")))
     blob = zip_bytes(entries)
-    anim = extract_anim()
 
     print(
         "节点数 %d（%s），canonical %d 字节，PNG %d 字节，zip %d 字节，anim.json %d 字节"
         % (
             node_count,
             "，".join("%s %d" % (k, v) for k, v in sorted(kinds.items())),
-            len(canonical.encode("utf-8")),
+            len(canonical),
             len(png),
             len(blob),
-            len(anim.encode("utf-8")),
+            len(anim),
         )
     )
     if "--stdout" not in argv:
         with open(OUT, "wb") as f:
             f.write(blob)
-        with open(ANIM_OUT, "w", encoding="utf-8") as f:
+        with open(ANIM_OUT, "wb") as f:
             f.write(anim)
         print("已写出 %s / %s" % (OUT, ANIM_OUT))
     return 0

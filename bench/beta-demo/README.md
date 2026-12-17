@@ -8,9 +8,9 @@
 | 文件 | 说明 |
 |---|---|
 | `make_demo.py` | 可复现生成 `demo.mta` 与 `anim.json`（仅标准库；固定时间戳 + STORE + zlib 9） |
-| `demo.mta` | 演示文档：标题、章节、段落、`Figure`（PNG 图）+ `FigureCaption`；`features_required = ["figure", "header-footer"]` |
-| `anim.json` | `matia.anim/1` 单页时间轴 + 交互定义（从 `web/player/player.html` 内嵌样例提取） |
-| `build.sh` | 一键：生成 → 一次排版导出 5 种产物 → 打包 `.mdeck` |
+| `demo.mta` | 演示文档，含标题、章节、段落、PNG 图及图注。`anim/source.json` 保存时间轴和点击动作，并列入 `meta/checksums.txt` |
+| `anim.json` | 从 `web/player/player.html` 提取的 `matia.anim/1` 单页时间轴，字节与文档内的 `anim/source.json` 相同 |
+| `build.sh` | 生成文档，一次排版导出 5 种产物，再从同一 `.mta` 通过桌面 ABI 导出并校验 `.mdeck` |
 | `out/beta/`（生成物，gitignore 外请勿提交） | `demo.pdf` / `demo.svg` / `demo.html` / `demo.player.html` / `demo.interactions.json` / `demo.mdeck` |
 
 ## 构建与导出
@@ -25,6 +25,10 @@ bash bench/beta-demo/build.sh
 # 或者手动只导出某几个格式（-o 多格式时必须是目录）
 cargo run -q -p matia-cli -- build bench/beta-demo/demo.mta \
   -o out/beta --format pdf,svg,html,player,interactions
+
+# 单独验证文档到演示包的路径（输出目录需已存在）
+cargo run -q -p matia-abi --example export_mdeck -- \
+  bench/beta-demo/demo.mta out/beta/demo.mdeck
 ```
 
 ## Flutter 壳打开 demo
@@ -47,7 +51,7 @@ flutter run -d macos -- --document=bench/beta-demo/demo.mta
 - `demo.player.html`：断网可开的单文件演示播放页（上一页/下一页 + 进度）；
 - `demo.interactions.json`：文档级交互定义（当前为 `matia.interactions/1` 最小结构，
   `interactions: []`；条目接入见 H-15 后续）；
-- `demo.mdeck`：动画域离线发布包（`matia.anim/1` 样例时间轴，断网可播）。
+- `demo.mdeck` 含从文档导出的时间轴和交互。解压后打开 `player.html`，播放结束后点击最右侧带白边的橙色柱形可将它隐藏。
 
 ## 五域在 demo 里的位置（如实口径：已决定 ≠ 已支持）
 
@@ -55,8 +59,8 @@ flutter run -d macos -- --document=bench/beta-demo/demo.mta
 |---|---|
 | 图像 | **已支持**：`resources/**` 位图解码 + `Figure` 排版（`figure` 特性） |
 | 图形 | 形状语言在 `matia-graphics`；文档内嵌目前只走位图，矢量图形经 ABI/图形域接口输出（H-15 接线中） |
-| 动画 | `matia-anim` 时间轴 / `.mdeck` 打包 / `web/player/player.html` 离线播放**已落地**；`anim.json` 是独立演示包，尚未嵌入 `.mta` 文档流 |
-| 交互 | 文档级 `interactions.json` 已导出（最小结构）；播放页按钮已可用；条目级交互待接入 |
+| 动画 | `.mta` 内的时间轴通过 `matia_export_mdeck` 发布，成功事件由 `matia_poll_event` 返回 |
+| 交互 | `demo.mdeck` 自带点击交互，文档级 `demo.interactions.json` 仍输出空数组 |
 | 插件 | `examples/plugins/heading-prefix` 示例插件 + Tier A 真 CPython 子系统**已落地**，见下方命令；尚未在 demo 文档里自动调用 |
 
 插件示例（真 CPython 子进程，非 Mock）：

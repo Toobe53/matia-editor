@@ -2100,10 +2100,52 @@ mod tests {
             assert_ne!(id, 0);
             assert_export_event(k, id, MT_INVALID);
             assert_eq!(matia_kernel_close(k), MATIA_OK);
+
+            let legacy = b"format_version\t3\n";
+            let k = matia_open(legacy.as_ptr(), legacy.len()) as u64;
+            assert_ne!(k, 0);
+            let id = matia_export_mdeck(k, path.as_ptr(), path.len());
+            assert_ne!(id, 0);
+            assert_export_event(k, id, MT_INVALID);
+            assert_eq!(matia_kernel_close(k), MATIA_OK);
         }
         let deck =
             matia_kernel::anim::Timeline::open_mdeck(&std::fs::read(output).unwrap()).unwrap();
         assert_eq!(deck.sample(5)[0].x.milli(), 50);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn beta_demo_deck_plays_and_hides_its_click_target() {
+        let _serial = serial();
+        let root = test_dir("beta-demo-deck");
+        let output = root.join("demo.mdeck");
+        let path = output.to_str().unwrap();
+        let doc = include_bytes!("../../../bench/beta-demo/demo.mta");
+        unsafe {
+            let kernel = matia_open(doc.as_ptr(), doc.len()) as u64;
+            assert_ne!(kernel, 0);
+            let task = matia_export_mdeck(kernel, path.as_ptr(), path.len());
+            assert_ne!(task, 0);
+            assert_export_event(kernel, task, 0);
+            assert_eq!(matia_kernel_close(kernel), MATIA_OK);
+        }
+
+        let deck =
+            matia_kernel::anim::Timeline::open_mdeck(&std::fs::read(output).unwrap()).unwrap();
+        let mut playback = deck.playback();
+        let target_opacity = |t, player: &matia_kernel::anim::Playback<'_>| {
+            player
+                .sample(t)
+                .into_iter()
+                .find(|sample| sample.target == "J")
+                .unwrap()
+                .opacity
+        };
+        assert_eq!(target_opacity(0, &playback), 0);
+        assert_eq!(target_opacity(deck.duration(), &playback), 1000);
+        assert_eq!(playback.click("J"), 1);
+        assert_eq!(target_opacity(deck.duration(), &playback), 0);
         std::fs::remove_dir_all(root).unwrap();
     }
 
