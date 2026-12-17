@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use matia_core::container::MtaArchive;
+use matia_core::doc::Tree;
+use matia_core::mtafile::{passthrough_entries, save_book};
 use matia_plugin::{
     HookBudget, HookName, HostGrants, Permission, PermissionSet, PluginError,
     PluginErrorCode as Code, PluginId, TierAPlugin, TierARuntime,
@@ -87,6 +90,54 @@ fn test_tier_a_example_headless_patch_undo_and_noop() {
 }
 
 #[test]
+fn test_tier_a_heading_prefix_writes_back_to_beta_demo() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = fs::read(root.join("bench/beta-demo/demo.mta")).unwrap();
+    let archive = MtaArchive::open(&source).unwrap();
+    let canonical = std::str::from_utf8(archive.canonical().unwrap()).unwrap();
+    let title = "\tMatia 内测演示：五域走通\thl=1";
+    assert_eq!(canonical.matches(title).count(), 1);
+    let mut doc = HostDocument::from_canonical(canonical).unwrap();
+    let package = Package::new(
+        MANIFEST,
+        include_str!("../../../examples/plugins/heading-prefix/main.py"),
+    );
+    let plugin = package.load(RW);
+    let rt = runtime();
+
+    let patch = rt
+        .call(&plugin, &mut doc, HOOK)
+        .unwrap()
+        .expect("the first demo heading should be updated");
+    assert_eq!(patch.source, PatchSource::Plugin(ID.into()));
+    assert_eq!(patch.edits.len(), 1);
+    let prefixed = canonical.replace(title, "\t§ Matia 内测演示：五域走通\thl=1");
+    assert_eq!(doc.canonical(), prefixed);
+    assert_eq!(rt.call(&plugin, &mut doc, HOOK).unwrap(), None);
+    assert_eq!(doc.canonical(), prefixed);
+    assert_eq!(doc.plugin_undo_depth(ID), 1);
+
+    let destination = package.0.join("edited-demo.mta");
+    let extras = passthrough_entries(&source).unwrap();
+    save_book(
+        &destination,
+        &Tree::from_canonical(&doc.canonical()).unwrap(),
+        archive.manifest(),
+        &extras,
+    )
+    .unwrap();
+    let saved = fs::read(destination).unwrap();
+    let reopened = MtaArchive::open(&saved).unwrap();
+    assert_eq!(reopened.canonical(), Some(prefixed.as_bytes()));
+    assert_eq!(reopened.manifest(), archive.manifest());
+    assert_eq!(passthrough_entries(&saved).unwrap(), extras);
+
+    assert_eq!(doc.undo_plugin(ID), Some(patch));
+    assert_eq!(doc.canonical(), canonical);
+    assert_eq!(doc.plugin_undo_depth(ID), 0);
+}
+
+#[test]
 fn test_tier_a_multiple_writes_one_transaction_read_your_writes() {
     let p = Package::with_body(
         "doc.update('h-0001', 'A')\n    doc.update('par-0001', doc.get('h-0001')['text'] + 'B')",
@@ -149,6 +200,23 @@ fn test_tier_a_missing_read_or_write_rejected() {
             Code::PermissionDenied
         );
     }
+}
+
+#[test]
+fn test_tier_a_select_requires_read_and_preserves_document_order() {
+    let p = Package::with_body(
+        "nodes = doc.select(kind=['Paragraph', 'Heading'], limit=1)\n    assert [n['text'] for n in nodes] == ['序']\n    assert doc.select(kind='Figure', limit=1) == []",
+    );
+    let rt = runtime();
+    assert_eq!(
+        rejected(&p.load(&[Permission::DocWrite]), HOOK, &rt).code,
+        Code::PermissionDenied
+    );
+    assert_eq!(
+        rt.call(&p.load(&[Permission::DocRead]), &mut host(), HOOK)
+            .unwrap(),
+        None
+    );
 }
 
 #[test]

@@ -61,12 +61,12 @@ flutter run -d macos -- --document=bench/beta-demo/demo.mta
 | 图形 | 第二张图引用 `figs/demo-vector.mvec`。桌面 ABI 页帧光栅化该路径，PDF、SVG、HTML 导出保留原生矢量。 |
 | 动画 | `.mta` 内的时间轴通过 `matia_export_mdeck` 发布，成功事件由 `matia_poll_event` 返回 |
 | 交互 | `demo.mdeck` 自带点击交互，文档级 `demo.interactions.json` 仍输出空数组 |
-| 插件 | `examples/plugins/heading-prefix` 示例插件 + Tier A 真 CPython 子系统**已落地**，见下方命令；尚未在 demo 文档里自动调用 |
+| 插件 | `examples/plugins/heading-prefix` 在 Tier A CPython 子进程中通过宿主 API 给此文档的首标题加 `§ `。测试覆盖一次写回、重复调用、保存重开与撤销。Flutter 的插件启用与调用待接线。 |
 
-插件示例（真 CPython 子进程，非 Mock）：
+从项目根运行同一份 demo 的插件验收。需要 `python3`（Windows 上为 `python`）。
 
 ```bash
-cargo test -p matia-plugin --test tier_a
+cargo test --locked -p matia-plugin --test tier_a test_tier_a_heading_prefix_writes_back_to_beta_demo -- --exact
 ```
 
 ## 注意

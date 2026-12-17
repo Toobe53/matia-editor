@@ -4,6 +4,9 @@
 
 
 def prefix_heading(doc):
-    heading = doc.get("h-0001")
-    if heading and heading["kind"] == "Heading" and not heading["text"].startswith("§ "):
+    headings = doc.select(kind="Heading", limit=1)
+    if not headings:
+        return
+    heading = headings[0]
+    if not heading["text"].startswith("§ "):
         doc.update(heading["id"], "§ " + heading["text"])

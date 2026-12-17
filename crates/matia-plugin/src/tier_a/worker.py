@@ -31,6 +31,10 @@ class Doc:
     def get(self, node_id):
         return self._call("doc.get", id=node_id)
 
+    def select(self, kind, *, limit):
+        """Return up to limit matching nodes in document order."""
+        return self._call("doc.select", kind=kind, limit=limit)
+
     def update(self, node_id, text):
         return self._call("doc.update", id=node_id, text=text)
 

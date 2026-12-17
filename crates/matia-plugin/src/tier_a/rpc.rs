@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Matia Authors
 //! Explicit whitelist: no reflective forwarding, no commit/undo methods.
+use std::num::NonZeroUsize;
+
 use super::{api_error, failed};
 use crate::{PluginError, PluginErrorCode};
-use matia_presenter::plugin_api::{DocumentApi, HostDocApi, NodeView};
+use matia_presenter::plugin_api::{DocumentApi, HostDocApi, NodeView, SelectFilter};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -11,6 +13,20 @@ use serde_json::{json, Value};
 #[serde(deny_unknown_fields)]
 struct Get {
     id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Kinds {
+    One(String),
+    Many(Vec<String>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Select {
+    kind: Kinds,
+    limit: NonZeroUsize,
 }
 
 #[derive(Deserialize)]
@@ -42,6 +58,22 @@ pub(super) fn dispatch(api: &mut HostDocApi<'_>, msg: &Value) -> Result<Value, P
                 .map_err(api_error)?
                 .map(view)
                 .unwrap_or(Value::Null))
+        }
+        Some("doc.select") => {
+            let select = Select::deserialize(params).map_err(|_| failed())?;
+            let kinds = match &select.kind {
+                Kinds::One(kind) => std::slice::from_ref(kind),
+                Kinds::Many(kinds) => kinds.as_slice(),
+            };
+            let kinds: Vec<_> = kinds.iter().map(String::as_str).collect();
+            let rows = api
+                .select(SelectFilter {
+                    kind: Some(&kinds),
+                    limit: Some(select.limit.get()),
+                    ..SelectFilter::default()
+                })
+                .map_err(api_error)?;
+            Ok(Value::Array(rows.into_iter().map(view).collect()))
         }
         Some("doc.update") => {
             let update = Update::deserialize(params).map_err(|_| failed())?;
