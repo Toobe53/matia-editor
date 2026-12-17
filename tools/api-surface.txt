@@ -23,7 +23,7 @@
 # 登记行格式（第 2 列固定为 pub fn 名），故不加伪行（加了会被判"已登记但代码里没有"
 # 的陈旧项、且下次 --gen-api-surface 会删掉）；常量取值由
 # tests/read_entries_limits.rs 的边界断言（恰好 512 MiB → Ok，+1 → None）钉住。
-# matia-abi（MIG-0-c，ABI v3 骨架 60 个导出，append-only 手工登记）
+# matia-abi（ABI v3，append-only 手工登记）
 matia-abi/export.rs	layout_document	非契约
 matia-abi/export.rs	submit	非契约
 matia-abi/heading_plugin.rs	apply_prefix	非契约
@@ -34,6 +34,9 @@ matia-abi/heading_plugin.rs	run_prefix	非契约
 matia-abi/heading_plugin.rs	set_enabled	非契约
 matia-abi/heading_plugin.rs	tree	非契约
 matia-abi/heading_plugin.rs	undo	非契约
+matia-abi/image_assets.rs	listing	非契约
+matia-abi/image_assets.rs	preview	非契约
+matia-abi/image_assets.rs	read	非契约
 matia-abi/task.rs	consume	非契约
 matia-abi/task.rs	peek	非契约
 matia-abi/task.rs	submit	非契约
@@ -60,9 +63,11 @@ matia-abi/lib.rs	matia_graphics_path_begin	非契约
 matia-abi/lib.rs	matia_graphics_path_close	非契约
 matia-abi/lib.rs	matia_graphics_path_line_to	非契约
 matia-abi/lib.rs	matia_graphics_scene	非契约
+matia-abi/lib.rs	matia_image_assets	非契约
 matia-abi/lib.rs	matia_image_decode	非契约
 matia-abi/lib.rs	matia_image_mask	非契约
 matia-abi/lib.rs	matia_image_metadata	非契约
+matia-abi/lib.rs	matia_image_preview	非契约
 matia-abi/lib.rs	matia_image_thumbnail	非契约
 matia-abi/lib.rs	matia_kernel_close	非契约
 matia-abi/lib.rs	matia_kernel_open	非契约

@@ -71,6 +71,8 @@ Future<void> main() async {
         MatiaWorkspaceShell(
           editorBuilder: (_) =>
               const Text('editor canvas', key: Key('fake-editor')),
+          imageBuilder: (_) =>
+              const Text('document image assets', key: Key('image-assets')),
           commandRegistry: _registry,
           pluginWorkspace: plugin,
         ),
@@ -92,6 +94,9 @@ Future<void> main() async {
         findsOneWidget,
         reason: '${area.label} 未切换',
       );
+      if (area == MatiaWorkspaceArea.image) {
+        expect(find.byKey(const Key('image-assets')), findsOneWidget);
+      }
     }
     expect(find.byKey(const Key('matia-panel-groups')), findsOneWidget);
   });

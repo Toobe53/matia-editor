@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'editor/editor_workspace.dart';
 import 'ffi/native.dart';
 import 'reader/page_view.dart';
+import 'screens/image_workspace.dart';
 import 'screens/workspace_shell.dart';
 
 const String defaultDocumentPath = 'bench/a10-minimal/book.mta';
@@ -689,6 +690,9 @@ class _MatiaHomePageState extends State<MatiaHomePage> {
               editorBuilder: (BuildContext context) => desktop == null
                   ? MatiaReader(document: document!)
                   : _buildWriting(desktop),
+              imageBuilder: document is MatiaImageDocument
+                  ? (_) => MatiaImageWorkspace(document: document)
+                  : null,
               publishBuilder: desktop == null
                   ? null
                   : (_) => _buildPublish(desktop),

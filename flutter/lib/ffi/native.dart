@@ -75,6 +75,21 @@ abstract interface class MatiaOutlinedDocument implements MatiaDocument {
   List<ReaderOutlineEntry> readOutline();
 }
 
+class MatiaImageAsset {
+  const MatiaImageAsset({required this.name, this.id, this.diagnostic});
+
+  final String name;
+  final int? id;
+  final String? diagnostic;
+}
+
+abstract interface class MatiaImageDocument implements MatiaDocument {
+  List<MatiaImageAsset> readImageAssets();
+
+  /// Returns a bounded PNG preview for an ID from [readImageAssets].
+  Uint8List readImagePreview(int id);
+}
+
 /// Desktop document actions share the same session as the rendered pages.
 abstract interface class MatiaDesktopDocument implements MatiaDocument {
   MatiaEditorSession get editor;
@@ -164,9 +179,12 @@ List<Directory> _ancestors(Directory start) {
   return out;
 }
 
-/// 经 `MatiaAbiV3`（60 函数生成物）打开真实 `.mta` 并逐页取帧。
+/// 经生成的 `MatiaAbiV3` 打开真实 `.mta` 并逐页取帧。
 class MatiaNativeDocument
-    implements MatiaHeadingPluginDocument, MatiaOutlinedDocument {
+    implements
+        MatiaHeadingPluginDocument,
+        MatiaOutlinedDocument,
+        MatiaImageDocument {
   MatiaNativeDocument._(this._abi, this._handle, this._pageCount) {
     editor = AbiEditorSession.shared(_abi, _handle.address);
   }
@@ -261,6 +279,34 @@ class MatiaNativeDocument
           page: entry['page'] as int,
         ),
       ),
+    );
+  }
+
+  @override
+  List<MatiaImageAsset> readImageAssets() {
+    _ensureOpen();
+    final bytes = _readOutput(
+      (out, size) => _abi.matia_image_assets(_handle.address, out, size),
+      '读取文档素材失败',
+    );
+    final entries = jsonDecode(utf8.decode(bytes)) as List;
+    return List.unmodifiable(
+      entries.map(
+        (entry) => MatiaImageAsset(
+          name: entry['name'] as String,
+          id: entry['id'] as int?,
+          diagnostic: entry['diagnostic'] as String?,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Uint8List readImagePreview(int id) {
+    _ensureOpen();
+    return _readOutput(
+      (out, size) => _abi.matia_image_preview(_handle.address, id, out, size),
+      '无法读取或解码 PNG',
     );
   }
 

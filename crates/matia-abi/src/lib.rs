@@ -2,7 +2,7 @@
 // Copyright 2026 The Matia Authors
 //! `matia-abi`：Matia ABI v3 C 导出骨架（MIG-0-c）。
 //!
-//! 单一真源是 `abi/v3/functions.txt`（12 组、60 个代表函数、只增不删）。
+//! 单一真源是 `abi/v3/functions.txt`（12 组、只增不删）。
 //! 本 crate 对每个函数导出免修饰的 C 符号（`pub unsafe extern "C" fn`），签名与清单一致；
 //! 不依赖 `matia-ffi`（它已有 14 个同名导出），转发逻辑直接经 `matia-kernel` /
 //! `matia-core` 实现，避免链接期重复符号。
@@ -34,6 +34,7 @@
 
 mod export;
 mod heading_plugin;
+mod image_assets;
 mod task;
 
 use std::collections::{HashMap, HashSet};
@@ -42,6 +43,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use export::ExportFormat;
 use heading_plugin::HeadingPlugin;
+use image_assets::ImageAssets;
 use matia_core::error::Code;
 use matia_core::raster::Renderer;
 use matia_kernel::document::{DocumentSnapshot, DocumentSource};
@@ -52,7 +54,7 @@ use task::{Effect, TaskQueue};
 /// ABI v3 主版本号。
 pub const MATIA_ABI_MAJOR: u32 = 3;
 /// ABI v3 次版本号。
-pub const MATIA_ABI_MINOR: u32 = 0;
+pub const MATIA_ABI_MINOR: u32 = 1;
 /// `FrameView::abi` 的当前取值（壳层启动时比对）。
 pub const MATIA_FRAME_ABI: u32 = MATIA_ABI_MAJOR;
 
@@ -186,6 +188,7 @@ pub struct FrameView {
 
 struct State {
     images: Vec<matia_kernel::image::RgbaImage>,
+    image_assets: Option<ImageAssets>,
     plugin_store: Option<matia_kernel::plugin::PluginStore>,
     heading_plugin: HeadingPlugin,
     heading_task: Option<u64>,
@@ -229,6 +232,7 @@ impl State {
         );
         Self {
             images: Vec::new(),
+            image_assets: None,
             plugin_store: std::env::var_os("HOME")
                 .filter(|h| !h.is_empty())
                 .map(|home| {
@@ -1567,6 +1571,55 @@ pub unsafe extern "C" fn matia_image_mask(
     }
 }
 
+/// 列出文档内的 PNG 素材和缺失引用，输出 UTF-8 JSON 数组。
+/// 条目含 `id`、`name`、`diagnostic`；缺失引用没有预览 ID。
+///
+/// # Safety
+/// 句柄在调用期间有效；输出遵循两段式缓冲约定。
+#[no_mangle]
+pub unsafe extern "C" fn matia_image_assets(
+    kernel: u64,
+    out_ptr: *mut u8,
+    out_len: *mut u64,
+) -> i32 {
+    unsafe {
+        domain_call(kernel, |st| {
+            if st.image_assets.is_none() {
+                st.image_assets = Some(ImageAssets::read(&st.source)?);
+            }
+            let data = st.image_assets.as_ref().ok_or(MT_INTERNAL)?.listing();
+            Ok(write_out(st, &data, out_ptr, out_len))
+        })
+    }
+}
+
+/// 预览指定的文档 PNG 素材，保留宽高比，最长边不超过 512 像素。
+/// ID 来自 `matia_image_assets`；读取或解码失败的诊断号为 MT-4001。
+///
+/// # Safety
+/// 句柄在调用期间有效；输出遵循两段式缓冲约定。
+#[no_mangle]
+pub unsafe extern "C" fn matia_image_preview(
+    kernel: u64,
+    id: u64,
+    out_ptr: *mut u8,
+    out_len: *mut u64,
+) -> i32 {
+    unsafe {
+        domain_call(kernel, |st| {
+            if st.image_assets.is_none() {
+                st.image_assets = Some(ImageAssets::read(&st.source)?);
+            }
+            let data = st
+                .image_assets
+                .as_mut()
+                .ok_or(MT_INTERNAL)?
+                .preview(&st.source, id)?;
+            Ok(write_out(st, &data, out_ptr, out_len))
+        })
+    }
+}
+
 /// 读取 .mta 中符合 beta-1 的 `anim/source.json`，输出校验过的完整 JSON；无动画返回 MT-8001。
 ///
 /// # Safety
@@ -2634,6 +2687,76 @@ mod tests {
     }
 
     #[test]
+    fn document_image_assets_preview_real_demo_png() {
+        let _serial = serial();
+        let doc = include_bytes!("../../../bench/beta-demo/demo.mta");
+        let original = container::read_entry(doc, "resources/figs/demo-figure.png").unwrap();
+        let original = matia_kernel::image::decode_png(&original).unwrap();
+        unsafe {
+            let k = matia_open(doc.as_ptr(), doc.len()) as u64;
+            assert_ne!(k, 0);
+            let assets: serde_json::Value =
+                serde_json::from_slice(&query(|p, n| matia_image_assets(k, p, n))).unwrap();
+            assert_eq!(
+                assets,
+                serde_json::json!([
+                    {"id": 1, "name": "figs/demo-figure.png", "diagnostic": null}
+                ])
+            );
+            let thumbnail = query(|p, n| matia_image_preview(k, 1, p, n));
+            let preview = matia_kernel::image::decode_png(&thumbnail).unwrap();
+            let longest = original.width().max(original.height());
+            let bound = longest.min(512);
+            let width = (original.width() * bound / longest).max(1);
+            let height = (original.height() * bound / longest).max(1);
+            assert_eq!((preview.width(), preview.height()), (width, height));
+            assert_eq!(
+                preview.pixels(),
+                original.resize(width, height).unwrap().pixels()
+            );
+            assert_eq!(matia_kernel_close(k), MATIA_OK);
+        }
+    }
+
+    #[test]
+    fn document_image_asset_diagnostics_distinguish_missing_and_bad_png() {
+        let _serial = serial();
+        let demo = include_bytes!("../../../bench/beta-demo/demo.mta");
+        let entries = container::read_entries(demo).unwrap();
+        let mut parts: Vec<(&str, &[u8])> = entries
+            .iter()
+            .filter(|(name, _)| name != "resources/figs/demo-figure.png")
+            .map(|(name, data)| (name.as_str(), data.as_slice()))
+            .collect();
+        parts.push(("resources/broken.png", b"broken PNG"));
+        let doc = container::encode_with_refreshed_checksums(&parts).unwrap();
+        unsafe {
+            let k = matia_open(doc.as_ptr(), doc.len()) as u64;
+            assert_ne!(k, 0);
+            let assets: serde_json::Value =
+                serde_json::from_slice(&query(|p, n| matia_image_assets(k, p, n))).unwrap();
+            assert_eq!(
+                assets,
+                serde_json::json!([
+                    {"id": 1, "name": "broken.png", "diagnostic": null},
+                    {"id": null, "name": "figs/demo-figure.png", "diagnostic": "MT-4001 图像：文档引用的素材缺失"}
+                ])
+            );
+            assert_eq!(
+                matia_image_preview(k, 1, std::ptr::null_mut(), &mut 0),
+                MATIA_ERR_INVALID
+            );
+            assert_eq!(matia_last_error(k), 4001);
+            assert_eq!(
+                matia_image_preview(k, 2, std::ptr::null_mut(), &mut 0),
+                MATIA_ERR_INVALID
+            );
+            assert_eq!(matia_last_error(k), MT_INVALID);
+            assert_eq!(matia_kernel_close(k), MATIA_OK);
+        }
+    }
+
+    #[test]
     fn animation_queries_read_document_source_and_interpolate() {
         let _serial = serial();
         let doc = animation_doc(ANIMATION_SOURCE);
@@ -3059,8 +3182,8 @@ mod tests {
         let mut minor = 0u32;
         let packed = unsafe { matia_abi_version(&mut major, &mut minor) };
         assert_eq!(major, 3);
-        assert_eq!(minor, 0);
-        assert_eq!(packed, 3u64 << 32);
+        assert_eq!(minor, 1);
+        assert_eq!(packed, (3u64 << 32) | 1);
         let p = matia_version();
         assert!(!p.is_null());
         let s = unsafe { std::ffi::CStr::from_ptr(p as *const std::ffi::c_char) };

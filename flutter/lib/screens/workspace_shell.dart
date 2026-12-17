@@ -23,6 +23,7 @@ class MatiaWorkspaceShell extends StatefulWidget {
   const MatiaWorkspaceShell({
     super.key,
     required this.editorBuilder,
+    this.imageBuilder,
     this.publishBuilder,
     this.pluginControlsBuilder,
     this.commandRegistry,
@@ -31,6 +32,7 @@ class MatiaWorkspaceShell extends StatefulWidget {
 
   /// 写作工作区的画布（真实应用传入 `MatiaReader(document: …)`；测试注入占位）。
   final WidgetBuilder editorBuilder;
+  final WidgetBuilder? imageBuilder;
   final WidgetBuilder? publishBuilder;
   final WidgetBuilder? pluginControlsBuilder;
 
@@ -214,6 +216,8 @@ class _MatiaWorkspaceShellState extends State<MatiaWorkspaceShell> {
                 ],
               );
       case MatiaWorkspaceArea.image:
+        return widget.imageBuilder?.call(context) ??
+            const Center(child: Text('当前文档无法读取图像素材'));
       case MatiaWorkspaceArea.motion:
       case MatiaWorkspaceArea.interactive:
       case MatiaWorkspaceArea.settings:

@@ -443,7 +443,7 @@ pub fn read_optional_entry(bytes: &[u8], name: &str) -> Result<Option<Vec<u8>>> 
 }
 
 /// Read one entry with an uncompressed size limit checked before decoding.
-pub(crate) fn read_entry_bounded(bytes: &[u8], name: &str, max_bytes: usize) -> Option<Vec<u8>> {
+pub fn read_entry_bounded(bytes: &[u8], name: &str, max_bytes: usize) -> Option<Vec<u8>> {
     decoded_entries(bytes, |n| n == name, Some(max_bytes))?
         .pop()
         .map(|(_, data)| data)

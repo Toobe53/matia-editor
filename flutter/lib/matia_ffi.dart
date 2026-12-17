@@ -1,5 +1,5 @@
 // GENERATED FILE — DO NOT EDIT.
-// Source: docs/dev/abi-functions.txt (matia ABI v3 frozen manifest, 60 functions).
+// Source: abi/v3/functions.txt (matia ABI v3 frozen manifest, 62 functions).
 // Regenerate: python3 tools/gen-abi.py --emit-dart <path>
 // ignore_for_file: non_constant_identifier_names, camel_case_types
 
@@ -220,6 +220,14 @@ class MatiaAbiV3 {
   /// `图像` · sync
   late final _matia_image_mask = lib.lookupFunction<ffi.Int32 Function(ffi.Uint64 kernel, ffi.Uint64 id, ffi.Pointer<ffi.Uint8> out_ptr, ffi.Pointer<ffi.Uint64> out_len), int Function(int kernel, int id, ffi.Pointer<ffi.Uint8> out_ptr, ffi.Pointer<ffi.Uint64> out_len)>('matia_image_mask');
   int matia_image_mask(int kernel, int id, ffi.Pointer<ffi.Uint8> out_ptr, ffi.Pointer<ffi.Uint64> out_len) => _matia_image_mask(kernel, id, out_ptr, out_len);
+
+  /// `图像` · sync
+  late final _matia_image_assets = lib.lookupFunction<ffi.Int32 Function(ffi.Uint64 kernel, ffi.Pointer<ffi.Uint8> out_ptr, ffi.Pointer<ffi.Uint64> out_len), int Function(int kernel, ffi.Pointer<ffi.Uint8> out_ptr, ffi.Pointer<ffi.Uint64> out_len)>('matia_image_assets');
+  int matia_image_assets(int kernel, ffi.Pointer<ffi.Uint8> out_ptr, ffi.Pointer<ffi.Uint64> out_len) => _matia_image_assets(kernel, out_ptr, out_len);
+
+  /// `图像` · sync
+  late final _matia_image_preview = lib.lookupFunction<ffi.Int32 Function(ffi.Uint64 kernel, ffi.Uint64 id, ffi.Pointer<ffi.Uint8> out_ptr, ffi.Pointer<ffi.Uint64> out_len), int Function(int kernel, int id, ffi.Pointer<ffi.Uint8> out_ptr, ffi.Pointer<ffi.Uint64> out_len)>('matia_image_preview');
+  int matia_image_preview(int kernel, int id, ffi.Pointer<ffi.Uint8> out_ptr, ffi.Pointer<ffi.Uint64> out_len) => _matia_image_preview(kernel, id, out_ptr, out_len);
 
   // ---- 动画 ----
 

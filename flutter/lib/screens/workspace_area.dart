@@ -22,12 +22,6 @@ enum MatiaWorkspaceArea {
   /// 非写作/非插件工作区的只读 fixture 条目（后续由 ABI/五域数据替换）。
   List<String> get fixtureItems {
     switch (this) {
-      case MatiaWorkspaceArea.image:
-        return const <String>[
-          '对象 · 12 类参数化图形库（fixture）',
-          '620×470 画板 · 参数化斜面受力图（fixture）',
-          '导出 SVG · TikZ（fixture）',
-        ];
       case MatiaWorkspaceArea.motion:
         return const <String>[
           '12 页演示 · 760×428 舞台（fixture）',
@@ -53,6 +47,7 @@ enum MatiaWorkspaceArea {
           '真实运行时 S-20 未接',
         ];
       case MatiaWorkspaceArea.editor:
+      case MatiaWorkspaceArea.image:
       case MatiaWorkspaceArea.plugin:
         return const <String>[];
     }
