@@ -5,12 +5,13 @@
 # 打包 Windows 发行包（H-22）
 # ============================================================================
 #
-# 把四样东西装进一个自包含目录并压成 zip：
+# 把运行文件装进一个自包含目录并压成 zip：
 #   1. Flutter Windows release 产物（`flutter/build/windows/x64/runner/Release/`：
 #      matia.exe / flutter_windows.dll / data/ …）；
 #   2. `matia_abi.dll`（Rust cdylib；放到 matia.exe 同目录，Dart FFI 直接按文件名加载）；
 #   3. `assets/fonts/*.otf`（思源黑/Sans + 思源宋/Serif，随包分发，OFL 许可见 FONTS.md）；
 #   4. 默认样张 `bench/a10-minimal/book.mta` 与五域演示 `bench/beta-demo/`。
+#   5. `runtime/python/` 中供内测插件使用的 CPython、标准库与许可证。
 #
 # 为什么字体/样张要按 `assets/fonts/`、`bench/a10-minimal/` 的**原相对布局**放进包里：
 # `flutter/lib/main.dart::findRepoRoot()`（H-13 阅读器入口）从可执行文件所在目录向上找
@@ -82,6 +83,8 @@ say()  { printf '\n%s== %s ==%s\n' "$C_HEAD" "$1" "$C_OFF"; }
 ok()   { printf '  %s✅%s %s\n' "$C_OK" "$C_OFF" "$1"; }
 note() { printf '     %s\n' "$1"; }
 die()  { printf '  %s❌%s %s\n' "$C_BAD" "$C_OFF" "$1" >&2; exit 1; }
+
+source "$SELF_DIR/package-python-runtime.sh"
 
 usage() {
   awk '/^# 用法（/ { f = 1 } /^set -euo pipefail/ { f = 0 } f' "$0" | sed -e 's/^# \{0,1\}//'
@@ -185,6 +188,7 @@ preflight() {
     [ -f "$DEMO_DIR/$f" ] || die "缺内测演示：bench/beta-demo/$f"
   done
   ok "内测演示 bench/beta-demo/demo.mta + anim.json"
+  python_runtime_input x86_64-pc-windows-msvc
 
   local d
   for d in "先读我.md" "版本说明.md" "知情同意-v1.md"; do
@@ -233,6 +237,7 @@ stage() {
     cp -p "$DEMO_DIR/$f" "$stage/bench/beta-demo/"
   done
   ok "默认样张和五域演示 → bench/"
+  install_python_runtime "$stage/runtime" python.exe LICENSE.txt
 
   # 5) 包内说明（给 Windows 测试者：怎么启动、DLL/字体在哪、怎么排障）
   {
@@ -242,6 +247,7 @@ stage() {
     printf '\n启动：双击包根的 matia.exe（默认打开 bench/a10-minimal/book.mta 第一页）。\n'
     printf '打开五域演示：在应用内打开 bench/beta-demo/demo.mta，或从包根运行 matia.exe --document=bench/beta-demo/demo.mta。\n'
     printf 'matia_abi.dll 与 matia.exe 同目录；字体在 assets/fonts/。\n'
+    printf 'CPython：%s（sha256 %s），位于 runtime/python/。\n' "$PYTHON_ASSET" "$PYTHON_SHA256"
     printf '\n排障：\n'
     printf '  - 若提示找不到 ABI 动态库：确认 matia_abi.dll 与 matia.exe 同目录，\n'
     printf '    或设环境变量 MATIA_ABI_DYLIB=<matia_abi.dll 绝对路径>。\n'
@@ -323,6 +329,7 @@ main() {
     return 0
   fi
 
+  fetch_python_archive
   stage "$name"
   if [ "$NO_ZIP" -eq 1 ]; then
     say "完成（--no-zip）"

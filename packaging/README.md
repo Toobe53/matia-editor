@@ -16,11 +16,13 @@
 | `dist/Matia.app/Contents/MacOS/matia` | bash 启动器（`CFBundleExecutable`）：切 cwd 到 `Contents/Resources`、导出 `MATIA_ABI_DYLIB`、`exec matia-bin`；支持 `--smoke-test` |
 | `dist/Matia.app/Contents/MacOS/matia-bin` | Flutter 真二进制（启动器改名后的原名 `matia`） |
 | `dist/Matia.app/Contents/Resources/libmatia_abi.dylib` | Rust ABI v3 cdylib（Dart FFI 加载） |
+| `dist/Matia.app/Contents/Resources/runtime/python/` | 锁定发行件中的 CPython 3.14.11、标准库及许可证（Tier A 插件；不依赖宿主 Python） |
 | `dist/Matia.app/Contents/Resources/assets/fonts/` | 思源黑/宋 + `FONTS.md` |
 | `dist/Matia.app/Contents/Resources/bench/a10-minimal/book.mta` | 启动默认样张（原相对布局，`findRepoRoot()` 即可命中） |
 | `dist/Matia.app/Contents/Resources/Matia-Bundle.txt` | 版本/提交/时间/签名口径元数据 |
 | `dist/Matia.app/Contents/Info.plist` | `CFBundleIdentifier=com.matia.editor`、`CFBundleName/DisplayName=Matia` |
 
+- CPython 发行源为 python-build-standalone `20261211`（3.14.11 install-only stripped）。macOS 包按打包机架构生成（Apple Silicon 或 Intel），启动器以同一架构启动 Flutter；`--smoke-test` 以包内 `python3 -I -B` 加载 ABI。归档下载到 `out/cache/python/` 后按目标架构核对 SHA-256，许可证随运行时保留。可用 `MATIA_PYTHON_CACHE_DIR` 指定预置归档的目录。
 - 冒烟（脚本每次组装后自动跑）：
   `dist/Matia.app/Contents/MacOS/matia --smoke-test` 检查样张/字体/dylib 存在，
   用 `ctypes` 加载 `libmatia_abi.dylib` 调 `matia_version` / `matia_abi_version`，输出 `SMOKE PASS`。
@@ -48,6 +50,7 @@ target/debug/matia-cli build bench/a10-minimal/book.mta -o out/beta \
 发行构建默认走 **Windows 真机本地构建**（H-23，2026-12-17 起不再依赖 GitHub Actions；
 私有仓 Actions 因账务失败时仍能出包）。打包本体仍是 `scripts/package-windows.sh`（H-22）：
 产出 `dist/Matia-Windows-<stamp>-<sha>/` 与 `.zip`。
+包根 `runtime/python/` 含固定 CPython 3.14.11、标准库及 `LICENSE.txt`，供 Tier A 插件使用。Mac 发起的 `remote-windows-build.sh` 会验证归档并按需传到 Windows 的 `C:\matia-cache\python`，打包前再核对 SHA-256。
 打开 `matia.exe` 后可从应用内选择包中的 `bench/beta-demo/demo.mta`，同目录的 `anim.json` 是对应时间轴。
 
 ### 一键命令

@@ -88,9 +88,11 @@ if ($cacheFreeGB -lt 12) {
 $tempDir = Join-Path $CacheRoot "temp"
 $pubCache = Join-Path $CacheRoot "pub"
 $targetDir = Join-Path $CacheRoot "target-win"
+$pythonCache = Join-Path $CacheRoot "python"
 EnsureDir $tempDir
 EnsureDir $pubCache
 EnsureDir $targetDir
+EnsureDir $pythonCache
 if (-not $OutDir) { $OutDir = Join-Path $RepoRoot "dist" }
 EnsureDir $OutDir
 
@@ -100,6 +102,7 @@ $env:PUB_CACHE = $pubCache
 $env:RUSTUP_HOME = Join-Path $ToolchainsRoot "rustup"
 $env:CARGO_HOME = Join-Path $ToolchainsRoot "cargo"
 $env:CARGO_TARGET_DIR = $targetDir
+$env:MATIA_PYTHON_CACHE_DIR = ToBashPath $pythonCache
 $env:TEMP = $tempDir
 $env:TMP = $tempDir
 $env:Path = (Join-Path $flutterRoot "bin") + ";" + $cargoBin + ";" + $env:Path

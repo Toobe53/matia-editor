@@ -49,17 +49,24 @@ STAMP="${STAMP:-$(date +%Y%m%d)}"
 ZIP_NAME="Matia-Windows-${STAMP}-${SHA}.zip"
 
 say() { printf '\033[1;36m==> %s\033[0m\n' "$*"; }
-fail() { printf '\033[1;31m[FAIL]\033[0m %s\n' "$*" >&2; exit 1; }
+die()  { printf '\033[1;31m[FAIL]\033[0m %s\n' "$*" >&2; exit 1; }
+ok() { printf '  ✅ %s\n' "$*"; }
+note() { printf '     %s\n' "$*"; }
 
-[ -f "$ROOT/Cargo.toml" ] || fail "不在 Matia 仓库：$ROOT"
-command -v ssh >/dev/null || fail "缺少 ssh"
-command -v scp >/dev/null || fail "缺少 scp"
-command -v tar >/dev/null || fail "缺少 tar"
+[ -f "$ROOT/Cargo.toml" ] || die "不在 Matia 仓库：$ROOT"
+command -v ssh >/dev/null || die "缺少 ssh"
+command -v scp >/dev/null || die "缺少 scp"
+command -v tar >/dev/null || die "缺少 tar"
 
 say "检查 Windows 主机 $HOST 可连通"
 ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" \
   'powershell -NoProfile -Command "Write-Output OK"' >/dev/null \
-  || fail "SSH 连接失败：${HOST}（检查 ~/.ssh/config 与密钥；不要用密码）"
+  || die "SSH 连接失败：${HOST}（检查 ~/.ssh/config 与密钥；不要用密码）"
+
+# Transfer the same pinned Windows archive used by the local packager.
+source "$ROOT/scripts/package-python-runtime.sh"
+python_runtime_input x86_64-pc-windows-msvc
+fetch_python_archive
 
 if [ "$NO_SYNC" -eq 0 ]; then
     say "同步仓库到 ${HOST}:${REMOTE_REPO}（排除 .git/target/flutter 构建产物）"
@@ -75,6 +82,15 @@ if [ "$NO_SYNC" -eq 0 ]; then
         --exclude 'flutter/.dart_tool' \
         --exclude .DS_Store \
         . | ssh "$HOST" "C:/Windows/System32/tar.exe -xf - -C $REMOTE_REPO"
+fi
+
+say "同步经 SHA-256 校验的包内 CPython 到 Windows 缓存"
+ssh "$HOST" "powershell -NoProfile -Command \"New-Item -ItemType Directory -Force -Path '$REMOTE_CACHE/python' | Out-Null\""
+if ! ssh "$HOST" "powershell -NoProfile -Command \"\$p = '$REMOTE_CACHE/python/$PYTHON_ASSET'; if ((Test-Path -LiteralPath \$p) -and ((Get-FileHash -LiteralPath \$p -Algorithm SHA256).Hash -eq '$PYTHON_SHA256')) { exit 0 }; exit 1\""; then
+    REMOTE_ARCHIVE="$REMOTE_CACHE/python/$PYTHON_ASSET"
+    REMOTE_DOWNLOAD="$REMOTE_ARCHIVE.transfer.$$"
+    scp "$PYTHON_ARCHIVE" "$HOST:$REMOTE_DOWNLOAD"
+    ssh "$HOST" "powershell -NoProfile -Command \"\$ErrorActionPreference = 'Stop'; Move-Item -Force -LiteralPath '$REMOTE_DOWNLOAD' -Destination '$REMOTE_ARCHIVE'\""
 fi
 
 say "在 Windows 上构建 Flutter + Rust + 打包（工具链/缓存在 C 盘 NVMe，受保护目录不碰）"

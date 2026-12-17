@@ -10,6 +10,7 @@
 #   Contents/MacOS/matia-bin                   Flutter Release 真二进制（原 Contents/MacOS/matia）
 #   Contents/Frameworks/                       FlutterMacOS.framework / App.framework（Flutter 原样）
 #   Contents/Resources/libmatia_abi.dylib      Rust ABI cdylib（dart:ffi 实际加载）
+#   Contents/Resources/runtime/python/       CPython、标准库与许可证（内测插件使用）
 #   Contents/Resources/assets/fonts/*.otf      思源黑/Sans + 思源宋/Serif（OFL，含 FONTS.md）
 #   Contents/Resources/bench/{a10-minimal,beta-demo}/ 默认样张与内测演示
 #   Contents/Resources/Matia-Bundle.txt        版本/提交/构建时间/签名口径元数据
@@ -75,6 +76,8 @@ ok()   { printf '  %s✅%s %s\n' "$C_OK" "$C_OFF" "$1"; }
 note() { printf '     %s\n' "$1"; }
 die()  { printf '  %s❌%s %s\n' "$C_BAD" "$C_OFF" "$1" >&2; exit 1; }
 
+source "$SELF_DIR/package-python-runtime.sh"
+
 usage() {
   awk '/^# 用法：/ { f = 1 } /^set -euo pipefail/ { f = 0 } f' "$0" | sed -e 's/^# \{0,1\}//'
 }
@@ -138,6 +141,14 @@ ok "内测演示：bench/beta-demo/demo.mta + anim.json"
 [ -f "$ENTITLEMENTS" ] || die "缺授权文件：packaging/macos/Matia.entitlements"
 ok "授权文件：packaging/macos/Matia.entitlements"
 
+NATIVE_ARCH="$(uname -m)"
+case "$NATIVE_ARCH" in
+  arm64) PYTHON_TARGET=aarch64-apple-darwin ;;
+  x86_64) PYTHON_TARGET=x86_64-apple-darwin ;;
+  *) die "不支持的 macOS 构建架构：$NATIVE_ARCH" ;;
+esac
+python_runtime_input "$PYTHON_TARGET"
+
 if [ "$SKIP_BUILD" -eq 0 ] && [ -z "$ABI_DYLIB" ]; then
   command -v cargo >/dev/null 2>&1 || die "缺 cargo（构建 matia-abi 需要）"
   if [ "$PROFILE" = "release" ]; then
@@ -169,6 +180,7 @@ fi
 
 # ---------------------------------------------------------------- 构建输入
 say "构建输入（${PROFILE}）"
+fetch_python_archive
 if [ "$SKIP_BUILD" -eq 1 ]; then
   note "跳过构建（--skip-build）"
 else
@@ -192,6 +204,10 @@ else
   ok "Flutter 产物：$FLUTTER_APP"
 fi
 
+# Rust 默认构建本机架构。组装时核对 Flutter 与该 ABI 能在同一进程工作。
+ABI_ARCH="$(lipo -archs "$ABI_DYLIB")"
+lipo "$ABI_DYLIB" -verify_arch "$NATIVE_ARCH" || die "ABI 缺少 ${NATIVE_ARCH}，当前为：$ABI_ARCH"
+
 # ---------------------------------------------------------------- 组装 dist/Matia.app
 say "组装 $APP"
 mkdir -p "$OUT_DIR"
@@ -206,11 +222,12 @@ RESOURCES="$APP/Contents/Resources"
 EXE_NAME="$(plutil -extract CFBundleExecutable raw "$PLIST" 2>/dev/null || true)"
 [ -n "$EXE_NAME" ] || EXE_NAME="matia"
 [ -x "$MACOS_DIR/$EXE_NAME" ] || die "Flutter 产物缺可执行文件：$MACOS_DIR/$EXE_NAME"
+lipo "$MACOS_DIR/$EXE_NAME" -verify_arch "$NATIVE_ARCH" || die "Flutter 产物缺少 $NATIVE_ARCH"
 mv "$MACOS_DIR/$EXE_NAME" "$MACOS_DIR/matia-bin"
 chmod +x "$MACOS_DIR/matia-bin"
 ok "真二进制改名：$MACOS_DIR/$EXE_NAME → $MACOS_DIR/matia-bin"
 
-# 启动器（占位符 @EXE_NAME@ 在生成时替换；其余原样写入，运行时不做变量展开）。
+# 启动器（架构占位符在生成时替换）。
 cat > "$MACOS_DIR/$EXE_NAME" <<'LAUNCHER'
 #!/bin/bash
 # Matia.app 启动器（H-11；由 scripts/package-macos.sh 生成）。
@@ -218,14 +235,15 @@ cat > "$MACOS_DIR/$EXE_NAME" <<'LAUNCHER'
 # 1. 把 cwd 切到 Contents/Resources：flutter/lib/main.dart::findRepoRoot() 在那里
 #    能找到按原相对布局放置的 bench/a10-minimal/book.mta 与 assets/fonts/；
 # 2. 导出 MATIA_ABI_DYLIB：flutter/lib/ffi/native.dart 优先加载该路径的 cdylib；
-# 3. exec 真二进制 matia-bin（不在本脚本里常驻）。
-# 4. `--smoke-test`：自检包内文件 + 用 python3 ctypes 加载 dylib 调 matia_version /
+# 3. exec 对应打包架构的 matia-bin（不在本脚本里常驻）。
+# 4. `--smoke-test`：自检包内文件 + 用包内 python3 ctypes 加载 dylib 调 matia_version /
 #    matia_abi_version（不启动 GUI），全部通过输出 SMOKE PASS。
 set -euo pipefail
-DIR="$(cd "$(dirname "$0")" && pwd -P)"
+DIR="$(cd "$(/usr/bin/dirname "$0")" && pwd -P)"
 CONTENTS="$(cd "$DIR/.." && pwd -P)"
 RESOURCES="$CONTENTS/Resources"
-BIN="$DIR/@EXE_NAME@-bin"
+BIN="$DIR/matia-bin"
+PYTHON="$RESOURCES/runtime/python/bin/python3"
 
 smoke_test() {
   local fail=0
@@ -245,6 +263,8 @@ smoke_test() {
   check "$RESOURCES/assets/fonts/SourceHanSerifSC-Regular.otf" "字体 SourceHanSerifSC-Regular.otf"
   check "$RESOURCES/libmatia_abi.dylib" "libmatia_abi.dylib"
   check "$CONTENTS/Info.plist" "Info.plist"
+  check "$PYTHON" "包内 CPython"
+  check "$RESOURCES/runtime/python/lib/python3.14/LICENSE.txt" "CPython 许可证"
   if [ ! -x "$BIN" ]; then
     printf '  MISS 主程序不可执行\n'
     fail=1
@@ -253,11 +273,11 @@ smoke_test() {
     echo "SMOKE FAIL（包内文件不完整）"
     return 1
   fi
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$RESOURCES/libmatia_abi.dylib" <<'PY'
+  "$PYTHON" -I -B - "$RESOURCES/libmatia_abi.dylib" <<'PY' || return 1
 import ctypes
 import sys
 
+print(f"  ok   CPython {sys.version.split()[0]} ({sys.executable})")
 lib = ctypes.CDLL(sys.argv[1])
 lib.matia_version.restype = ctypes.c_char_p
 version = lib.matia_version().decode()
@@ -271,9 +291,6 @@ minor = ctypes.c_uint32()
 lib.matia_abi_version(ctypes.byref(major), ctypes.byref(minor))
 print(f"  ok   dylib matia_version={version} abi={major.value}.{minor.value}")
 PY
-  else
-    printf '  note python3 不可用：跳过 dylib 加载自检\n'
-  fi
   printf '  ok   启动器：%s\n' "$0"
   printf '  ok   运行期 cwd：%s\n' "$RESOURCES"
   echo "SMOKE PASS Matia.app"
@@ -286,16 +303,16 @@ fi
 
 export MATIA_ABI_DYLIB="${MATIA_ABI_DYLIB:-$RESOURCES/libmatia_abi.dylib}"
 cd "$RESOURCES"
-exec "$BIN" "$@"
+exec /usr/bin/arch -@ARCH@ "$BIN" "$@"
 LAUNCHER
-# 占位符替换（EXE 名默认 matia；只在生成时替换一次）。
-python3 - "$MACOS_DIR/$EXE_NAME" "$EXE_NAME" <<'PY'
+# 把打包架构写入启动器。
+python3 - "$MACOS_DIR/$EXE_NAME" "$NATIVE_ARCH" <<'PY'
 import sys
 
-path, exe = sys.argv[1], sys.argv[2]
+path, arch = sys.argv[1:]
 with open(path, encoding="utf-8") as fh:
     text = fh.read()
-text = text.replace("@EXE_NAME@", exe)
+text = text.replace("@ARCH@", arch)
 with open(path, "w", encoding="utf-8") as fh:
     fh.write(text)
 PY
@@ -312,6 +329,7 @@ cp "$DEMO_DIR/demo.mta" "$DEMO_DIR/anim.json" "$RESOURCES/bench/beta-demo/"
 cp "$ABI_DYLIB" "$RESOURCES/libmatia_abi.dylib"
 chmod 755 "$RESOURCES/libmatia_abi.dylib"
 ok "随包资源：字体 + 默认样张 + 内测演示 + libmatia_abi.dylib"
+install_python_runtime "$RESOURCES/runtime" bin/python3 lib/python3.14/LICENSE.txt
 
 # Info.plist（只改打包元数据；不动 Flutter 自己的键）。
 VERSION="$(awk '/^version:/ { print $2; exit }' "$PUBSPEC" 2>/dev/null || true)"
@@ -342,6 +360,7 @@ profile: $PROFILE
 bundle_id: $BUNDLE_ID
 signature: ad-hoc (codesign --force --deep --sign - --entitlements packaging/macos/Matia.entitlements); 未公证
 matia_abi: libmatia_abi.dylib ($ABI_BYTES 字节, sha256 ${ABI_SHA:-n/a})
+python: $PYTHON_ASSET (sha256 $PYTHON_SHA256)
 launch: dist/Matia.app/Contents/MacOS/$EXE_NAME [--smoke-test]
 smoke: dist/Matia.app/Contents/MacOS/$EXE_NAME --smoke-test  → SMOKE PASS
 首次打开：Finder 右键 → 打开（未签名未公证属预期）；或 xattr -dr com.apple.quarantine $APP
