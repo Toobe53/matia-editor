@@ -30,9 +30,9 @@ use crate::page::{self, Grid};
 use super::build::{BreakToLine, BuiltBlock, KindMetrics, NoteSection, RefSite};
 use super::table::{TABLE_MIN_SIDE, TABLE_RULE_THICKNESS};
 use super::{
-    first_baseline, Block, BlockId, BlockKind, BuiltItem, FigureBox, FigureImage, FixedBox,
-    FixedPayload, Footprint, GlyphBox, Line, Page, PageCursor, PageImage, PageItem, PageMark,
-    PageSetup, RetreatBudget, TableBox, TableSlice, FOOTNOTE_AREA_ID,
+    first_baseline, Block, BlockId, BlockKind, BuiltItem, FigureBox, FigureContent, FigureImage,
+    FixedBox, FixedPayload, Footprint, GlyphBox, Line, Page, PageCursor, PageImage, PageItem,
+    PageMark, PageSetup, RetreatBudget, TableBox, TableSlice, FOOTNOTE_AREA_ID,
 };
 use skrifa::GlyphId;
 
@@ -1814,15 +1814,49 @@ fn figure_of(
 
 /// 把一张图写进页的非行内容通道（`PageItem::Image`，与 `Block::top` 同坐标口径）。
 fn push_figure_image(page: &mut Page, image: &FigureImage, top: Length) {
-    page.items.push(PageItem::Image(PageImage {
-        px_w: image.px_w,
-        px_h: image.px_h,
-        pixels: image.pixels.clone(),
-        left: image.left,
-        top,
-        width: image.width,
-        height: image.height,
-    }));
+    match &image.content {
+        FigureContent::Raster { px_w, px_h, pixels } => {
+            page.items.push(PageItem::Image(PageImage {
+                px_w: *px_w,
+                px_h: *px_h,
+                pixels: pixels.clone(),
+                left: image.left,
+                top,
+                width: image.width,
+                height: image.height,
+            }))
+        }
+        FigureContent::Vector(vector) => {
+            use crate::outline::{PathCmd, Point};
+            let scale = |point: &Point| Point {
+                x: Length::from_milli(
+                    (i64::from(point.x.milli()) * i64::from(image.width.milli())
+                        / i64::from(vector.width.milli())) as i32,
+                ),
+                y: Length::from_milli(
+                    (i64::from(point.y.milli()) * i64::from(image.height.milli())
+                        / i64::from(vector.height.milli())) as i32,
+                ),
+            };
+            page.items.push(PageItem::Vector(super::PageVector {
+                left: image.left,
+                top: top + image.height,
+                path: vector
+                    .path
+                    .iter()
+                    .map(|cmd| match cmd {
+                        PathCmd::MoveTo(p) => PathCmd::MoveTo(scale(p)),
+                        PathCmd::LineTo(p) => PathCmd::LineTo(scale(p)),
+                        PathCmd::QuadTo(a, b) => PathCmd::QuadTo(scale(a), scale(b)),
+                        PathCmd::CurveTo(a, b, c) => PathCmd::CurveTo(scale(a), scale(b), scale(c)),
+                        PathCmd::Close => PathCmd::Close,
+                    })
+                    .collect(),
+                paint: super::VectorPaint::Fill,
+                stroke_width: Length::ZERO,
+            }));
+        }
+    }
 }
 
 /// 表格块的续页表头行（T-015）：`(块 id, 表头行)`，与 [`materialize`] 的两阶段落页共用。

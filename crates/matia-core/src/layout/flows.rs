@@ -7,11 +7,10 @@
 //! 用 `pub use` / `pub(crate) use` 保持原路径（`crate::layout::...`）不变。
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 
 use skrifa::FontRef;
 
-use crate::doc::resources::DecodedImage;
+use crate::doc::resources::{DecodedImage, VectorMap};
 use crate::doc::Tree;
 use crate::geom::Length;
 use crate::page::float_area_ok;
@@ -211,6 +210,7 @@ fn flows_styled_with_numbering(
     font: &FontRef<'_>,
     numbering: Option<&Numbering>,
     resources: Option<&BTreeMap<String, DecodedImage>>,
+    vectors: Option<&VectorMap>,
 ) -> (StyledFlows, TocReport, Vec<LayoutDiagnostic>) {
     let numbering_diagnostics: Vec<LayoutDiagnostic> = numbering
         .map(|num| num.diagnostics.clone())
@@ -227,6 +227,7 @@ fn flows_styled_with_numbering(
             &GeneratedLabels::default(),
             numbering,
             resources,
+            vectors,
         );
         let diagnostics = merged_diagnostics(&numbering_diagnostics, &info);
         return (
@@ -248,7 +249,7 @@ fn flows_styled_with_numbering(
     let mut last: Option<(StyledFlows, usize, Vec<LayoutDiagnostic>)> = None;
     for round in 1..=TOC_MAX_ROUNDS {
         let (flows, styles, notes, info) =
-            flows_styled_once(tree, setup, font, &labels, numbering, resources);
+            flows_styled_once(tree, setup, font, &labels, numbering, resources, vectors);
         // 诊断属于**最终那一份流**（不动点每轮重算建流，缺图每轮都会重现；
         // 只有最后一轮的诊断才是与返回结果同源的那份）。
         let diagnostics = merged_diagnostics(&numbering_diagnostics, &info);
@@ -305,6 +306,7 @@ fn flows_styled_with_numbering(
                 &GeneratedLabels::default(),
                 numbering,
                 resources,
+                vectors,
             );
             let diagnostics = merged_diagnostics(&numbering_diagnostics, &info);
             (
@@ -345,6 +347,7 @@ fn flows_styled_once(
     labels: &GeneratedLabels,
     numbering: Option<&Numbering>,
     resources: Option<&BTreeMap<String, DecodedImage>>,
+    vectors: Option<&VectorMap>,
 ) -> (
     Vec<build::Flow>,
     Vec<BlockStyle>,
@@ -624,9 +627,12 @@ fn flows_styled_once(
             // - 图高 > 70% 版心 → 诊断 `FigureTooLarge`（MT-2003），拒放图、题注照排。
             // 资源入口为 `None`（默认 `layout()`）时图**不进排版**，与 T-017 之前逐字段相同。
             Some("Figure") => {
-                let (Some(num), Some(resources)) = (numbering, resources) else {
+                let Some(num) = numbering else {
                     continue;
                 };
+                if resources.is_none() && vectors.is_none() {
+                    continue;
+                }
                 let Some(node) = tree.nodes.get(i) else {
                     continue;
                 };
@@ -642,7 +648,28 @@ fn flows_styled_once(
                 }
                 .or_else(|| num.labels.get(i).and_then(|label| label.clone()))
                 .unwrap_or_else(|| "图".to_string());
-                let Some(img) = resources.get(resource) else {
+                let raster = resources.and_then(|map| map.get(resource));
+                let vector = vectors.and_then(|map| map.get(resource));
+                let (content, width, height) = if let Some(vector) = vector {
+                    let width = vector.width.min(setup.content_width());
+                    let height = Length::from_milli(
+                        (i64::from(vector.height.milli()) * i64::from(width.milli())
+                            / i64::from(vector.width.milli()))
+                        .max(1) as i32,
+                    );
+                    (super::FigureContent::Vector(vector.clone()), width, height)
+                } else if let Some(img) = raster {
+                    let (width, height) = figure_image_size(img, setup);
+                    (
+                        super::FigureContent::Raster {
+                            px_w: img.width_px,
+                            px_h: img.height_px,
+                            pixels: img.rgba.clone().into(),
+                        },
+                        width,
+                        height,
+                    )
+                } else {
                     info.diagnostics
                         .push(LayoutDiagnostic::FigureMissingResource {
                             node: i,
@@ -650,7 +677,6 @@ fn flows_styled_once(
                         });
                     continue;
                 };
-                let (width, height) = figure_image_size(img, setup);
                 let limit = Length::from_em_per_mille(setup.content_height(), FLOAT_AREA_PER_MILLE);
                 if !float_area_ok(setup.content_height(), &[height], FLOAT_AREA_PER_MILLE) {
                     info.diagnostics.push(LayoutDiagnostic::FigureTooLarge {
@@ -687,9 +713,7 @@ fn flows_styled_once(
                 flows.push(build::Flow::Figure(build::FigureFlow {
                     id: figure_id,
                     image: FigureImage {
-                        px_w: img.width_px,
-                        px_h: img.height_px,
-                        pixels: Arc::from(img.rgba.clone().into_boxed_slice()),
+                        content,
                         left: Length::from_milli(
                             (setup.content_width().milli() - width.milli()) / 2,
                         ),
@@ -818,9 +842,24 @@ pub(crate) fn flows_styled_with_resources(
     Vec<String>,
     Vec<LayoutDiagnostic>,
 ) {
+    flows_styled_with_vectors(tree, setup, font, resources, None)
+}
+
+pub(crate) fn flows_styled_with_vectors(
+    tree: &Tree,
+    setup: &PageSetup,
+    font: &FontRef<'_>,
+    resources: Option<&BTreeMap<String, DecodedImage>>,
+    vectors: Option<&VectorMap>,
+) -> (
+    Vec<build::Flow>,
+    Vec<BlockStyle>,
+    Vec<String>,
+    Vec<LayoutDiagnostic>,
+) {
     let num = numbering(tree);
     let ((flows, styles, notes), _report, diagnostics) =
-        flows_styled_with_numbering(tree, setup, font, Some(&num), resources);
+        flows_styled_with_numbering(tree, setup, font, Some(&num), resources, vectors);
     (flows, styles, notes, diagnostics)
 }
 /// 带两 pass 迭代诊断的排版入口（T-019）。
@@ -850,7 +889,7 @@ pub fn layout_with_toc_report(
     // 文本会分叉：`page.verify.md` 的"TOC 与标题同源"判据要求条目以编号开头）。
     let num = numbering(tree);
     let ((flows, styles, notes), report, _diagnostics) =
-        flows_styled_with_numbering(tree, setup, font, Some(&num), None);
+        flows_styled_with_numbering(tree, setup, font, Some(&num), None, None);
     match layout_flows(&flows, &styles, &notes, font, setup) {
         Ok(res) => (res, report),
         Err(_) => (empty_result(setup), report),

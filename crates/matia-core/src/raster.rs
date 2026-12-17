@@ -40,7 +40,8 @@
 //! 4. **非行内容**：`Page.items` 按 items 顺序消费——
 //!    [`crate::layout::PageItem::Rule`] / [`crate::layout::PageItem::RuleSegment`] 画成
 //!    实心横线（R-29①；后者是注区分隔线，任意横向范围）、
-//!    [`crate::layout::PageItem::Image`] 按页内矩形缩放绘制（R-34①）；
+//!    [`crate::layout::PageItem::Image`] 按页内矩形缩放绘制（R-34①），
+//!    [`crate::layout::PageItem::Vector`] 复用扫描线绘制黑色填充及描边；
 //!    几何与 PDF/SVG/HTML 导出同口径（见 [`ItemCanvas::draw_rule`] /
 //!    [`ItemCanvas::draw_rule_band`] / [`ItemCanvas::draw_image`]）；
 //! 5. **输出**：灰度覆盖率 → RGBA8（白纸黑字，alpha 恒 255）。
@@ -61,7 +62,7 @@
 use crate::doc::Tree;
 use crate::error::{Code, MatiaError, Result};
 use crate::geom::Length;
-use crate::layout::{LayoutResult, PageImage, PageItem, PageSetup};
+use crate::layout::{LayoutResult, PageImage, PageItem, PageSetup, PageVector, VectorPaint};
 use crate::outline::PathCmd;
 use skrifa::FontRef;
 use std::collections::HashMap;
@@ -435,7 +436,7 @@ impl<'a> Renderer<'a> {
                     canvas.draw_rule_band(&mut gray, *left, *width, *top, *thickness);
                 }
                 PageItem::Image(img) => canvas.draw_image(&mut gray, img),
-                PageItem::Vector(_) => {}
+                PageItem::Vector(vector) => canvas.draw_vector(&mut gray, vector),
                 // TD-16 / T-077：页眉页脚画字形（与正文同一绘制路径）。页眉基线为负 y、
                 // 页脚超过版心高——按规格 §2 不做"版心内裁剪"，只受画布边界约束。
                 PageItem::Furniture(block) => blit_block_glyphs(
@@ -560,6 +561,65 @@ struct ItemCanvas<'a> {
 }
 
 impl ItemCanvas<'_> {
+    /// 矢量路径在整页像素空间展平，扫描时只写纸张与目标区域的交集。
+    fn draw_vector(&self, gray: &mut [u8], vector: &PageVector) {
+        let (x, y) = crate::layout::page_point(self.res, vector.left, vector.top);
+        let (ox, oy) = self.geom.page_pt_to_px(x, y);
+        let scale = self.geom.scale;
+        let dev = |p: &crate::outline::Point| {
+            (ox + p.x.to_pt_f64() * scale, oy - p.y.to_pt_f64() * scale)
+        };
+        let subpaths = flatten_subpaths(&vector.path, dev);
+        let stroke = if vector.paint != VectorPaint::Fill && vector.stroke_width > Length::ZERO {
+            stroke_polygons(&subpaths, vector.stroke_width.to_pt_f64() * scale * 0.5)
+        } else {
+            Vec::new()
+        };
+        let fill: Vec<_> = if vector.paint == VectorPaint::Stroke {
+            Vec::new()
+        } else {
+            subpaths.into_iter().map(|p| p.points).collect()
+        };
+
+        let (paper_l, paper_t) = self.geom.page_pt_to_px(0.0, 0.0);
+        let (paper_r, paper_b) = self.geom.page_pt_to_px(
+            self.res.setup.width.to_pt_f64(),
+            self.res.setup.height.to_pt_f64(),
+        );
+        let mut left = f64::INFINITY;
+        let mut top = f64::INFINITY;
+        let mut right = f64::NEG_INFINITY;
+        let mut bottom = f64::NEG_INFINITY;
+        for &(x, y) in fill.iter().chain(&stroke).flatten() {
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x);
+            bottom = bottom.max(y);
+        }
+        let x0 = (left.max(paper_l).floor() as u32).max(self.off_x);
+        let y0 = (top.max(paper_t).floor() as u32).max(self.off_y);
+        let x1 = (right.min(paper_r).ceil() as u32).min(self.off_x + self.buf_w);
+        let y1 = (bottom.min(paper_b).ceil() as u32).min(self.off_y + self.buf_h);
+        if x1 <= x0 || y1 <= y0 || paper_r <= paper_l || paper_b <= paper_t {
+            return;
+        }
+        let bounds = ScanBounds {
+            x: f64::from(x0),
+            y: f64::from(y0),
+            width: x1 - x0,
+            height: y1 - y0,
+            clip: (paper_l, paper_t, paper_r, paper_b),
+        };
+        scan_polygons(&fill, &stroke, bounds, |row, coverage| {
+            let stride = self.buf_w as usize;
+            let start =
+                (y0 as usize + row - self.off_y as usize) * stride + (x0 - self.off_x) as usize;
+            for (dst, &cov) in gray[start..start + coverage.len()].iter_mut().zip(coverage) {
+                *dst = (*dst).max(coverage_to_ink(cov));
+            }
+        });
+    }
+
     /// 把一条 [`PageItem::Rule`] 画成**版心宽**实心横线（整页与局部光栅化共用；R-29①）。
     ///
     /// 等价于 [`ItemCanvas::draw_rule_band`] 取 `left = 0`、`width = 版心宽`：两个变体
@@ -948,15 +1008,35 @@ fn rasterize_glyph(
 /// `x_px = x_pt × scale`、`y_px = −y_pt × scale`。
 fn flatten_path(cmds: &[PathCmd], scale: f64) -> Vec<Vec<(f64, f64)>> {
     let dev = |p: &crate::outline::Point| (p.x.to_pt_f64() * scale, -(p.y.to_pt_f64()) * scale);
-    let mut polys: Vec<Vec<(f64, f64)>> = Vec::new();
-    let mut cur: Vec<(f64, f64)> = Vec::new();
+    flatten_subpaths(cmds, dev)
+        .into_iter()
+        .map(|p| p.points)
+        .collect()
+}
+
+type DevicePoint = (f64, f64);
+
+struct Subpath {
+    points: Vec<DevicePoint>,
+    closed: bool,
+}
+
+fn flatten_subpaths(
+    cmds: &[PathCmd],
+    dev: impl Fn(&crate::outline::Point) -> DevicePoint,
+) -> Vec<Subpath> {
+    let mut polys = Vec::new();
+    let mut cur = Vec::new();
     let mut pen = (0.0f64, 0.0f64);
     let mut start = (0.0f64, 0.0f64);
     for c in cmds {
         match c {
             PathCmd::MoveTo(p) => {
                 if cur.len() >= 2 {
-                    polys.push(std::mem::take(&mut cur));
+                    polys.push(Subpath {
+                        points: std::mem::take(&mut cur),
+                        closed: false,
+                    });
                 }
                 cur.clear();
                 let q = dev(p);
@@ -992,7 +1072,10 @@ fn flatten_path(cmds: &[PathCmd], scale: f64) -> Vec<Vec<(f64, f64)>> {
             }
             PathCmd::Close => {
                 if cur.len() >= 2 {
-                    polys.push(std::mem::take(&mut cur));
+                    polys.push(Subpath {
+                        points: std::mem::take(&mut cur),
+                        closed: true,
+                    });
                 }
                 cur.clear();
                 cur.push(start);
@@ -1001,9 +1084,69 @@ fn flatten_path(cmds: &[PathCmd], scale: f64) -> Vec<Vec<(f64, f64)>> {
         }
     }
     if cur.len() >= 2 {
-        polys.push(cur);
+        polys.push(Subpath {
+            points: cur,
+            closed: false,
+        });
     }
     polys
+}
+
+/// Butt caps and miter joins (SVG defaults); over-limit miters become bevels.
+/// Segment and join polygons have the same winding so overlaps form a union.
+fn stroke_polygons(subpaths: &[Subpath], radius: f64) -> Vec<Vec<DevicePoint>> {
+    let mut polygons = Vec::new();
+    for path in subpaths {
+        let mut points = path.points.clone();
+        points.dedup();
+        if path.closed && points.first() == points.last() {
+            points.pop();
+        }
+        if points.len() < 2 {
+            continue;
+        }
+        let n = points.len();
+        let count = if path.closed { n } else { n - 1 };
+        let mut normals = Vec::with_capacity(count);
+        for i in 0..count {
+            let a = points[i];
+            let b = points[(i + 1) % n];
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len = dx.hypot(dy);
+            let u = (-dy / len, dx / len);
+            normals.push(u);
+            let (nx, ny) = (u.0 * radius, u.1 * radius);
+            polygons.push(vec![
+                (a.0 - nx, a.1 - ny),
+                (b.0 - nx, b.1 - ny),
+                (b.0 + nx, b.1 + ny),
+                (a.0 + nx, a.1 + ny),
+            ]);
+        }
+        let joins = if path.closed { 0..n } else { 1..n - 1 };
+        for i in joins {
+            let p = points[i];
+            let a = normals[(i + count - 1) % count];
+            let b = normals[i];
+            let cross = a.0 * b.1 - a.1 * b.0;
+            if cross.abs() <= 1e-12 {
+                continue;
+            }
+            let r = -cross.signum() * radius;
+            let mut join = vec![p, (p.0 + a.0 * r, p.1 + a.1 * r)];
+            let denom = 1.0 + a.0 * b.0 + a.1 * b.1;
+            // Miter length / radius = sqrt(2 / denom); default miter limit is 4.
+            if denom >= 2.0 / 16.0 {
+                join.push((p.0 + (a.0 + b.0) * r / denom, p.1 + (a.1 + b.1) * r / denom));
+            }
+            join.push((p.0 + b.0 * r, p.1 + b.1 * r));
+            if cross < 0.0 {
+                join.reverse();
+            }
+            polygons.push(join);
+        }
+    }
+    polygons
 }
 
 /// 按控制多边形长度定展平段数（弦高近似），并夹在 `1..=MAX_FLATTEN_STEPS`。
@@ -1060,87 +1203,104 @@ fn fill_polygons(
     width: u32,
     height: u32,
 ) -> Vec<u8> {
-    let w = width as usize;
-    let h = height as usize;
-    let mut cov = vec![0f32; w.saturating_mul(h)];
-    if cov.is_empty() {
-        return Vec::new();
-    }
+    let mut alpha = Vec::with_capacity((width as usize).saturating_mul(height as usize));
+    let bounds = ScanBounds {
+        x: origin_x,
+        y: origin_y,
+        width,
+        height,
+        clip: (
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+        ),
+    };
+    scan_polygons(polys, &[], bounds, |_, coverage| {
+        alpha.extend(coverage.iter().map(|&c| coverage_to_ink(c)));
+    });
+    alpha
+}
+
+struct ScanBounds {
+    x: f64,
+    y: f64,
+    width: u32,
+    height: u32,
+    clip: (f64, f64, f64, f64),
+}
+
+fn coverage_to_ink(c: f32) -> u8 {
+    (c * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// Two independent nonzero fills are unioned before coverage is accumulated.
+fn scan_polygons(
+    fill: &[Vec<DevicePoint>],
+    stroke: &[Vec<DevicePoint>],
+    bounds: ScanBounds,
+    mut output: impl FnMut(usize, &[f32]),
+) {
+    let w = bounds.width as usize;
+    let h = bounds.height as usize;
+    let mut cov = vec![0f32; w];
 
     // 边表：统一成 y 向下、y0 < y1，并用 ±1 记录方向（非零环绕）
-    let mut edges: Vec<(f64, f64, f64, f64, i32)> = Vec::new();
-    for poly in polys {
-        let n = poly.len();
-        if n < 2 {
-            continue;
-        }
-        for i in 0..n {
-            let (x0, y0) = poly[i];
-            let (x1, y1) = poly[(i + 1) % n];
-            if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+    let mut edges = Vec::new();
+    for (group, polys) in [fill, stroke].into_iter().enumerate() {
+        for poly in polys {
+            let n = poly.len();
+            if n < 2 {
                 continue;
             }
-            if (y1 - y0).abs() < 1e-12 {
-                continue; // 水平边不参与扫描线
-            }
-            if y1 > y0 {
-                edges.push((x0, y0, x1, y1, 1));
-            } else {
-                edges.push((x1, y1, x0, y0, -1));
+            for i in 0..n {
+                let (x0, y0) = poly[i];
+                let (x1, y1) = poly[(i + 1) % n];
+                if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+                    continue;
+                }
+                if (y1 - y0).abs() < 1e-12 {
+                    continue; // 水平边不参与扫描线
+                }
+                if y1 > y0 {
+                    edges.push((x0, y0, x1, y1, 1, group));
+                } else {
+                    edges.push((x1, y1, x0, y0, -1, group));
+                }
             }
         }
-    }
-    if edges.is_empty() {
-        return cov.iter().map(|_| 0u8).collect();
     }
 
     let sub_rows = h.saturating_mul(SUBSAMPLES_Y);
     let weight = 1.0 / SUBSAMPLES_Y as f64;
-    let mut xs: Vec<(f64, i32)> = Vec::new();
+    let mut xs: Vec<(f64, i32, usize)> = Vec::new();
     for sy in 0..sub_rows {
-        let y = origin_y + (sy as f64 + 0.5) / SUBSAMPLES_Y as f64;
-        xs.clear();
-        for &(x0, y0, x1, y1, dir) in &edges {
-            // 半开区间 [y0, y1)：共享顶点只算一次，不会重复计覆盖
-            if y >= y0 && y < y1 {
-                let t = (y - y0) / (y1 - y0);
-                xs.push((x0 + (x1 - x0) * t, dir));
-            }
+        if sy % SUBSAMPLES_Y == 0 {
+            cov.fill(0.0);
         }
-        if xs.len() < 2 {
-            continue;
+        let y = bounds.y + (sy as f64 + 0.5) / SUBSAMPLES_Y as f64;
+        xs.clear();
+        for &(x0, y0, x1, y1, dir, group) in &edges {
+            // 半开区间 [y0, y1)：共享顶点只算一次，不会重复计覆盖
+            if y >= y0 && y < y1 && y >= bounds.clip.1 && y < bounds.clip.3 {
+                let t = (y - y0) / (y1 - y0);
+                xs.push((x0 + (x1 - x0) * t, dir, group));
+            }
         }
         xs.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let row = sy / SUBSAMPLES_Y;
-        let row_start = row.saturating_mul(w);
-        let Some(row_slice) = cov.get_mut(row_start..row_start.saturating_add(w)) else {
-            continue;
-        };
-        let mut wind = 0i32;
-        for i in 0..xs.len() - 1 {
-            wind += xs[i].1;
-            if wind != 0 {
-                accumulate_span(
-                    row_slice,
-                    xs[i].0 - origin_x,
-                    xs[i + 1].0 - origin_x,
-                    weight,
-                );
+        let mut wind = [0i64; 2];
+        for pair in xs.windows(2) {
+            wind[pair[0].2] += i64::from(pair[0].1);
+            let a = pair[0].0.max(bounds.clip.0);
+            let b = pair[1].0.min(bounds.clip.2);
+            if wind != [0, 0] && b > a {
+                accumulate_span(&mut cov, a - bounds.x, b - bounds.x, weight);
             }
         }
+        if sy % SUBSAMPLES_Y == SUBSAMPLES_Y - 1 {
+            output(sy / SUBSAMPLES_Y, &cov);
+        }
     }
-    cov.iter()
-        .map(|c| {
-            let v = (c * 255.0).round();
-            if v <= 0.0 {
-                0
-            } else if v >= 255.0 {
-                255
-            } else {
-                v as u8
-            }
-        })
-        .collect()
 }
 
 /// 一行内把 `[x0, x1)` 的覆盖率按像素列的**重叠长度**累加进去（横向解析抗锯齿）。

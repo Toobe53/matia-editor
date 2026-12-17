@@ -434,6 +434,13 @@ pub fn read_entry(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
         .map(|(_, data)| data)
 }
 
+/// Read one entry with an uncompressed size limit checked before decoding.
+pub(crate) fn read_entry_bounded(bytes: &[u8], name: &str, max_bytes: usize) -> Option<Vec<u8>> {
+    decoded_entries(bytes, |n| n == name, Some(max_bytes))?
+        .pop()
+        .map(|(_, data)| data)
+}
+
 /// 一次性读取**全部**条目：中央目录只解析一次，逐条解码（R-38）。
 ///
 /// # 为什么需要它

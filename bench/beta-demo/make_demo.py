@@ -8,7 +8,7 @@ PDF / SVG / HTML / player / interactions 五种产物，同时把五域演示串
 | 域 | 在 demo 里怎么出现 |
 |---|---|
 | 图像 | `Figure` 节点 + `resources/figs/demo-figure.png`（纯标准库现画，可复现） |
-| 图形 | 示意图本身画成柱形/卡片/路径的形状（图形域 ABI 见 `matia_graphics_*`） |
+| 图形 | 第二张 `Figure` 引用定点矢量资源 `resources/figs/demo-vector.mvec` |
 | 动画 | `.mta` 内的 `anim/source.json`（`matia.anim/1`，由 `web/player/player.html` 提取） |
 | 交互 | 时间轴中的点击动作，随 `.mdeck` 的 `interactions.json` 发布 |
 | 插件 | `examples/plugins/heading-prefix` 示例插件（单独演示，见 README） |
@@ -102,11 +102,22 @@ def fig_bars():
     return _png(1200, 720, lambda x, y: px(x * w // 1200, y * h // 720))
 
 
+def vector_bars():
+    """180 × 100 pt，局部坐标 y 向上，单位 1/1000 pt。"""
+    def rectangle(x, y, w, h):
+        a, b, c, d = x * 1000, y * 1000, (x + w) * 1000, (y + h) * 1000
+        return f"M {a} {b} L {c} {b} L {c} {d} L {a} {d} Z"
+
+    paths = [rectangle(4, 4, 172, 2), rectangle(4, 4, 2, 92)]
+    paths.extend(rectangle(16 + i * 33, 6, 19, h) for i, h in enumerate((23, 36, 49, 62, 75)))
+    return ("MATIA-VECTOR-1 180000 100000\n" + "\n".join(paths) + "\n").encode("ascii")
+
+
 # ---------------------------------------------------------------- 语义树
 BLOCKS = [
     (1, "Matia 内测演示：五域走通"),
     (0, "这份文档是给内测用户看的演示样张。它用一份 .mta 源文件，一次导出 PDF、SVG、HTML、演示播放页与交互定义五种产物，用来确认「内核自研、插件为灵魂」这条主线在当前版本真的走得通。"),
-    (0, "文档里有一张图：它由图形域的形状语言绘制（柱形、卡片、坐标轴），以 PNG 形式内嵌进 .mta 的 resources/ 目录，再由排版器放进页面。同目录下的 anim.json 是演示动画的时间轴与交互定义（matia.anim/1），演示播放页可以直接在断网的浏览器里打开。"),
+    (0, "文档内嵌一张 PNG 图和一张定点矢量柱形图，两张图与图注一起排版。同目录下的 anim.json 保存演示动画的时间轴与交互定义（matia.anim/1），演示播放页可以直接在断网的浏览器里打开。"),
     (0, "交互定义（interactions.json）由 matia build 与文档一起导出，播放页左侧的上一页/下一页按钮来自播放器外壳，不是文档内容。插件示例见 examples/plugins/heading-prefix：它通过宿主 API 修改文档，不做任何越权操作。"),
     (1, "怎么看这份 demo"),
     (0, "先在仓库根目录运行 python3 bench/beta-demo/make_demo.py 重新生成 demo.mta，再运行 bash bench/beta-demo/build.sh 一次导出全部产物到 out/beta/。具体命令和内测包位置见同目录的 README.md。"),
@@ -144,7 +155,9 @@ def build():
         else:
             add("Heading", section, text, hl=lvl)
     figure = add("Figure", section, "figs/demo-figure.png")
-    add("FigureCaption", figure, "演示图：柱形、卡片与坐标轴（图形域形状 + 图像域内嵌）")
+    add("FigureCaption", figure, "位图示例：内嵌 PNG 柱形图")
+    vector = add("Figure", section, "figs/demo-vector.mvec")
+    add("FigureCaption", vector, "矢量示例：定点路径组成的柱形图")
 
     lines = ["format_version\t4\n"]
     for (nid, kind, parent, text, hl) in nodes:
@@ -213,6 +226,7 @@ def main(argv):
         ("manifest.json", manifest(node_count).encode("utf-8")),
         ("content.canonical", canonical),
         ("resources/figs/demo-figure.png", png),
+        ("resources/figs/demo-vector.mvec", vector_bars()),
         ("anim/source.json", anim),
     ]
     checksums = "".join(

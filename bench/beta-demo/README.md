@@ -1,6 +1,6 @@
 # bench/beta-demo — H-15 内测演示（五域走通）
 
-一份 `.mta` 源 + 一张图 + 一份动画时间轴，用来给内测用户和验收人演示
+一份 `.mta` 源、两张图和一份动画时间轴，用来给内测用户和验收人演示
 「文档 / 演示 / 交互 / 图形图像 / 插件」这条主线在当前版本能走到哪一步。
 
 ## 文件
@@ -8,7 +8,7 @@
 | 文件 | 说明 |
 |---|---|
 | `make_demo.py` | 可复现生成 `demo.mta` 与 `anim.json`（仅标准库；固定时间戳 + STORE + zlib 9） |
-| `demo.mta` | 演示文档，含标题、章节、段落、PNG 图及图注。`anim/source.json` 保存时间轴和点击动作，并列入 `meta/checksums.txt` |
+| `demo.mta` | 演示文档，含标题、章节、段落、PNG 图、矢量图及图注。`anim/source.json` 保存时间轴和点击动作，并列入 `meta/checksums.txt` |
 | `anim.json` | 从 `web/player/player.html` 提取的 `matia.anim/1` 单页时间轴，字节与文档内的 `anim/source.json` 相同 |
 | `build.sh` | 生成文档，一次排版导出 5 种产物，再从同一 `.mta` 通过桌面 ABI 导出并校验 `.mdeck` |
 | `out/beta/`（生成物，gitignore 外请勿提交） | `demo.pdf` / `demo.svg` / `demo.html` / `demo.player.html` / `demo.interactions.json` / `demo.mdeck` |
@@ -58,7 +58,7 @@ flutter run -d macos -- --document=bench/beta-demo/demo.mta
 | 域 | 现状 |
 |---|---|
 | 图像 | **已支持**：`resources/**` 位图解码 + `Figure` 排版（`figure` 特性） |
-| 图形 | 形状语言在 `matia-graphics`；文档内嵌目前只走位图，矢量图形经 ABI/图形域接口输出（H-15 接线中） |
+| 图形 | 第二张图引用 `figs/demo-vector.mvec`。桌面 ABI 页帧光栅化该路径，PDF、SVG、HTML 导出保留原生矢量。 |
 | 动画 | `.mta` 内的时间轴通过 `matia_export_mdeck` 发布，成功事件由 `matia_poll_event` 返回 |
 | 交互 | `demo.mdeck` 自带点击交互，文档级 `demo.interactions.json` 仍输出空数组 |
 | 插件 | `examples/plugins/heading-prefix` 示例插件 + Tier A 真 CPython 子系统**已落地**，见下方命令；尚未在 demo 文档里自动调用 |
@@ -71,6 +71,7 @@ cargo test -p matia-plugin --test tier_a
 
 ## 注意
 
+- `.mvec` 是内测可选资源。文件以 `MATIA-VECTOR-1` 和整数宽、高开头，后接闭合的 `M/L/Q/C/Z` 子路径。坐标单位为 1/1000 pt，原点在左下角，采用黑色非零环绕填充。当前入口为 CLI 与 Flutter 使用的桌面 ABI。
 - `demo.mta` 的 `features_required` 只写引擎真的排得出来的特性；写一项做不到的特性，
   `matia build` 会按规范 `MT-1005` 拒绝打开（正确行为，不是 bug）。
 - 本目录的演示文档**不含**表格、目录、交叉引用、脚注——那些尚未在演示形态走通，

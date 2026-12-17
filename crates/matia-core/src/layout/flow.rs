@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use crate::doc::resources::VectorResource;
 use crate::geom::Length;
 use crate::page::Grid;
 
@@ -318,18 +319,27 @@ pub(crate) struct FloatBox {
 /// `content_width` 算好，pass 2 只穿）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FigureImage {
-    /// 像素宽（1..=4096）
-    pub(crate) px_w: u32,
-    /// 像素高（1..=4096）
-    pub(crate) px_h: u32,
-    /// RGBA8 像素（`len() == px_w * px_h * 4`），跨页共享
-    pub(crate) pixels: Arc<[u8]>,
+    /// 已解码的图像或矢量几何。
+    pub(crate) content: FigureContent,
     /// 页内绘制矩形左缘（版心坐标；水平居中）
     pub(crate) left: Length,
     /// 页内绘制宽（96dpi 定宽、超版心等比缩后的值）
     pub(crate) width: Length,
     /// 页内绘制高（与宽同比例的整数结果）
     pub(crate) height: Length,
+}
+
+/// 图盒共用的内容载荷，分页仅依赖尺寸。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FigureContent {
+    /// PNG 像素。
+    Raster {
+        px_w: u32,
+        px_h: u32,
+        pixels: Arc<[u8]>,
+    },
+    /// 定点矢量。
+    Vector(VectorResource),
 }
 
 /// 图盒（T-017）：图（不产行）+ 题注（行盒）+ 两者的固定间距。

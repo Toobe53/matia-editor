@@ -1758,9 +1758,19 @@ fn page_size_px(setup: &PageSetup, dpi: u32) -> (u32, u32) {
 /// 排版 + 光栅化（同时产出 `LayoutResult` 与 RGBA8）。
 fn render_state(st: &State, width: u32, height: u32) -> Result<(LayoutResult, Vec<u8>), i32> {
     let renderer = Renderer::new(&st.font).map_err(|e| e.code.number() as i32)?;
-    let res = renderer
-        .layout(&st.current_tree(), &st.setup)
-        .map_err(|e| e.code.number() as i32)?;
+    let tree = st.current_tree();
+    let res = if tree
+        .nodes
+        .iter()
+        .any(|node| node.kind == "Figure" && !node.unknown)
+    {
+        let font = skrifa::FontRef::new(&st.font).map_err(|_| MT_NO_FONT)?;
+        export::layout_document(&st.doc, &tree, &font, &st.setup)?.0
+    } else {
+        renderer
+            .layout(&tree, &st.setup)
+            .map_err(|e| i32::from(e.code.number()))?
+    };
     let img = renderer
         .rasterize(&res, st.page, width, height)
         .map_err(|e| e.code.number() as i32)?;
@@ -2064,6 +2074,101 @@ mod tests {
         let page = std::fs::read_to_string(&html).unwrap();
         assert!(page.starts_with("<!doctype html>") && page.contains("<title>输出</title>"));
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn test_beta_demo_vectors_reach_abi_frame_and_exports() {
+        use matia_kernel::layout::PageItem;
+
+        let _serial = serial();
+        let root = test_dir("beta-vector");
+        let doc = include_bytes!("../../../bench/beta-demo/demo.mta");
+        let font = font_bytes();
+        unsafe {
+            let k = matia_kernel_open(doc.as_ptr(), doc.len(), font.as_ptr(), font.len());
+            assert_ne!(k, 0);
+            let h = lookup_handle(k).unwrap();
+            assert_eq!(matia_layout(h), MATIA_OK);
+            let (mut layout, page) = {
+                let st = (*h).state.lock().unwrap();
+                let layout = st.layout.as_ref().unwrap();
+                assert_eq!(
+                    layout
+                        .pages
+                        .iter()
+                        .flat_map(|p| &p.items)
+                        .filter(|i| matches!(i, PageItem::Image(_)))
+                        .count(),
+                    1
+                );
+                assert_eq!(
+                    layout
+                        .pages
+                        .iter()
+                        .flat_map(|p| &p.items)
+                        .filter(|i| matches!(i, PageItem::Vector(_)))
+                        .count(),
+                    1
+                );
+                let page = layout
+                    .pages
+                    .iter()
+                    .position(|p| p.items.iter().any(|i| matches!(i, PageItem::Vector(_))))
+                    .unwrap();
+                (layout.clone(), page)
+            };
+            layout.pages[page]
+                .items
+                .retain(|i| !matches!(i, PageItem::Vector(_)));
+            let (w, height) = (794, 1123);
+            let without_vector = Renderer::new(&font)
+                .unwrap()
+                .rasterize(&layout, page, w, height)
+                .unwrap()
+                .to_rgba8();
+            assert_eq!(matia_set_page(h, page as u32), MATIA_OK);
+            let frame = matia_acquire_frame(h, w, height);
+            assert!(!frame.is_null());
+            let pixels = std::slice::from_raw_parts((*frame).data, (*frame).len as usize);
+            let black_pixels_added = pixels
+                .chunks_exact(4)
+                .zip(without_vector.chunks_exact(4))
+                .filter(|(actual, control)| actual[0] == 0 && control[0] == 255)
+                .count();
+            assert!(
+                black_pixels_added > 5000,
+                "vector chart added {black_pixels_added} black pixels"
+            );
+            assert_eq!(matia_release_frame(h, frame), MATIA_OK);
+
+            type ExportFn = unsafe extern "C" fn(u64, *const u8, usize) -> u64;
+            for (extension, export, marker) in [
+                (
+                    "pdf",
+                    matia_export_pdf as ExportFn,
+                    &b"q 0 g 0 G 0.000 w 1 0 0 1 "[..],
+                ),
+                ("svg", matia_export_svg, &b"<path class=\"vector\""[..]),
+                ("html", matia_export_html, &b"<path class=\"vector\""[..]),
+            ] {
+                let output = root.join(format!("demo.{extension}"));
+                let path = output.to_str().unwrap();
+                let task = export(k, path.as_ptr(), path.len());
+                assert_ne!(task, 0, "{extension}");
+                assert_export_event(k, task, 0);
+                let bytes = std::fs::read(output).unwrap();
+                assert_eq!(
+                    bytes
+                        .windows(marker.len())
+                        .filter(|window| *window == marker)
+                        .count(),
+                    1,
+                    "{extension}"
+                );
+            }
+            assert_eq!(matia_kernel_close(k), MATIA_OK);
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

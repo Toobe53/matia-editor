@@ -33,6 +33,10 @@ use std::io::Cursor;
 use crate::container::MtaArchive;
 use crate::error::{Code, MatiaError};
 
+mod vector;
+pub(crate) use vector::VectorResource;
+pub use vector::{decode_vectors, VectorMap};
+
 /// 容器里附属资源的条目前缀（`.mta` 的 `resources/**`）。
 pub const RESOURCE_ENTRY_PREFIX: &str = "resources/";
 

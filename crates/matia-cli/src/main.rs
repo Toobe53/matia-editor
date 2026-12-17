@@ -199,8 +199,12 @@ fn cmd_build(args: &[String]) -> ExitCode {
     // v1 的 `build` 没有这个开关，默认非阻断）。无 `resources/` 条目 → 空表 + 空诊断，
     // 后面的统一入口（`LayoutOptions.resources`）与旧 `layout()` 结果逐字段相同。
     let (resources, resource_issues) = matia_kernel::doc::resources::decode_resources(&bytes);
+    let (vectors, vector_issues) = matia_kernel::doc::resources::decode_vectors(&bytes);
     for issue in &resource_issues {
         eprintln!("警告：图像资源已跳过 {issue}");
+    }
+    for issue in &vector_issues {
+        eprintln!("警告：矢量资源已跳过 {issue}");
     }
 
     let font_path = font_path.unwrap_or_else(|| "assets/fonts/SourceHanSerifSC-Regular.otf".into());
@@ -232,14 +236,19 @@ fn cmd_build(args: &[String]) -> ExitCode {
             enabled: true,
         }),
     };
-    let (res, layout_diagnostics) =
-        match matia_kernel::layout::layout_with_options(&tree, &font, &setup, &layout_options) {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("MT-2002 排版失败：{e}");
-                return ExitCode::FAILURE;
-            }
-        };
+    let (res, layout_diagnostics) = match matia_kernel::layout::layout_with_vectors(
+        &tree,
+        &font,
+        &setup,
+        &layout_options,
+        &vectors,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("MT-2002 排版失败：{e}");
+            return ExitCode::FAILURE;
+        }
+    };
     for diagnostic in &layout_diagnostics {
         eprintln!(
             "警告：{} {}",

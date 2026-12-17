@@ -49,14 +49,14 @@ pub use coords::page_point;
 pub use entries::{
     first_baseline, is_chapter_start_page, layout, layout_blocks, layout_numbered,
     layout_with_diagnostics, layout_with_furniture, layout_with_options, layout_with_resources,
-    line_pitch, LayoutOptions,
+    layout_with_vectors, line_pitch, LayoutOptions,
 };
 pub(crate) use entries::{
     layout_blocks_at, layout_blocks_styled_at, layout_tree_flows_at, line_pitch_at,
 };
 pub(crate) use flow::{
-    BuiltItem, FigureBox, FigureImage, FixedBox, FixedPayload, FloatBox, Footprint, PageCursor,
-    PageMark, RetreatBudget, TableBox, TableCellBox, TableRowBox,
+    BuiltItem, FigureBox, FigureContent, FigureImage, FixedBox, FixedPayload, FloatBox, Footprint,
+    PageCursor, PageMark, RetreatBudget, TableBox, TableCellBox, TableRowBox,
 };
 pub use flows::layout_with_toc_report;
 pub(crate) use flows::{flows_styled, flows_styled_with_resources};

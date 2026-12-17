@@ -10,8 +10,13 @@ use std::sync::Arc;
 use std::thread::{Builder, JoinHandle};
 
 use matia_core::error::Code;
-use matia_kernel::doc::{resources::decode_resources, Tree};
-use matia_kernel::layout::{layout_with_resources, LayoutDiagnostic, PageSetup};
+use matia_kernel::doc::{
+    resources::{decode_resources, decode_vectors},
+    Tree,
+};
+use matia_kernel::layout::{
+    layout_with_vectors, LayoutDiagnostic, LayoutOptions, LayoutResult, PageSetup,
+};
 use matia_kernel::render::registry::{Capabilities, ExportOpts, ExporterId, Registry};
 
 use crate::{
@@ -48,6 +53,27 @@ enum Input {
     Deck(Arc<[u8]>),
 }
 
+pub(super) fn layout_document(
+    doc: &[u8],
+    tree: &Tree,
+    font: &skrifa::FontRef<'_>,
+    setup: &PageSetup,
+) -> Result<(LayoutResult, Vec<LayoutDiagnostic>), i32> {
+    let (resources, _) = decode_resources(doc);
+    let (vectors, _) = decode_vectors(doc);
+    layout_with_vectors(
+        tree,
+        font,
+        setup,
+        &LayoutOptions {
+            resources: Some(&resources),
+            furniture: None,
+        },
+        &vectors,
+    )
+    .map_err(|e| i32::from(e.code.number()))
+}
+
 struct Task {
     id: u64,
     path: PathBuf,
@@ -65,9 +91,7 @@ impl Task {
                 setup,
             } => {
                 let font = skrifa::FontRef::new(&font).map_err(|_| MT_NO_FONT)?;
-                let (resources, _) = decode_resources(&doc);
-                let (layout, diagnostics) = layout_with_resources(&tree, &font, &setup, &resources)
-                    .map_err(|e| i32::from(e.code.number()))?;
+                let (layout, diagnostics) = layout_document(&doc, &tree, &font, &setup)?;
                 for diagnostic in diagnostics {
                     match diagnostic {
                         LayoutDiagnostic::FigureMissingResource { .. }

@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use skrifa::FontRef;
 
-use crate::doc::resources::DecodedImage;
+use crate::doc::resources::{DecodedImage, VectorMap};
 use crate::doc::Tree;
 use crate::geom::Length;
 
@@ -231,6 +231,19 @@ pub fn layout_with_options(
 ) -> crate::error::Result<(LayoutResult, Vec<LayoutDiagnostic>)> {
     layout_with_options_inner(tree, font, setup, options).map_err(|(error, _diagnostics)| error)
 }
+
+/// Layout raster and vector figures through the same atomic figure/caption flow.
+/// Vector resources use their natural milli-pt viewport, constrained to content width.
+pub fn layout_with_vectors(
+    tree: &Tree,
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+    options: &LayoutOptions<'_>,
+    vectors: &VectorMap,
+) -> crate::error::Result<(LayoutResult, Vec<LayoutDiagnostic>)> {
+    layout_with_options_and_vectors(tree, font, setup, options, Some(vectors))
+        .map_err(|(error, _)| error)
+}
 /// [`layout_with_options`] 的实体：错误时把**本次建流已产出的诊断**一起交回。
 ///
 /// 为什么不用 `Result<_, MatiaError>` 直接实现：既有 [`layout_with_furniture`] 的
@@ -243,12 +256,23 @@ fn layout_with_options_inner(
     options: &LayoutOptions<'_>,
 ) -> Result<(LayoutResult, Vec<LayoutDiagnostic>), (crate::error::MatiaError, Vec<LayoutDiagnostic>)>
 {
+    layout_with_options_and_vectors(tree, font, setup, options, None)
+}
+
+fn layout_with_options_and_vectors(
+    tree: &Tree,
+    font: &FontRef<'_>,
+    setup: &PageSetup,
+    options: &LayoutOptions<'_>,
+    vectors: Option<&VectorMap>,
+) -> Result<(LayoutResult, Vec<LayoutDiagnostic>), (crate::error::MatiaError, Vec<LayoutDiagnostic>)>
+{
     setup.validate().map_err(|error| (error, Vec::new()))?;
     // ① 建流：图资源在 build 阶段进 `Flow::Figure`（不改页眉页脚路径）。
     // R-53 拆分：两 pass 驱动在 flows.rs；这里调同实现的 `flows_styled_with_resources`
     //（内部先算 `numbering(tree)`，返回的建流诊断与驱动逐字段相同）。
     let (flows, styles, notes, diagnostics) =
-        flows_styled_with_resources(tree, setup, font, options.resources);
+        super::flows::flows_styled_with_vectors(tree, setup, font, options.resources, vectors);
     // ② pass 2 分页；失败时把诊断带回（既有 furniture 入口的错误路径契约）。
     let mut result = match layout_flows(&flows, &styles, &notes, font, setup) {
         Ok(result) => result,

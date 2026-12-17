@@ -5,6 +5,7 @@
 ## [Unreleased]
 
 ### Added
+- **H-15 内测文档矢量图（2026-12-17）**：`Figure` 可引用定点 `.mvec` 资源，与 PNG 共用分页和图注布局。CLI 与桌面 ABI 导出保留 PDF、SVG、HTML 原生路径，桌面 ABI 页帧绘出矢量。新增 `decode_vectors` 和 `layout_with_vectors`，现有 PNG 排版接口继续可用。
 - **H-7 K3-a 动画域 `matia-anim` 最小闭环（2026-12-17）**：新增 `crates/matia-anim`——`matia.anim/1` beta-1 时间轴/关键帧/缓动采样（整数毫秒，`Timeline::{from_json,duration,sample,playback,to_mdeck,open_mdeck}`、`Playback::{click,sample}`）；`.mdeck` 只读打包（anim/timeline/interactions/layout.bin/player.html + sha256 清单，复用内核 ZIP 容器逐字节校验）；`spec/mta-anim-1.schema.json`；`docs/dev/mta-animation-spec.md` §1.1/§1.2 冻结内测范围；`web/player/player.html` 断网可播（10 对象时间轴 + 点击显隐 + 重播）；新增 20 测（16 时间轴 + 4 打包）；`tools/api-surface.txt` 登记 H-7/H-24 新增公开面。
 - **H-24 K1-A 素材库最小集（2026-12-17）**：`matia-core` 新增 `assets` 模块（素材库 JSON 解析/序列化、属性与槽位数据模型、`MT-86xx` 诊断、整数包围盒的最小穿模校验与 7 个约束 op），`examples/assets/` 正反样例，新增 13 测（core 共 547 通过）；规范状态更新并记 G 类待拍板（§8 内容哈希规范化字节与 hash 字段处理）。
 - **H-9 P1-a 五域能力 API 首批 20 方法 + 权限门控（2026-12-17）**：`matia-presenter` 新增
