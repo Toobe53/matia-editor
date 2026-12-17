@@ -232,9 +232,9 @@ fn exports_pdf_player_interactions_from_one_mta() {
     let pdf = std::fs::read(&pdf_path).expect("PDF 产物必须写出");
     let player = read_text(&player_path);
     let interactions = read_text(&interactions_path);
-    assert!(pdf.len() > 0, "PDF 产物必须非空");
-    assert!(player.len() > 0, "player.html 必须非空");
-    assert!(interactions.len() > 0, "interactions.json 必须非空");
+    assert!(!pdf.is_empty(), "PDF 产物必须非空");
+    assert!(!player.is_empty(), "player.html 必须非空");
+    assert!(!interactions.is_empty(), "interactions.json 必须非空");
     assert!(pdf.starts_with(b"%PDF-"), "PDF 必须以 %PDF- 开头");
 
     // 独立复算：同一次排版的内核 HTML 投影。
