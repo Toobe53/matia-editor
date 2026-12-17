@@ -251,7 +251,7 @@ L-9 插件链：
 | `Matia-产品需求文档-v2.0.md:382` | 禁止引入：`HarfBuzz` / `rustybuzz` / `harfrust` / `swash`（仅熔断时启用） | **熔断已经发生**（D-05 已关闭），条文却仍写成"禁止" | 改为"允许（ADR-0018），且必须做 6 项改造"，并注明"仅熔断路径"已转正 |
 | `Matia-产品需求文档-v2.0.md:1193` | 禁止 \| `HarfBuzz` / `rustybuzz` / `harfrust` / `swash` \| 与铁律 2 冲突 | 铁律 2 的边界已由 ADR-0018 重新划定 | 铁律 2 加一句"整形器不属铁律 2 范围；排版算法属" |
 | `Matia-产品需求文档-v2.0.md:1444` | 〔D12〕字体 shaping \| 自研，禁 HarfBuzz 系 | 决策记录里的 D12 被 ADR-0018 取代 | 标注"已被 ADR-0018 取代（2026-12-12）"，**不删原文**（同 ADR-0001/0002 的做法） |
-| `Matia-决策记录-38条.md:34` | D12 字体排版谁写：**自研**，禁止引入 HarfBuzz / rustybuzz / harfrust / swash | 同上，且这是禁令的**源头** | 同上：加取代标记，保留原文与"改现成 → M1 可提前 12 个月"这条判断 |
+| [Matia-决策记录-38条.md:34](../../archive/2026-12-17/立项/Matia-决策记录-38条.md#L34) | D12 字体排版谁写：**自研**，禁止引入 HarfBuzz / rustybuzz / harfrust / swash | 同上，且这是禁令的**源头** | 同上：加取代标记，保留原文与"改现成 → M1 可提前 12 个月"这条判断 |
 | `Matia-开发规范.md:296,305,431` | 禁 `HarfBuzz` 系（ADR-0001、0002 的边界）；示例依赖 `harfbuzz-rs = "0.9"` 标为"直接冲突"；违规清单第 8 条 | 规范与 ADR 打架，`harfbuzz-rs` 现在是**合法依赖** | 删"禁 HarfBuzz 系"、保留"禁 GPL/AGPL"；把 `harfbuzz-rs` 的例子从"违规"改成"合规示例" |
 | `docs/dev/desktop-shell.md:236` | `deny.toml [bans]` 禁四项（ADR-0001）→ eframe 0.35+ 违反 ADR-0001 | bans 移除后这条**推论失效**；但 `rust-toolchain.toml` 钉 1.92 仍挡着 0.36+ | 改写为"bans 已由 T-20 移除；升级上限现在是 toolchain（1.92 → 0.36+ 需 1.95），要升另开 ADR" |
 | `docs/adr/0017-cff-subset.md:116` | 供应商代码入库还要背"`klippa` 是 hb-subset 血统，D12 的禁 HarfBuzz 是否覆盖子集器"这条裁决 | D12 已被取代 → 这条**裁决问题消失**，只剩"vendor + ADR"两个问题 | 注明"血统问题随 ADR-0018 消解；`klippa` 仍未上 crates.io，vendor 路径不变" |
