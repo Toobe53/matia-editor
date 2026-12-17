@@ -2015,7 +2015,7 @@ mod tests {
         bytes
     }
 
-    fn test_dir(label: &str) -> std::path::PathBuf {
+    pub(super) fn test_dir(label: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!(
             "matia-abi-{label}-{}-{}",
             std::process::id(),

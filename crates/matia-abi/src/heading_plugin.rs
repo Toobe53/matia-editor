@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The Matia Authors
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -89,8 +89,14 @@ pub(super) fn run_prefix(
     current: &Tree,
     original: &Tree,
 ) -> Result<Option<Arc<Tree>>, i32> {
+    let app_executable = std::env::current_exe().ok();
+    let python = app_executable
+        .as_deref()
+        .and_then(bundled_python)
+        .or_else(python_on_path)
+        .ok_or(PluginErrorCode::WorkerFailed as i32)?;
     let runtime = TierARuntime::new(
-        python_on_path().ok_or(PluginErrorCode::WorkerFailed as i32)?,
+        python,
         Duration::from_millis(HookBudget::TIER_A.deadline_ms.into()),
     );
     prefix_heading(&runtime, plugin, current, original).map(|edit| edit.map(Arc::new))
@@ -105,6 +111,35 @@ fn load(source: &'static str) -> Result<TierAPlugin, i32> {
     TierARuntime::default()
         .load_embedded(MANIFEST, source, &grants)
         .map_err(|e| i32::from(e.code.number()))
+}
+
+fn bundled_python(app_executable: &Path) -> Option<PathBuf> {
+    let executable_dir = app_executable.parent()?;
+    let runtime = if cfg!(target_os = "macos") {
+        let contents = executable_dir.parent()?;
+        if executable_dir.file_name()? != "MacOS" || contents.file_name()? != "Contents" {
+            return None;
+        }
+        contents
+            .canonicalize()
+            .ok()?
+            .join("Resources/runtime/python")
+    } else if cfg!(windows) {
+        executable_dir.canonicalize().ok()?.join("runtime/python")
+    } else {
+        return None;
+    };
+
+    // Anchor discovery to the application, independent of the document and cwd.
+    let candidate = runtime.join(if cfg!(windows) {
+        "python.exe"
+    } else {
+        "bin/python3"
+    });
+    let resolved = candidate.canonicalize().ok()?;
+    // A distribution can alias python3 within its own tree. Keep the launch
+    // path so CPython discovers its adjacent standard library.
+    (resolved.starts_with(&runtime) && resolved.is_file()).then_some(candidate)
 }
 
 fn python_on_path() -> Option<PathBuf> {
@@ -167,6 +202,40 @@ fn prefix_heading(
 mod tests {
     use super::*;
     use crate::{parse_document, State};
+
+    #[test]
+    #[cfg(any(target_os = "macos", windows))]
+    fn bundled_python_uses_the_application_layout() {
+        let root = crate::tests::test_dir("bundled-python");
+        let (app, python) = if cfg!(windows) {
+            (
+                root.join("matia.exe"),
+                root.join("runtime/python/python.exe"),
+            )
+        } else {
+            (
+                root.join("Matia.app/Contents/MacOS/matia-bin"),
+                root.join("Matia.app/Contents/Resources/runtime/python/bin/python3"),
+            )
+        };
+        std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+        assert_eq!(bundled_python(&app), None);
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, []).unwrap();
+        assert_eq!(
+            bundled_python(&app).unwrap().canonicalize().unwrap(),
+            python.canonicalize().unwrap()
+        );
+        #[cfg(target_os = "macos")]
+        {
+            let outside = root.join("python3");
+            std::fs::write(&outside, []).unwrap();
+            std::fs::remove_file(&python).unwrap();
+            std::os::unix::fs::symlink(outside, &python).unwrap();
+            assert_eq!(bundled_python(&app), None);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn worker_failure_preserves_live_document_and_snapshot() {
